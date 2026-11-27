@@ -177,6 +177,14 @@ Futu paper 不支援美股延長時段，故不作完整執行後端。Alpaca pa
 Discovery 先記 `CandidateObservation`，再做 symbol resolution、來源核對及品質篩選。
 候選集合 = 有效機構觀點 + 市場事件 + 可用 scanner + 使用者清單，不以固定股票表充當全市場。
 每日／盤前刷新機構與基本面線索，盤中按事件增量更新；過期退出需記錄原因。每次會員變更建立 as-of snapshot。
+
+排程（以 `America/New_York` 與交易所日曆為準，非交易日不跑盤前刷新）：
+- 夜間全量：每個美東交易日 06:00 ET，重算候選 snapshot 並核對來源。
+- 盤前刷新：每個美東交易日 08:00 ET（盤前開始前），更新機構觀點與基本面線索；失敗則保留上一版並標示 `stale`。
+- 盤中增量：由市場事件或 scanner 觸發，不定時輪詢；每筆變更寫 as-of snapshot。
+- 過期規則：觀點超過 24 小時未被確認即退出候選，並記錄原因。
+- 失敗處理：任一排程失敗不清空候選池，UI 顯示最後成功時間與失敗原因。
+- 時間可由設定調整，但不得改變以上失敗與標示規則。
 全部候選可存檔；同時訂閱數受能力 manifest 控制，優先持倉 > 當前圖表 > 活躍策略 > 自選 > 其他候選。
 任意美股輸入可分析；非美股、退市、無資料、代碼歧義需逐項回報，不影響同批其他股票。
 機構推薦是候選及研究證據，不是自動下單命令；重複轉載不算多份獨立共識。
@@ -272,15 +280,38 @@ kill／pause 語意分開：pause entries、cancel open、reduce exposure 是不
 導航：工作台、行情／圖表、機會池、研究、期權、帳戶／委託、策略實驗、日誌、系統狀態。
 桌面首屏：paper／連線／資料時間、曝險與損益、需處理事件、研究入口及明確控制區；圖表／期權鏈獨立頁。
 所有金額／百分比有固定單位契約，不用數值大小猜百分比是否乘 100。
+
+### 10.0 完整性標籤（UI 規則）
+
+每個價格、指標、宏觀數值、候選與研究結論都必須顯示來源與時效標籤；缺標籤時視為不可用。以下對應 `QuoteQuality` 與 `EntitlementStatus` 契約。
+
+| 標籤 | 契約值 | 顯示 | 能否作為入場依據 |
+|---|---|---|---|
+| 即時 | `realtime` | 綠色，附來源與資料時間 | 可 |
+| 延遲 | `delayed` | 黃色，附延遲秒數 | 否 |
+| 指示價 | `indicative` | 黃色，附「非成交價」 | 否 |
+| 過期 | `stale` | 橙色，附最後更新時間與 age | 否 |
+| 缺口 | `incomplete`、`gap_pending` | 紅色，附缺口時段，不補假值 | 否 |
+| 時鐘偏差 | `clock_skew` | 紅色，附偏差說明 | 否 |
+| 交叉報價 | `crossed` | 紅色，不顯示中間價 | 否 |
+| 權限不足 | `permission_denied` | 灰色，附需要的權益 | 否 |
+| 不可用 | `unavailable`、`unknown` | 灰色「未知」，不顯示數值 | 否 |
+
+規則：
+- 來源標籤必須顯示 feed 名稱（例：Massive），不以中性文字隱藏來源。
+- 舊價不得包裝為即時；首頁與圖表標題都要顯示 age。
+- 指標只在 `final` bar 上計算；覆蓋不足時顯示 `coverage: insufficient`。
+- 標籤在全站使用同一組件，不由各頁自行定義文字或顏色。
+- 顏色不是唯一訊號，文字標籤必須同時存在（無障礙要求）。
 資料先顯示有效快取並標 age，背景更新；meta/account/research 不阻塞整頁。大列表虛擬化，圖表增量 update，離頁取消訂閱。
 不做 PWA、離線快取或手機版面；瀏覽器重新回到前景時，先重新驗證帳戶／委託與事件序號。
 
 ### 10.1 聊天 capability
 
-允許：`read_account`、`resolve_symbols`、`start_research`、`read_report`、`draft_trade_plan`。
-禁止：`submit_order`、`cancel_order`、`start_worker`、`pause_worker`、`resume_worker`、`write_policy`、`approve_proposal`。
+允許：`read_account`、`resolve_symbols`、`read_report`。聊天只解釋應用功能及簡單市場事實。
+禁止：`start_research`、`draft_trade_plan`、`submit_order`、`cancel_order`、`start_worker`、`pause_worker`、`resume_worker`、`write_policy`、`approve_proposal`。
 限制由 server tool registry、service principal、API authorization 共同實施，不只靠提示詞或 regex。
-聊天研究輸出的 TradePlan 為 advisory，不可被 executor 當可執行 intent；即使使用者說「批准」也不能經聊天繞過權限。
+聊天不產生 TradePlan；研究與方案只能經研究頁發起。即使使用者說「批准」也不能經聊天繞過權限。
 
 ### 10.2 身份及遠端控制
 

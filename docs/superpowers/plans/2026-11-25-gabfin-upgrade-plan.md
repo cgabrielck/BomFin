@@ -59,7 +59,7 @@ flowchart LR
     T9 --> T15[15 Governance]
     T10 --> T16[16 Validation]
     T4 --> T17[17 Options]
-    T3 --> T18[18 iPhone]
+    T3 --> T18[18 Private HTTPS]
     T7 --> T18
     T13 --> T19[19 Integration]
     T15 --> T19
@@ -319,7 +319,7 @@ UI render tracing 續接 S04，最後一項尚未完整驗收。既有確認需�
 
 - [ ] 測試所有中文／英文下單、啟停、取消、改風控要求均無權；即使 prompt injection／偽造 approved report 也不能形成 executable intent。
 - [ ] Run `python -m pytest tests/gabfin/security/test_chat_capabilities.py -q`，確認失敗。
-- [ ] 聊天可讀帳戶及啟動 research，輸出 TradePlan advisory；交易按鈕放獨立 controls，行為明確標 paper。
+- [ ] 聊天可讀帳戶、解析代號及讀取報告，只解釋功能與簡單市場事實；研究與 TradePlan 只經研究頁發起；交易按鈕放獨立 controls，行為明確標 paper。
 - [ ] POST 操作使用 idempotency key、CSRF、audit；不以樂觀 UI 把待確認委託改為 filled。
 - [ ] Run 上述測試、`npx.cmd playwright test tests/e2e/chat.spec.ts`、前端 typecheck。
 - [ ] Commit `feat: expose read-research chat with separate paper controls`。
@@ -360,17 +360,15 @@ UI render tracing 續接 S04，最後一項尚未完整驗收。既有確認需�
 - [ ] 確認 API／harness registry 沒有 options submit capability；跑 e2e 與 typecheck。
 - [ ] Commit `feat: add transparent research-only options workspace`。
 
-### Task 18 — iPhone PWA、私人 HTTPS 與前景恢復
+### Task 18 — 私人 HTTPS 與安全重連
 
-**Files:** Create `apps/desk-web/public/{manifest.webmanifest,icons/}`、`src/app/pwa.ts`、`tests/e2e/mobile.spec.ts`、`docs/runbooks/private-access.md`。
+**Files:** Create `docs/runbooks/private-access.md`、`tests/e2e/reconnect.spec.ts`。
 **Interfaces:** browser session／event cursor；Task 3 身份、Task 7 snapshot 協定。
 
-- [ ] 測試手機 viewport 導航、44px 主要觸控目標、圖表拖動、期權鏈橫向瀏覽、鍵盤 focus、錯誤可恢復。
-- [ ] Run `npx.cmd playwright test tests/e2e/mobile.spec.ts`，確認缺功能失敗。
-- [ ] 靜態殼可 cache，private API no-store；不排隊重播離線交易控制。resume 先讀完整狀態再接增量。
+- [ ] private API 回應 `no-store`；不排隊重播離線交易控制。恢復連線或回到前景時，先重新驗證 session 並讀完整狀態，再接增量。
 - [ ] 設定 Tailscale Serve 私人 HTTPS；不公開 broker／OpenD port，不為方便關閉應用身份。
-- [ ] iPhone Safari 真機加入主畫面，測 Wi-Fi↔流動網絡、鎖屏／回前景、session expiry；Playwright 模擬不能代替真機結果。
-- [ ] Commit `feat: deliver private iPhone PWA and safe reconnect`。
+- [ ] 桌面瀏覽器測試網絡切換、session expiry、回到前景後的重新驗證；Playwright 測試通過後，仍需在實際使用的桌面瀏覽器上手動確認。
+- [ ] Commit `feat: deliver private HTTPS and safe reconnect`。
 
 ### Task 19 — 第一版完整端到端整合
 

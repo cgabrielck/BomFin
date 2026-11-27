@@ -1,5 +1,18 @@
 # Execution checkpoint
 
+- 2026-11-28 未提交改动整理：HEAD `96780b0`。S07 回测 bootstrap（`services/gabfin/experiments/{kernel,scorecard}.py`）与测试、Massive 诊断脚本、research counter_evidence schema 与 harness 越权测试已分组提交。
+  验证：`pytest tests/gabfin tests/providers` 1535 passed；`npm run typecheck` 与 `npm run build` exit 0。
+  误删的 `docs/demo/strategy-layer/*` 已从 HEAD 恢复，未删除。S07 仅为 bootstrap：未做 LEAN/Nautilus spike 决定、时间切分 holdout 与成本后基准的完整验收。
+
+- 2026-11-27 13:50 UTC 用户授权真实Massive现场验证：`scripts/verify-massive-live.py`仅输出白名单诊断。
+  reference AAPL/MSFT均ticker匹配、stocks/us/active/USD，ZZZZZZ不存在；3请求、0限流。
+  单连接WS Q.AAPL握手/订阅ACK通过，24.58秒收到3帧且3条通过现有QuoteMarketEvent解析，最后event_at=13:50:27.998 UTC；closed=true。
+  暂停原19443 live进程后探测，结束后恢复19443；19444/19445离线实例保留。本次证明reference及股票报价传输可用，不代表期权/全部频道权益或G2完整验收。
+  13:55 UTC扩展探测：SPY期权snapshot单页20个有效合约、有next_page；2个有Greeks及IV，未抓全链。
+  股票T/A/AM与期权Q/T/AM共6参数均ACK；45秒观察T.AAPL=73、A.AAPL=6、AM.AAPL=1、Q.O:SPY261127C00595000=316。
+  期权T/AM未见推送，仅确认ACK，不能宣称实际数据通过；4次REST、0限流、WS closed=true，恢复19443。
+  诊断脚本语法/lint/秘密扫描通过；真实LLM仍按用户决定后续验证。
+
 - 2026-11-27 桌面续建：`universe/directory.py`持久化验证标的；Massive reference核对ticker/us/stocks/active/USD，404与供应商故障/限流分开。
   launcher共享reference/history REST client；目录seed保留既有UUID。ResearchJobs动态读取目录，新标的不需重建队列。
   `research/directory_capture.py`先读本地tape，缺失按需导入370日窗口到昨日；unknown coverage保留，无自动WS订阅。

@@ -5,7 +5,7 @@
 - 首个切片已实现：有来源候选SQLite、UTC as-of/到期/排除、原子导入、会话/CSRF解析API、server首页真实空态与逐项解析→研究入口。
 - Massive reference验证active US USD股票后持久注册；非预设标的动态进入研究队列，缺本地日线时按需导入370日窗口；离线只读目录。供应商未知/故障/限流逐项区分。
 - 机构自动feed/来源研究登记、多来源聚合仍待；候选已可映射ticker/公司名并进入研究；手动导入使用EvidenceItem/CandidateObservation。
-- 验证：完整Python1520 passed；清单与TLS研究闭环11 passed；名称补充后聚焦测试/build通过。真实reference现场请求未验证，LLM仍未配置。
+- 验证：完整Python1520 passed；清单与TLS研究闭环11 passed；名称补充后聚焦测试/build通过。真实reference与WS于13:50 UTC实测通过，细节见execution；LLM仍未配置。
 - 真实LLM仍按用户决定明日验证；未迁移到总计划S07回测。
 
 ## S5/S6 — 本地桌面已交付，真实模型后续验收
