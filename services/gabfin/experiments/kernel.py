@@ -61,6 +61,31 @@ def _fill_price(raw: Decimal, side: str, cfg: BacktestConfig) -> Decimal:
     return raw * (1 + adverse) if side == "buy" else raw * (1 - adverse)
 
 
+def _sized_shares(cash: Decimal, price: Decimal, cfg: BacktestConfig) -> int:
+    """Largest whole share count whose fill price plus commission fits in cash."""
+    per_share = price + cfg.commission_per_share
+    if per_share <= 0:
+        return 0
+    return int((cash / per_share).to_integral_value(rounding=ROUND_FLOOR))
+
+
+def buy_and_hold_return(bars: Sequence[Bar], cfg: BacktestConfig) -> Decimal:
+    """Buy on the first fillable bar's open, mark at last close, same costs."""
+    if len(bars) < 2 or cfg.capital <= 0:
+        return Decimal("0")
+    entry_bar = bars[1]  # a signal on bar 0 fills here at the earliest
+    price = _fill_price(entry_bar.open, "buy", cfg)
+    if price <= 0:
+        return Decimal("0")
+    qty = _sized_shares(cfg.capital, price, cfg)
+    if qty <= 0:
+        return Decimal("0")
+    exit_price = _fill_price(bars[-1].close, "sell", cfg)
+    cash = cfg.capital - price * qty - cfg.commission_per_share * qty
+    cash += exit_price * qty - cfg.commission_per_share * qty
+    return (cash - cfg.capital) / cfg.capital
+
+
 def run_backtest(bars: Sequence[Bar], signals: Sequence[Signal],
                  cfg: BacktestConfig) -> BacktestResult:
     index_by_day = {bar.day: i for i, bar in enumerate(bars)}
@@ -80,7 +105,7 @@ def run_backtest(bars: Sequence[Bar], signals: Sequence[Signal],
         action = fills.get(i)
         if action == "long" and shares == 0:
             price = _fill_price(bar.open, "buy", cfg)
-            qty = int((cash / price).to_integral_value(rounding=ROUND_FLOOR))
+            qty = _sized_shares(cash, price, cfg)
             if qty > 0:
                 commission = cfg.commission_per_share * qty
                 cash -= price * qty + commission

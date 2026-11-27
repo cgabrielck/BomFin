@@ -48,10 +48,24 @@ def test_costs_are_counted_once_per_side():
                          spread_bps=D("0"), slippage_bps=D("0"))
     result = run_backtest(bars, signals, cfg)
     trade = result.trades[0]
-    # 10 shares, one commission on entry and one on exit: 0.10 + 0.10
-    assert trade.commission == D("0.20")
-    assert trade.pnl == D("-0.20")
-    assert result.equity_curve[-1] == D("999.80")
+    # 1000 cash, 100.01 per share incl. commission -> 9 shares (10 would overdraw cash).
+    # Entry commission 0.09 + exit commission 0.09 = 0.18; buy 900, sell 900.
+    assert trade.shares == 9
+    assert trade.commission == D("0.18")
+    assert trade.pnl == D("-0.18")
+    assert result.equity_curve[-1] == D("999.82")
+
+
+def test_sizing_never_overdraws_cash_when_commission_applies():
+    bars = _bars(closes=[100, 100, 100], opens=[100, 100, 100])
+    signals = [Signal(day=bars[0].day, side="long")]
+    cfg = BacktestConfig(capital=D("1000"), commission_per_share=D("0.5"),
+                         spread_bps=D("0"), slippage_bps=D("0"))
+    result = run_backtest(bars, signals, cfg)
+    # 100.5 per share incl. commission -> floor(1000 / 100.5) = 9, cash 1000 - 904.5 = 95.5.
+    # Still long at the end, marked at close 100: 95.5 + 9 * 100 = 995.5.
+    assert result.equity_curve[-1] == D("995.5")
+    assert result.equity_curve[-1] >= 0
 
 
 def test_no_lookahead_signal_uses_only_past_bars():

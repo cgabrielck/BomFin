@@ -4,7 +4,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Sequence
 
-from gabfin.experiments.kernel import Bar, BacktestConfig, BacktestResult
+from gabfin.experiments.kernel import Bar, BacktestConfig, BacktestResult, buy_and_hold_return
 
 ZERO = Decimal("0")
 
@@ -19,6 +19,12 @@ def _max_drawdown(curve: Sequence[Decimal]) -> Decimal:
     return worst
 
 
+def _baseline_return(bars: Sequence[Bar], cfg: BacktestConfig) -> Decimal:
+    # Same fill rules as the strategy: first open is the earliest fillable bar
+    # for a signal on bar 0, so the baseline enters at bars[1].open.
+    return buy_and_hold_return(bars, cfg)
+
+
 def build_scorecard(result: BacktestResult, bars: Sequence[Bar],
                     cfg: BacktestConfig) -> dict:
     curve = result.equity_curve
@@ -26,13 +32,7 @@ def build_scorecard(result: BacktestResult, bars: Sequence[Bar],
     end = curve[-1] if curve else start
     total_return = (end - start) / start if start else ZERO
 
-    # Baseline: buy at first open, mark at last close, same capital, no costs.
-    if bars:
-        shares = (start / bars[0].open).to_integral_value(rounding="ROUND_FLOOR")
-        baseline_end = shares * bars[-1].close + (start - shares * bars[0].open)
-        baseline = (baseline_end - start) / start
-    else:
-        baseline = ZERO
+    baseline = _baseline_return(bars, cfg)
 
     wins = [t for t in result.trades if t.pnl > 0]
     return {

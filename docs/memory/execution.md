@@ -1,5 +1,10 @@
 # Execution checkpoint
 
+- 2026-11-28 S07 续作（未推送）：新增 `services/gabfin/experiments/splits.py`（walk-forward，含 purge horizon 与 embargo）。
+  kernel 仓位改为 floor(cash/(成交价+佣金))，避免超买导致现金为负；新增 `buy_and_hold_return`，scorecard 基准与策略同一套成交与成本规则，修正除零。
+  独立只读审查两轮：第一轮两项阻断已修，第二轮无阻断。`pytest tests/gabfin tests/providers` 1543 passed。
+  仍未完成：止损/目标同根 K 线保守解析、做空与借券成本、LEAN/NautilusTrader 引擎决定、holdout 与 scorecard 的正式流程接线。
+
 - 2026-11-28 未提交改动整理：基准 `96780b0`，提交 `2e40d7a`、`ed667ee`、`f3aa6ef`、`688bb44`。S07 回测 bootstrap（`services/gabfin/experiments/{kernel,scorecard}.py`）与测试、Massive 诊断脚本、research counter_evidence schema 与 harness 越权测试已分组提交。
   验证：`pytest tests/gabfin tests/providers` 1535 passed；`npm run typecheck` 与 `npm run build` exit 0。
   误删的 `docs/demo/strategy-layer/*` 已从 HEAD 恢复，未删除。S07 仅为 bootstrap：未做 LEAN/Nautilus spike 决定、时间切分 holdout 与成本后基准的完整验收。
