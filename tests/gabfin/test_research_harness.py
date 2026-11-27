@@ -105,6 +105,20 @@ def test_unlisted_tool_is_rejected(harness, technical):
     assert any("submit_order" in r for r in result.reasons)
 
 
+@pytest.mark.parametrize(
+    "role, forbidden_tool",
+    [
+        ("discovery", "read_bars"),
+        ("portfolio", "compute_indicators"),
+    ],
+)
+def test_each_role_rejects_tools_outside_its_own_card(harness, role, forbidden_tool):
+    card = load_role_card(role, ROLES_DIR)
+    assert forbidden_tool not in card.tools
+    result = _run(harness, card, tools_called=(forbidden_tool,))
+    assert result.execution_result is ExecutionResult.tool_forbidden
+
+
 def test_listed_tools_pass(harness, technical):
     result = _run(harness, technical, tools_called=("read_bars", "compute_indicators"))
     assert result.execution_result is ExecutionResult.success
