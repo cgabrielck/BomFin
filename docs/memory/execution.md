@@ -1,6 +1,6 @@
 # Execution checkpoint
 
-- 2026-11-28 未提交改动整理：HEAD `96780b0`。S07 回测 bootstrap（`services/gabfin/experiments/{kernel,scorecard}.py`）与测试、Massive 诊断脚本、research counter_evidence schema 与 harness 越权测试已分组提交。
+- 2026-11-28 未提交改动整理：基准 `96780b0`，提交 `2e40d7a`、`ed667ee`、`f3aa6ef`、`688bb44`。S07 回测 bootstrap（`services/gabfin/experiments/{kernel,scorecard}.py`）与测试、Massive 诊断脚本、research counter_evidence schema 与 harness 越权测试已分组提交。
   验证：`pytest tests/gabfin tests/providers` 1535 passed；`npm run typecheck` 与 `npm run build` exit 0。
   误删的 `docs/demo/strategy-layer/*` 已从 HEAD 恢复，未删除。S07 仅为 bootstrap：未做 LEAN/Nautilus spike 决定、时间切分 holdout 与成本后基准的完整验收。
 
