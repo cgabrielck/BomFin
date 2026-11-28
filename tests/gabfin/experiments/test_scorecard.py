@@ -44,13 +44,14 @@ def test_scorecard_marks_results_as_backtest_not_live():
     assert card["label"] == "backtest"
     assert card["live_performance"] is False
     assert card["deployment_gate"] == "G7_not_passed"
+    assert card['terminal_policy'] == 'mark_to_market'
 
 
 def test_baseline_is_after_cost_on_same_terms_as_strategy():
     # Buy-and-hold pays one commission on entry and one on exit, like the strategy.
     bars = _bars([100, 100, 100, 100])
     cfg = BacktestConfig(capital=D("1000"), commission_per_share=D("0.01"),
-                         spread_bps=D("0"), slippage_bps=D("0"))
+                         spread_bps=D("0"), slippage_bps=D("0"), liquidate_at_end=True)
     result = run_backtest(bars, [], cfg)
     card = build_scorecard(result, bars, cfg)
     # 9 shares (1000 / 100.01 floored); 0.09 entry + 0.09 exit commissions.
@@ -61,7 +62,7 @@ def test_baseline_is_after_cost_on_same_terms_as_strategy():
 def test_baseline_uses_same_fill_price_and_spread_as_strategy():
     bars = _bars([100, 100, 100, 100])
     cfg = BacktestConfig(capital=D("1000"), commission_per_share=D("0"),
-                         spread_bps=D("20"), slippage_bps=D("0"))
+                         spread_bps=D("20"), slippage_bps=D("0"), liquidate_at_end=True)
     result = run_backtest(bars, [], cfg)
     card = build_scorecard(result, bars, cfg)
     # Half-spread 10 bps on each side. Buy fills 100.10 -> 9 shares, cost 900.90, cash 99.10.
@@ -75,6 +76,76 @@ def test_zero_capital_or_zero_open_does_not_crash_scorecard():
                          spread_bps=D("0"), slippage_bps=D("0"))
     card = build_scorecard(run_backtest(bars, [], cfg), bars, cfg)
     assert card["baseline_buy_and_hold_return"] == D("0")
+
+
+def test_final_scorecard_uses_persistent_holdout_gate(tmp_path):
+    from gabfin.experiments.audit import ExperimentAudit
+    from gabfin.experiments.scorecard import evaluate_final_holdout
+    import pytest
+
+    audit = ExperimentAudit(tmp_path / 'experiments.sqlite')
+    bars = _bars([100, 100, 110])
+    signals = [Signal(bars[0].day, 'long')]
+    result = evaluate_final_holdout(audit, 'frozen-manifest-and-range', 'strategy-v1',
+                                   {'window': 20}, bars, signals, CFG)
+    assert result['total_return'] == '0.1'
+    assert result['label'] == 'backtest'
+    assert result['strategy_version'] == 'strategy-v1'
+    assert result['parameters'] == {'window': 20}
+    assert result['execution_config']['capital'] == str(CFG.capital)
+    assert result['execution_config']['commission_per_share'] == str(CFG.commission_per_share)
+    assert audit.holdout_result(result['dataset_key']) == result
+    with pytest.raises(PermissionError):
+        evaluate_final_holdout(audit, 'frozen-manifest-and-range', 'strategy-v2',
+                              {'window': 30}, bars, signals, CFG)
+
+
+def test_holdout_cannot_be_reopened_by_renaming_dataset_or_changing_costs(tmp_path):
+    from gabfin.experiments.audit import ExperimentAudit
+    from gabfin.experiments.scorecard import evaluate_final_holdout
+    import pytest
+
+    audit = ExperimentAudit(tmp_path / 'experiments.sqlite')
+    bars = _bars([100, 100, 110])
+    evaluate_final_holdout(audit, 'first-name', 'strategy', {}, bars, [], CFG)
+    changed_costs = BacktestConfig(D('1000'), D('1'), D('0'), D('0'))
+    with pytest.raises(PermissionError):
+        evaluate_final_holdout(audit, 'renamed', 'other-strategy', {}, bars, [], changed_costs)
+
+
+def test_content_identity_is_numeric_and_not_decimal_formatting(tmp_path):
+    from gabfin.experiments.audit import ExperimentAudit
+    from gabfin.experiments.scorecard import evaluate_final_holdout
+    import pytest
+
+    audit = ExperimentAudit(tmp_path / 'experiments.sqlite')
+    bars = _bars([100, 100, 110])
+    evaluate_final_holdout(audit, 'name', 'strategy', {}, bars, [], CFG)
+    equivalent = [Bar(b.day, D(str(b.open) + '.00'), D(str(b.close) + '.00')) for b in bars]
+    with pytest.raises(PermissionError):
+        evaluate_final_holdout(audit, 'other', 'strategy', {}, equivalent, [], CFG)
+
+
+def test_holdout_identity_tracks_prices_dates_and_high_low():
+    from gabfin.experiments.scorecard import holdout_content_key
+    from datetime import timedelta
+    bars = _bars([100, 100, 110])
+    original = holdout_content_key(bars)
+    changed_close = bars[:-1] + [Bar(bars[-1].day, D('110'), D('111'))]
+    changed_day = bars[:-1] + [Bar(bars[-1].day + timedelta(days=1), D('110'), D('110'))]
+    with_range = bars[:-1] + [Bar(bars[-1].day, D('110'), D('110'), high=D('112'), low=D('109'))]
+    assert len({original, holdout_content_key(changed_close),
+                holdout_content_key(changed_day), holdout_content_key(with_range)}) == 4
+
+
+def test_holdout_rejects_empty_and_nonfinite_content():
+    from gabfin.experiments.scorecard import holdout_content_key
+    import pytest
+    with pytest.raises(ValueError, match='empty'):
+        holdout_content_key([])
+    bars = _bars([100])
+    with pytest.raises(ValueError, match='finite'):
+        holdout_content_key([Bar(bars[0].day, D('NaN'), D('100'))])
 
 
 def test_sample_size_and_trade_count_are_reported():
