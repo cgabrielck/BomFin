@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
 import {commitQuoteTrace} from '../../shared/transport/market-trace';
 import type { SubscriptionKey } from '../../shared/contracts/generated';
-import { candidates, findCandidate } from './demo-catalog';
 import type { Scenario } from './demo-catalog';
 import { useMarketSubscription } from './useMarketSubscription';
+import { useCandidatesList } from './useCandidatesList';
 import ChartPanel from '../chart/ChartPanel';
 import MacroPanel from '../macro/MacroPanel';
 import FeedCapabilityBadges from '../feed/FeedCapabilityBadges';
@@ -34,7 +34,8 @@ export default function StockDetail({
   navigate,
   planned,
 }: Props) {
-  const candidate = findCandidate(symbol);
+  const { candidates } = useCandidatesList();
+  const candidate = candidates.find((c) => c.symbol === symbol);
   const keys: SubscriptionKey[] = candidate
     ? [{ instrument_id: candidate.id, channel: 'quote', timeframe: null }]
     : [];

@@ -19,8 +19,10 @@ function noncePresent() {
 }
 
 export function ServerSession({ children }: PropsWithChildren) {
-  const [mode, setModeState] = useState<'demo' | 'server'>('demo');
-  const [status, setStatus] = useState<Status>('needs_pair');
+  const [mode, setModeState] = useState<'demo' | 'server'>(() => 
+    location.protocol === 'https:' ? 'server' : 'demo'
+  );
+  const [status, setStatus] = useState<Status>('checking');
   const [problem, setProblem] = useState('');
   const generation = useRef(0);
   const setMode = (value: 'demo' | 'server') => {

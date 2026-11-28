@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import HomePage from '../features/market/HomePage';
-import { findCandidate } from '../features/market/demo-catalog';
 import type { Scenario } from '../features/market/demo-catalog';
 import { PlannedDialog } from '../shared/ui/PlannedDialog';
 import { useRoute } from './useRoute';

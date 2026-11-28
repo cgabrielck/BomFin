@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { candidates } from './demo-catalog';
 import type { Scenario } from './demo-catalog';
+import { useCandidatesList } from './useCandidatesList';
 import { AccountSummary } from './AccountSummary';
 
 interface Props {
@@ -21,6 +21,7 @@ export default function HomePage({
   reset,
   planned,
 }: Props) {
+  const { candidates } = useCandidatesList();
   const [filter, setFilter] = useState<'all' | 'watch'>('all');
   const query = search.trim().toLowerCase();
   const visible =
@@ -106,14 +107,14 @@ export default function HomePage({
                     <button className="card-title" onClick={() => navigate(item.symbol)}>
                       {item.symbol} ↗
                     </button>
-                    <div className="stock-name">{item.name} · 美股示例</div>
+                    <div className="stock-name">{item.name}</div>
                   </div>
-                  <span className="pill amber">{item.tag} · 示例</span>
+                  <span className="pill gray">候選</span>
                 </div>
-                <p className="why">{item.why}</p>
+                <p className="why">在列表中</p>
                 <div className="card-foot">
-                  <span>{item.horizon}</span>
-                  <span>{item.missing}</span>
+                  <span>—</span>
+                  <span>—</span>
                   <button
                     className="text-button"
                     aria-label={`${item.symbol} ${watch.has(item.symbol) ? '移出' : '加入'}自選`}
@@ -129,7 +130,7 @@ export default function HomePage({
           {!visible.length && (
             <div className="empty">
               <strong>目前沒有符合的股票</strong>
-              <p>可試 AAPL、MSFT 或 NVDA；本頁只有三檔固定示例。</p>
+              <p>請配對登入以取得真實候選列表。</p>
               <button
                 className="button secondary"
                 onClick={() => {
