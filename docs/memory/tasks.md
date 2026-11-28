@@ -1,5 +1,19 @@
 # Pending tasks
 
+## S06 — 結果鍵接線完成，快取讀取尚待設計（2026-11-28）
+
+- D1 結果鍵版本接線與整合驗證已完成；結果及限制由 [架構補充第 11 節](../superpowers/specs/2026-11-28-s06-s07-architecture-addendum.md#11-验证状态) 擁有。
+- 未來若實作快取讀取，需先定義呼叫前查找鍵與模型 alias 失效規則；工具語意變更須更新 `SnapshotTools.VERSION`。
+
+## S07 — 日線回測研究實作與選型完成，G7 仍不放行（2026-11-28）
+
+- 日線 kernel、offline runner、三個 baseline、manifest 驗證、holdout 審計與 Nautilus/LEAN 選型已實作；證據及剩餘界線由架構補充 §12–14 與 `docs/audit/engine-bakeoff.md` 擁有。
+- 最後聚焦獨立審查發現兩項 Important：正式區間忽略 embargo、官方切分僅一個 walk-forward fold。已 RED→GREEN 修正；其餘三項 Minor 列為延後，不阻擋日線研究交付。
+- 程式提交 `e930b20`；最新完整驗證 `.venv/Scripts/python.exe -m pytest tests/gabfin tests/providers -q`：1640 passed（65.04 秒）；experiments 104 passed；lint 與 staged whitespace 檢查通過。S07 有限範圍審查完成，LEAN 未實跑、盤中／extended-hours／margin／locate／dividends 缺失；不代表策略獲利證明或 paper/live/G7 核准。未 push。
+
+- 修正後加強公開 runner 的多 fold 驗證，並拒絕 embargo 導致不足兩根 bar 的 validation／holdout。舊真實報告採修正前切分，僅作歷史管線證據；不得當作新版 runner 的真實多 fold 驗收，不重開已消耗 final。
+- 延後 Minor：final 失敗時 trial JSON 保存、舊內容鍵 helper 的 OHLC 完整度差異、短樣本風險指標狀態。正式 runner 已有日期區間鎖，helper 不作正式 holdout 入口。
+
 ## 桌面候选与清单（用户选择的下一阶段，2026-11-27）
 
 - 首个切片已实现：有来源候选SQLite、UTC as-of/到期/排除、原子导入、会话/CSRF解析API、server首页真实空态与逐项解析→研究入口。

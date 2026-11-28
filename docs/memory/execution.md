@@ -1,5 +1,28 @@
 # Execution checkpoint
 
+- 2026-11-28 S07 本地提交收尾：保留 S06 未提交修改，僅 stage experiments/strategies、對應測試與三支 S07 腳本、engine-bakeoff；索引起始為空，無需因不同檔案的混合修改另開 checkout。
+  修正 embargo 後的最小區間檢查（3 項 RED→GREEN），公開 runner 以 477 根資料直接驗證多 fold；聚焦 experiments 104 passed。修正一個測試邊界誤算（2 根誤當 1 根）。
+  清除 tasks 與架構補充的過時待審狀態；舊真實報告明示為時間切分修正前歷史證據，不重開已消耗 final。
+  完整 GabFin/providers 1640 passed／65.04 秒、lint 與 staged diff check 通過；程式提交 `e930b20`（26 檔）。文件與 checkpoint 另行提交，未 push；工作樹剩 S06 research 修改及其測試。下一單位 S08 動態風控／paper OMS，先依既有規格定義未批准數值的 fail-closed 行為。
+
+- 2026-11-28 S07 收尾，base `d529420`、既有 feature branch 混合修改保留，未提交／推送。
+  新增 `scripts/compare-nautilus-fixtures.py` 與 `docs/audit/engine-bakeoff.md`；原生 Nautilus 1.231.0 五案例差異已量測，LEAN runtime 缺失依可操作性拒採。引擎裁定見架構補充 §14。
+  bracket 與 written_at 防護、embargo 正式區間、至少 3 個 rolling folds 均以 RED→GREEN 補測。SPY 兩 baseline validation 保存含負結果，未重跑已消耗的 AAPL final。
+  獨立唯讀審查以 `d529420` 為基準；兩項 Important 已修，三項 Minor 延後。完整 `.venv/Scripts/python.exe -m pytest tests/gabfin tests/providers -q`：1637 passed／65.84 秒；experiments 101 passed；ReadLints 無錯誤、git diff --check 退出 0。
+  日線研究交付證據齊備但不代表全 S07 session 能力；盤中／extended-hours／margin／locate／dividends 缺失，不做 paper/live/G7 放行。尚未建立 commit。
+
+- 2026-11-28 S07 真實封存驗收續作：新增 `scripts/archive-s07-live.py` 及 5 項離線測試；兩個明確 REST 請求封存 AAPL/SPY 各 477 根至 `runtime/s07-20261128/tape`，未購買／交易／碰 WS。
+  固定 trend(20)/hold5 經正式 CLI 完成一次 final，報告 `runtime/s07-20261128/report.json`、審計 `experiments.sqlite`；第二次同指令退出 1，拒絕 consumed holdout。詳細數值及限制由架構補充 §13 擁有。
+  驗證 experiments 94 passed（7.01 秒）、git diff --check 退出 0；本輪未重跑全庫（既有 1625 passed 非本輪結果）。未提交／推送，未派子 Agent／未獨立審查；下一單位為外部引擎 parity。
+
+- 2026-11-28 S07 日線研究流程續作，base `d529420`，分支 `feat/research-harness-langgraph`，保留既有混合修改，未提交／推送。
+  新增 datasets/runner/metrics/engine_protocol/fixtures/temporal 與 experiments CLI、strategies baselines；kernel 補曝險／成本／R 所需 ledger，拒絕無效價格／費率。
+  實作範圍、裁定及限制由[架構補充 §12](../superpowers/specs/2026-11-28-s06-s07-architecture-addendum.md#12-s07-日線研究流程與引擎決策2026-11-28)擁有；原計畫檔未改。
+  TDD 抓到並修正：初始本金 DD、隔夜基準歸因、既有 holdout 移入訓練、validation 改作 holdout、trial 寫入競態、凍結競態、失敗 attempt 遺漏。
+  驗證 `.venv/Scripts/python.exe -m pytest tests/gabfin tests/providers -q`：1625 passed，64.81 秒；最後聚焦 experiments：89 passed；CLI help/lint/diff check 通過。
+  日線 adapter 五手算零差異；Nautilus 1.231.0 原生 next-open probe 仍失敗；Windows/WSL 缺 LEAN runtime，未跑完整外部比較。
+  僅自查，未獨立審查；本機 tape 僅 3 根 AAPL、無 SPY；仍缺真實封存策略驗收／盤中模型，S07 全範圍不標完成，G7 不放行。
+
 - 2026-11-28 S07 续作（未推送）：新增 `services/gabfin/experiments/splits.py`（walk-forward，含 purge horizon 与 embargo）。
   kernel 仓位改为 floor(cash/(成交价+佣金))，避免超买导致现金为负；新增 `buy_and_hold_return`，scorecard 基准与策略同一套成交与成本规则，修正除零。
   独立只读审查两轮：第一轮两项阻断已修，第二轮无阻断。`pytest tests/gabfin tests/providers` 1543 passed。
