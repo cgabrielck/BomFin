@@ -1,10 +1,23 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useServerSession } from '../../app/ServerSession';
 import type { IndicatorStatus } from '../../shared/contracts/generated';
 import { fetchIndicators } from '../../shared/transport/analysis';
-import { useServerSession } from '../../app/ServerSession';
+import {
+  fetchSwingIndicators,
+  type SwingIndicatorsResponse,
+} from '../../shared/transport/strategies';
 import { useAnalysis } from '../analysis/useAnalysis';
-import { INDICATOR_GROUPS, toLines } from './indicator-lines';
-import type { IndicatorGroup, IndicatorLine } from './indicator-lines';
+import {
+  INDICATOR_GROUPS,
+  INDICATOR_PRESETS,
+  swingToLines,
+  toLines,
+} from './indicator-lines';
+import type {
+  IndicatorGroup,
+  IndicatorLine,
+  IndicatorPresetId,
+} from './indicator-lines';
 
 /**
  * The indicator overlay on the chart.
@@ -23,6 +36,7 @@ import type { IndicatorGroup, IndicatorLine } from './indicator-lines';
 
 /** The timeframe the overlay asks the backend for. */
 const TIMEFRAME = '1min';
+const SWING_LIMIT = 260;
 
 /** The reason an indicator has no value, in the words of the backend. */
 function statusText(status: IndicatorStatus): string {
@@ -30,8 +44,9 @@ function statusText(status: IndicatorStatus): string {
   if (status.reason === 'insufficient_history') {
     const required = status.required_bars;
     const observed = status.observed_bars;
-    if (required !== undefined && observed !== undefined)
+    if (required !== undefined && observed !== undefined) {
       return `${name} 需 ${required} 根，現有 ${observed} 根`;
+    }
     return `${name} 歷史長度不足`;
   }
   if (status.reason) return `${name}：${status.reason}`;
@@ -45,9 +60,25 @@ function groupOf(status: IndicatorStatus): IndicatorGroup | undefined {
   );
 }
 
+function formatRsPct(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '—';
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return value;
+  const pct = parsed * 100;
+  return `${pct > 0 ? '+' : ''}${pct.toFixed(1)}%`;
+}
+
+type SwingState =
+  | { phase: 'idle' }
+  | { phase: 'loading'; symbol: string }
+  | { phase: 'ready'; symbol: string; data: SwingIndicatorsResponse }
+  | { phase: 'error'; symbol: string; message: string };
+
 export interface IndicatorOverlayProps {
   /** The instrument whose history the indicators come from. */
   instrumentId: string;
+  /** The ticker symbol used for daily swing indicator presets. */
+  symbol?: string;
   /** True when the desk is showing sample data rather than the server. */
   demo?: boolean;
   /** The lines the chart should draw, lifted to the chart by the parent. */
@@ -64,16 +95,28 @@ export interface IndicatorOverlayProps {
  */
 export default function IndicatorOverlay({
   instrumentId,
+  symbol,
   demo = false,
   onLines,
   candleCoverage,
 }: IndicatorOverlayProps) {
   const session = useServerSession();
+  const [presetId, setPresetId] = useState<IndicatorPresetId>('standard');
   const [selected, setSelected] = useState<string[]>([]);
+  const [swingState, setSwingState] = useState<SwingState>({ phase: 'idle' });
   // The demo desk has no server behind it. Asking anyway would produce
   // an error that reads like a broken service rather than a desk that
   // was never connected.
   const enabled = !demo && session.mode === 'server' && session.status === 'paired';
+  const activePreset = useMemo(
+    () =>
+      INDICATOR_PRESETS.find((item) => item.id === presetId) ??
+      INDICATOR_PRESETS[0],
+    [presetId],
+  );
+  const needsSwing = activePreset.swingKeys.length > 0;
+  const normalizedSymbol = symbol?.trim().toUpperCase() ?? '';
+
   const wanted = useMemo(
     () => INDICATOR_GROUPS.filter((group) => selected.includes(group.label)),
     [selected],
@@ -96,10 +139,53 @@ export default function IndicatorOverlay({
   );
   const response =
     view.state.phase === 'ready' ? view.state.data : undefined;
-  const lines = useMemo(
+
+  useEffect(() => {
+    if (!enabled || !needsSwing || !normalizedSymbol) {
+      setSwingState({ phase: 'idle' });
+      return;
+    }
+    const controller = new AbortController();
+    setSwingState({ phase: 'loading', symbol: normalizedSymbol });
+    fetchSwingIndicators(normalizedSymbol, SWING_LIMIT, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setSwingState({ phase: 'ready', symbol: normalizedSymbol, data });
+        }
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          setSwingState({
+            phase: 'error',
+            symbol: normalizedSymbol,
+            message:
+              error instanceof Error ? error.message : '日線波段指標暫時不可用',
+          });
+        }
+      });
+    return () => controller.abort();
+  }, [enabled, needsSwing, normalizedSymbol]);
+
+  const standardLines = useMemo(
     () => (response ? toLines(response.series, names) : []),
     [response, names],
   );
+  const swingLines = useMemo(() => {
+    if (
+      !needsSwing ||
+      swingState.phase !== 'ready' ||
+      swingState.symbol !== normalizedSymbol
+    ) {
+      return [];
+    }
+    return swingToLines(swingState.data, activePreset.swingKeys);
+  }, [needsSwing, swingState, normalizedSymbol, activePreset.swingKeys]);
+
+  const lines = useMemo(
+    () => [...standardLines, ...swingLines],
+    [standardLines, swingLines],
+  );
+
   // The parent owns the chart, so the lines are handed up rather than
   // drawn here. A component that both fetched and drew would own two
   // concerns the reader cannot tell apart.
@@ -107,23 +193,40 @@ export default function IndicatorOverlay({
     onLines?.(lines);
   }, [lines, onLines]);
 
-  if (demo)
+  const applyPreset = (nextId: IndicatorPresetId) => {
+    const next =
+      INDICATOR_PRESETS.find((item) => item.id === nextId) ??
+      INDICATOR_PRESETS[0];
+    setPresetId(next.id);
+    setSelected([...next.standardGroups]);
+  };
+
+  if (demo || session.mode !== 'server') {
     return (
       <section className="indicator-overlay" aria-label="指標疊圖">
+        <div className="indicator-controls indicator-presets" role="group" aria-label="指標預設套組">
+          <span className="tiny">套組：</span>
+          {INDICATOR_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className={`text-button ${presetId === preset.id ? 'active' : ''}`}
+              aria-pressed={presetId === preset.id}
+              data-testid={`indicator-preset-${preset.id}`}
+              onClick={() => applyPreset(preset.id)}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
         <p className="tiny" data-testid="indicator-demo">
           示範資料工作台 · 未接入指標服務
+          {presetId !== 'standard' ? `（${activePreset.label} 需切換至伺服器行情後載入）` : ''}
         </p>
       </section>
     );
-  if (session.mode !== 'server')
-    return (
-      <section className="indicator-overlay" aria-label="指標疊圖">
-        <p className="tiny" data-testid="indicator-demo">
-          示範資料工作台 · 未接入指標服務
-        </p>
-      </section>
-    );
-  if (session.status !== 'paired')
+  }
+  if (session.status !== 'paired') {
     return (
       <section className="indicator-overlay" aria-label="指標疊圖">
         <p className="tiny" data-testid="indicator-unauthorized">
@@ -131,6 +234,7 @@ export default function IndicatorOverlay({
         </p>
       </section>
     );
+  }
 
   const statuses = response?.statuses ?? [];
   const shown = statuses.filter((status) => {
@@ -138,13 +242,44 @@ export default function IndicatorOverlay({
     return group ? selected.includes(group.label) : true;
   });
   const coverage = response?.source_coverage;
+  const swingData =
+    needsSwing &&
+    swingState.phase === 'ready' &&
+    swingState.symbol === normalizedSymbol
+      ? swingState.data
+      : null;
+  const stage2Total = swingData
+    ? Object.keys(swingData.checklist.stage2.checks).length || 8
+    : 8;
+  const vcpTight = swingData
+    ? swingData.checklist.vcp.prior_confirmed_legs_pass ||
+      swingData.checklist.vcp.prior_tight_dry_pass
+    : false;
+
   return (
     <section className="indicator-overlay" aria-label="指標疊圖">
+      <div className="indicator-controls indicator-presets" role="group" aria-label="指標預設套組">
+        <span className="tiny">套組：</span>
+        {INDICATOR_PRESETS.map((preset) => (
+          <button
+            key={preset.id}
+            type="button"
+            className={`text-button ${presetId === preset.id ? 'active' : ''}`}
+            aria-pressed={presetId === preset.id}
+            data-testid={`indicator-preset-${preset.id}`}
+            onClick={() => applyPreset(preset.id)}
+          >
+            {preset.label}
+          </button>
+        ))}
+      </div>
+
       <div className="indicator-controls">
         <span className="tiny">指標：</span>
         {INDICATOR_GROUPS.map((group) => (
           <button
             key={group.label}
+            type="button"
             className={`text-button ${selected.includes(group.label) ? 'active' : ''}`}
             aria-pressed={selected.includes(group.label)}
             data-testid={`indicator-toggle-${group.label}`}
@@ -160,12 +295,54 @@ export default function IndicatorOverlay({
           </button>
         ))}
       </div>
+
+      {needsSwing && swingState.phase === 'loading' && (
+        <p role="status" className="tiny" data-testid="swing-indicator-loading">
+          載入 {normalizedSymbol} 日線波段指標…
+        </p>
+      )}
+      {needsSwing && swingState.phase === 'error' && (
+        <p className="tiny" data-testid="swing-indicator-error">
+          波段指標暫無資料：{swingState.message}；不影響既有 K 線與標準指標。
+        </p>
+      )}
+      {swingData && (
+        <div
+          className="swing-status-strip"
+          data-testid="swing-status-strip"
+          role="status"
+        >
+          <span
+            className={`pill ${swingData.checklist.stage2.pass ? 'up' : 'amber'}`}
+            data-testid="swing-stage2-badge"
+          >
+            Stage 2: {swingData.checklist.stage2.points}/{stage2Total}
+          </span>
+          <span
+            className={`pill ${vcpTight ? 'up' : 'gray'}`}
+            data-testid="swing-vcp-badge"
+          >
+            VCP: {vcpTight ? '收縮達標' : '整理觀察'}
+            {swingData.checklist.vcp.contracting_legs > 0
+              ? ` (${swingData.checklist.vcp.contracting_legs} 段)`
+              : ''}
+          </span>
+          <span className="tiny">
+            RS vs SPY：<b>{formatRsPct(swingData.checklist.relative_strength_spy)}</b>
+          </span>
+          <span className="tiny muted">
+            日線基準：{swingData.as_of}
+          </span>
+        </div>
+      )}
+
       {coverage && (
         <p className="tiny" data-testid="indicator-coverage">
           指標口徑：{coverage}
           {candleCoverage ? ` · K 線口徑：${candleCoverage}` : ''}
         </p>
       )}
+
       {lines.length > 0 && (
         <p className="tiny chart-indicators" aria-label="指標圖例">
           {lines.map((line) => {
@@ -179,7 +356,7 @@ export default function IndicatorOverlay({
                 {Object.keys(line.params).length > 0 && (
                   <sub>
                     {Object.entries(line.params)
-                      .map(([key, value]) => `${key}=${value}`)
+                      .map(([paramKey, value]) => `${paramKey}=${value}`)
                       .join(',')}
                   </sub>
                 )}{' '}
@@ -192,6 +369,7 @@ export default function IndicatorOverlay({
           })}
         </p>
       )}
+
       {view.loading && (
         <p role="status" className="tiny">
           載入指標…
@@ -203,7 +381,11 @@ export default function IndicatorOverlay({
         </p>
       )}
       {view.state.phase === 'unavailable' && (
-        <p role="alert" className="state-banner" data-testid="indicator-unavailable">
+        <p
+          role="alert"
+          className="state-banner"
+          data-testid="indicator-unavailable"
+        >
           {view.state.message}；不顯示上一次的值當成新的。
         </p>
       )}
@@ -229,11 +411,14 @@ export default function IndicatorOverlay({
           ))}
         </ul>
       )}
-      {response && response.series.length === 0 && statuses.length === 0 && (
-        <p className="tiny" data-testid="indicator-empty">
-          這段時間框架沒有可計算的指標序列。
-        </p>
-      )}
+      {response &&
+        response.series.length === 0 &&
+        statuses.length === 0 &&
+        swingLines.length === 0 && (
+          <p className="tiny" data-testid="indicator-empty">
+            這段時間框架沒有可計算的指標序列。
+          </p>
+        )}
     </section>
   );
 }

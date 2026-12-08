@@ -28,6 +28,7 @@ Four rules this launcher keeps:
 from __future__ import annotations
 
 import argparse
+from contextlib import AsyncExitStack
 import asyncio
 from contextlib import asynccontextmanager
 import json
@@ -43,10 +44,11 @@ from gabfin.api.app import create_market_app  # noqa: E402
 from gabfin.api.market_gateway import MarketGateway  # noqa: E402
 from gabfin.api.sessions import SessionStore  # noqa: E402
 from gabfin.contracts.analysis import CapabilitiesResponse  # noqa: E402
-from gabfin.contracts.market import Instrument  # noqa: E402
+from gabfin.contracts.market import AssetClass, Instrument  # noqa: E402
 from gabfin.contracts.subscriptions import SubscriptionKey  # noqa: E402
 from gabfin.market.coordinator import MarketCoordinator  # noqa: E402
-from gabfin.market.host import serve_market  # noqa: E402
+from gabfin.market.host import serve_market, serve_dynamic_market  # noqa: E402
+from gabfin.market.session import CalendarSession  # noqa: E402
 from gabfin.providers.massive.adapter import MassiveQuoteAdapter  # noqa: E402
 from gabfin.providers.futu.symbols import InstrumentCatalog  # noqa: E402
 
@@ -94,7 +96,7 @@ class MeasuredCapabilities:
             sources=(self._capabilities,))
 
 
-def build_analysis(instrument: Instrument, tape_root: Path | None):
+def build_analysis(instrument: Instrument, tape_root: Path | None, *, catalog=None):
     """The three analysis planes, wired to whatever this build actually has.
 
     A plane that cannot answer says so. An absent tape or an absent
@@ -105,11 +107,11 @@ def build_analysis(instrument: Instrument, tape_root: Path | None):
 
     planes: dict[str, object] = {}
 
-    if tape_root is not None and tape_root.exists():
+    if tape_root is not None:
         from gabfin.analysis.runtime import InstrumentResolver, TapeHistory
 
-        catalog = InstrumentCatalog([instrument])
-        resolver = InstrumentResolver(catalog, namespace='massive')
+        resolver = InstrumentResolver(catalog if catalog is not None else InstrumentCatalog([instrument]),
+                                      namespace='massive')
         history = TapeHistory(tape_root, resolver, namespace='massive')
         planes['indicators'] = IndicatorPlane(
             history,
@@ -153,8 +155,131 @@ def build_analysis(instrument: Instrument, tape_root: Path | None):
     return planes
 
 
+def feed_factory(instrument, instruments, provider_config, observation):
+    def create():
+        return build_feed(instrument, instruments=instruments, config=provider_config,
+                          license_observation=observation)
+    return create
+
+
+def capability_record(capabilities, *, reason=None):
+    if capabilities is None:
+        return dict(kind='capabilities', source='massive', entitlement='unknown',
+                    reason=reason or 'capabilities_unavailable')
+    checked = capabilities.checked_at
+    return dict(kind='capabilities', source='massive',
+        entitlement=capabilities.latency_label,
+        checked_at=checked.isoformat() if hasattr(checked, 'isoformat') else checked,
+        max_subscriptions=capabilities.max_subscriptions,
+        permission_errors=list(capabilities.permission_errors))
+
+
+def research_limits(path):
+    """Expose configured bounds for analysis with explicit non-execution status."""
+    def read():
+        from gabfin.contracts.policy import PolicyVersion
+        from hashlib import sha256
+        from uuid import NAMESPACE_URL, uuid5
+        try:
+            raw = Path(path).read_bytes()
+            policy = PolicyVersion.model_validate_json(raw)
+            result = policy.risk_bounds.model_dump(mode='json')
+            content_hash = sha256(raw).hexdigest()
+            return result | dict(policy_version=policy.version, policy_status=policy.status,
+                execution_authorized=False, content_hash=content_hash,
+                evidence_id=str(uuid5(NAMESPACE_URL, 'gabfin:policy:sha256:'+content_hash)))
+        except (OSError, ValueError):
+            return None
+    return read
+
+
+def research_account(bridge, owner):
+    """Project complete broker observations into research without granting execution."""
+    def read():
+        broker = bridge.snapshot(owner).get('broker_observation', {})
+        observation = broker.get('observation')
+        if broker.get('quality') != 'fresh' or not observation or not observation.get('complete'):
+            return None
+        if observation.get('max_weight') is None:
+            return None
+        return dict(equity=observation['account']['equity'],
+            position_count=len(observation['positions']), max_weight=observation['max_weight'],
+            evidence_id=observation['capture_id'], source=observation['source'],
+            as_of=observation['as_of'], received_at=observation['received_at'])
+    return read
+
+
+def build_chat(*, jobs=None, directory=None, desk=None, playbooks=None):
+    """Build the chat service from what this host already owns.
+
+    The chat path is optional in exactly the same way research is: a
+    deployment without a model, or without an approved budget, still
+    serves the market and the read-only chat, and the drawer says why
+    the conversational path is unavailable.
+
+    The budget is the shared one. `budget_from_environment` reads the
+    same approved cap and the same price table the research path uses,
+    so a chat turn and a research turn spend out of one allowance. The
+    ledger path is the shared one too, so a hold taken by a chat turn
+    is visible to a research turn.
+
+    No price and no cap are invented here. An absent configuration is
+    an absent budget, and an absent budget refuses the model call.
+    """
+    from pydantic import ValidationError
+    from gabfin.research.budget import BudgetConfigError, budget_from_environment
+    from gabfin.research.chat import build_chat as build_chat_service
+    from gabfin.research.model import load_model_config
+
+    budget = None
+    try:
+        # The ledger path comes from `LLM_BUDGET_LEDGER`; the config file
+        # comes from `LLM_BUDGET_CONFIG`. The research path opens the
+        # same two files, so both paths spend out of one allowance.
+        budget = budget_from_environment()
+    except BudgetConfigError:
+        budget = None
+    model_config = None
+    try:
+        model_config = load_model_config()
+    except ValidationError:
+        model_config = None
+    if budget is None or model_config is None:
+        # Without a budget or a model there is no conversational path.
+        # The service is still built, so the route can say which one is
+        # missing rather than reporting "not configured" for both.
+        #
+        # The reason names the piece the operator has to fix first. The
+        # budget comes first because without it no model call may happen
+        # at all: a missing model is a deployment choice, a missing
+        # budget is a missing approval.
+        from gabfin.research.chat import ChatService
+        reason = 'budget_not_configured' if budget is None else 'model_not_configured'
+        return ChatService(model=None, budget=None, model_name=None,
+                           unconfigured_reason=reason)
+    return build_chat_service(budget=budget, jobs=jobs, directory=directory,
+                              desk=desk, model_config=model_config, playbooks=playbooks)
+
+
+def build_strategy_lab(runtime: Path, resources: AsyncExitStack):
+    from sqlite3 import Error as SqliteError
+    from gabfin.api.strategies import StrategyLab, StrategyPlaybooks
+
+    notes = REPO / 'docs/knowledge/traders'
+    cards = notes / 'rule-cards'
+    playbooks = None
+    if notes.is_dir():
+        try:
+            playbooks = resources.enter_context(StrategyPlaybooks.from_directory(
+                notes, cards if cards.is_dir() else None))
+        except (OSError, ValueError, SqliteError):
+            emit({'kind': 'notice', 'message': 'Trader playbook index unavailable'})
+    return StrategyLab(runtime / 'swing-dataset-v1', runtime / 'strategy-preferences.json', playbooks=playbooks)
+
+
 def build_research(instrument: Instrument, runtime: Path, tape_root: Path | None,
-                   *, directory=None, history=None):
+                   *, directory=None, history=None, learning_account=None, learning_oms=None,
+                   account=None, limits=None, quote=None, observations=None, calendar=None):
     """Always expose research readiness; only configured models can run jobs."""
     from pydantic import ValidationError
     from gabfin.research.jobs import ResearchJobs
@@ -163,18 +288,36 @@ def build_research(instrument: Instrument, runtime: Path, tape_root: Path | None
 
     db = runtime / 'research.sqlite'
     research_store = ResearchStore(db)
+    disabled_reason = None
     try:
-        service = configured_service(research_store, roles_dir=REPO / 'config/agents',
-                                     schema_dir=REPO / 'schemas/research')
+        from gabfin.research.model import load_model_config
+        load_model_config()
+        from gabfin.research.budget import budget_from_environment, BudgetConfigError
+        try:
+            budget = budget_from_environment()
+        except BudgetConfigError:
+            budget = None
+            disabled_reason = 'budget_not_configured'
+        service = (configured_service(research_store, roles_dir=REPO / 'config/agents',
+                                     schema_dir=REPO / 'schemas/research', budget=budget)
+                   if budget is not None else None)
     except ValidationError:
         service = None
     capture = build_capture(instrument, db, tape_root)
     if directory is not None:
         from gabfin.research.directory_capture import DirectoryCapture
-        capture = DirectoryCapture(directory, research_store, tape_root or runtime / 'research-tape', history=history)
-    jobs = ResearchJobs(store=research_store, service=service,
+        capture = DirectoryCapture(directory, research_store, tape_root or runtime / 'research-tape',
+            history=history, calendar=calendar, account=account, limits=limits,
+            quote=quote, observations=observations)
+    postmortem = None
+    if learning_account is not None and learning_oms is not None:
+        from gabfin.research.wiki import LearningBinding, WikiStore
+        postmortem = LearningBinding(service,research_store,WikiStore(runtime / 'wiki.sqlite'),
+            owner=runtime_owner(runtime),account=learning_account,oms_path=learning_oms)
+    jobs = ResearchJobs(store=research_store, service=service, postmortem=postmortem,
                         capture=capture, instrument_directory=directory,
                         instrument_ids=[instrument.instrument_id], db_path=db)
+    jobs.disabled_reason = disabled_reason
     return {'jobs': jobs}
 
 
@@ -231,11 +374,157 @@ def _fred_transport():
     return transport
 
 
-def build_feed(instrument: Instrument):
+def build_feed(instrument: Instrument, *, instruments=None, config=None, license_observation=None):
+    if instruments is not None:
+        from gabfin.providers.massive.adapter import MassiveMarketAdapter
+        from gabfin.providers.massive.config import load_config
+        return MassiveMarketAdapter(symbols={i.instrument_id: i.vendor_symbols.get('massive', '')
+                                             for i in instruments},
+            config=config or load_config(), license_observation=license_observation)
     symbol = instrument.vendor_symbols.get('massive')
     if instrument.asset_class != 'equity' or not symbol:
         raise ValueError('Massive equity symbol required')
     return MassiveQuoteAdapter(instrument_id=instrument.instrument_id, symbol=symbol)
+
+
+def dynamic_feed_factory(catalog, provider_config, observation, *, source='massive'):
+    """Build one adapter per generation, over the keys that generation owns.
+
+    The adapter is single-use, so every generation gets a fresh one. The
+    set of instruments is resolved from the catalog at the moment the
+    generation opens, so a key the owner has just been given can be
+    served without restarting the desk.
+    """
+    def create(keys):
+        from gabfin.providers.massive.adapter import MassiveMarketAdapter
+        symbols = {}
+        for key in keys:
+            record = catalog.get(key.instrument_id)
+            if record is None:
+                raise ValueError('Unregistered market instrument')
+            symbol = record.vendor_symbols.get('massive')
+            if not symbol:
+                raise ValueError('Massive equity symbol required')
+            symbols[record.instrument_id] = symbol
+        if not symbols:
+            raise ValueError('Massive equity symbol required')
+        return MassiveMarketAdapter(symbols=symbols, config=provider_config,
+                                    license_observation=observation)
+    return create
+
+
+def massive_quota(observation, capabilities, provider_config, *, source='massive'):
+    """The measured quota snapshot, or None when it was never measured.
+
+    The pool name comes from the source profile, not from the desk. A
+    desk that guesses its own pool would plan against a capacity that
+    the provider does not have.
+    """
+    from gabfin.market.demand import QuotaSnapshot
+    from gabfin.providers.registry import default_registry
+
+    if observation is None or capabilities is None:
+        return None
+    try:
+        profile = default_registry().profile(source)
+    except Exception:
+        return None
+    pool = profile.pool_of(AssetClass.EQUITY)
+    limit = capabilities.max_subscriptions
+    if limit is None:
+        limit = provider_config.max_subscriptions if provider_config is not None else None
+    if pool is None or limit is None:
+        return None
+    return QuotaSnapshot(slots={pool: limit}, checked_at=capabilities.checked_at)
+
+
+class _DirectoryCatalog:
+    """The instruments the desk may serve, resolved by identity.
+
+    The directory records a symbol and an identity; the planner needs
+    the instrument those two name. The catalog joins them, and it
+    refuses an identity it cannot describe rather than guessing one.
+    """
+
+    def __init__(self, directory, instruments=()):
+        self._directory = directory
+        self._records = {item.instrument_id: item for item in instruments}
+
+    def get(self, instrument_id):
+        record = self._records.get(instrument_id)
+        if record is not None:
+            return record
+        if self._directory is None:
+            return None
+        try:
+            payload = self._directory.by_id(instrument_id)
+        except KeyError:
+            return None
+        symbol = payload.get('symbol')
+        if not isinstance(symbol, str) or not symbol:
+            return None
+        try:
+            return Instrument(schema_version='1.0', instrument_id=instrument_id,
+                              asset_class='equity', vendor_symbols={'massive': symbol},
+                              currency='USD', tick_size='0.01', lot_size='1', option=None)
+        except Exception:
+            return None
+
+
+class MassiveMeasurements:
+    """Publish capability and quota from the same authoritative observation."""
+
+    def __init__(self, client, config, observation, capabilities):
+        self.client, self.config = client, config
+        self.current = (observation, capabilities, massive_quota(observation, capabilities, config))
+
+    def refresh(self):
+        from datetime import datetime, timezone
+        from gabfin.providers.massive.license import probe_license, to_feed_capabilities
+        observation = probe_license(self.client, now=datetime.now(timezone.utc))
+        capabilities = to_feed_capabilities(observation, at=datetime.now(timezone.utc))
+        limit = observation.subscription_param_limit
+        if limit is not None:
+            capabilities = capabilities.model_copy(update={
+                'max_subscriptions': min(limit, self.config.max_subscriptions)})
+        quota = massive_quota(observation, capabilities, self.config)
+        if quota is None:
+            raise ValueError('quota_unmeasured')
+        if observation.rest_requests_per_minute is not None:
+            self.client.apply_observed_limits(qpm=observation.rest_requests_per_minute)
+        self.current = (observation, capabilities, quota)
+
+    def snapshot(self):
+        capabilities = self.current[1]
+        return CapabilitiesResponse(schema_version='1.0', checked_at=capabilities.checked_at,
+                                    sources=(capabilities,))
+
+
+async def run_measurement_loop(measurements, *, stop, interval=60):
+    """Refresh evidence without blocking HTTP; failed probes never advance its clock."""
+    while not stop.is_set():
+        try:
+            await asyncio.to_thread(measurements.refresh)
+        except Exception:
+            emit({'kind': 'notice', 'message': 'Capability measurement refresh unavailable'})
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+        except TimeoutError:
+            pass
+
+
+async def run_discovery_loop(composition, *, stop, interval=300):
+    """Keep discovery on the existing queue loop with a bounded polling rate."""
+    from datetime import datetime, timezone
+    while not stop.is_set():
+        try:
+            await composition.run_once(as_of=datetime.now(timezone.utc))
+        except Exception:
+            emit({'kind': 'notice', 'message': 'Candidate discovery unavailable'})
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+        except TimeoutError:
+            pass
 
 
 async def run_http_server(server, on_ready, *, stop=None):
@@ -281,11 +570,29 @@ async def offline_market(market, sessions):
 
 async def serve(args) -> int:
     instrument = read_instrument(args.instrument)
-    # This host serves quotes; REST history is wired separately from live keys.
-    keys = [
-        SubscriptionKey(instrument_id=instrument.instrument_id, channel='quote',
-                        timeframe=None),
-    ]
+    instruments = [instrument]
+    for path in getattr(args, 'market_instrument', ()) or ():
+        candidate = read_instrument(path)
+        if candidate.instrument_id in {i.instrument_id for i in instruments}:
+            raise ValueError('Duplicate market instrument')
+        instruments.append(candidate)
+    # One process owns every explicit equity/option quote subscription.
+    keys = [SubscriptionKey(instrument_id=i.instrument_id, channel='quote', timeframe=None)
+            for i in instruments]
+    client = provider_config = observation = None
+    if not args.offline:
+        from datetime import datetime, timezone
+        from gabfin.providers.massive.config import load_config
+        from gabfin.providers.massive.rest import MassiveRestClient
+        from gabfin.providers.massive.license import probe_license
+        provider_config = load_config()
+        client = MassiveRestClient(provider_config)
+        try:
+            observation = await asyncio.to_thread(probe_license, client, now=datetime.now(timezone.utc))
+            if observation.rest_requests_per_minute is not None:
+                client.apply_observed_limits(qpm=observation.rest_requests_per_minute)
+        except Exception:
+            emit({'kind': 'notice', 'message': 'License observation unavailable'})
 
     runtime = Path(args.runtime).resolve()
     runtime.mkdir(parents=True, exist_ok=True)
@@ -293,12 +600,11 @@ async def serve(args) -> int:
                          session_seconds=args.session_seconds,
                          pairing_seconds=args.pairing_seconds, max_failures=10)
 
-    market = MarketCoordinator([instrument.instrument_id], source='massive',
+    market = MarketCoordinator([i.instrument_id for i in instruments], source='massive',
                                 replay_capacity=1000, max_bars=500,
                                 required_keys=keys)
 
-    def factory():
-        return build_feed(instrument)
+    factory = feed_factory(instrument, instruments, provider_config, observation)
 
     # The probe is a separate adapter so that a failed probe is a
     # reported fact rather than a silent empty feed.
@@ -308,13 +614,9 @@ async def serve(args) -> int:
         if probe is None:
             raise RuntimeError('offline_mode')
         capabilities = await probe.capabilities()
-        emit({'kind': 'capabilities', 'source': 'massive',
-              'entitlement': 'unverified',
-              'max_subscriptions': capabilities.max_subscriptions,
-              'permission_errors': list(capabilities.permission_errors)})
+        emit(capability_record(capabilities))
     except Exception as error:
-        emit({'kind': 'capabilities', 'source': 'massive',
-              'error': type(error).__name__})
+        emit(capability_record(None, reason='capability_probe_failed'))
     finally:
         try:
             if probe is not None:
@@ -324,59 +626,205 @@ async def serve(args) -> int:
 
     from gabfin.storage.events import EventLedger
     ledger = EventLedger(runtime / 'market-events.sqlite')
-    market_context = (offline_market(market, store) if args.offline else
-        serve_market(market, store, factory, keys,
-                     heartbeat_timeout=25, retry_delay=2, backfill_timeout=20,
-                     host='127.0.0.1', port=0, event_sink=ledger.append))
-    async with market_context as address:
+    # The dynamic owner is the single owner of the feed. One generation
+    # is live at a time, and a replacement only happens after the
+    # previous generation released.
+    #
+    # The owner needs the instrument directory to resolve a key into a
+    # symbol, and the directory needs the provider reference. Both are
+    # built before the listener opens, because the first generation
+    # opens with it.
+    from gabfin.universe.store import CandidateStore
+    from gabfin.universe.directory import InstrumentDirectory
+    reference = history = options = None
+    if not args.offline:
+        from gabfin.providers.massive.config import load_config
+        from gabfin.providers.massive.rest import MassiveRestClient
+        from gabfin.providers.massive.reference import MassiveReference
+        from gabfin.providers.massive.history import MassiveHistory
+        reference, history = MassiveReference(client), MassiveHistory(client)
+        from gabfin.providers.massive.options import MassiveOptions
+        options = MassiveOptions(client)
+    directory = InstrumentDirectory(runtime / 'instruments.sqlite',
+                                    lookup=reference.lookup if reference else None)
+    directory.seed(instrument.vendor_symbols['massive'], instrument.instrument_id)
+    universe = {'candidates': CandidateStore(runtime / 'candidates.sqlite'),
+                'lookup': directory.resolve, 'directory': directory}
+    catalog = _DirectoryCatalog(directory, instruments)
+    # The market session, measured from the trusted exchange calendar.
+    # The planner asks whether the market is in a session the source
+    # serves, and a hardcoded "regular" is not an answer. When the
+    # calendar is unavailable the session is unknown, and an unknown
+    # session is not one a plan may be applied to.
+    session_clock = None
+    if not args.offline:
+        try:
+            import exchange_calendars
+            from importlib.metadata import version
+            if version('exchange-calendars') != '4.13.3':
+                raise ValueError('calendar_version_unverified')
+            session_clock = CalendarSession(exchange_calendars.get_calendar('XNYS'))
+        except Exception:
+            emit({'kind': 'notice', 'message': 'Market session calendar unavailable'})
+    # The on-demand subscription surface. It is only built when the
+    # desk has a measured capability and quota to plan against; a
+    # desk that never measured them keeps the fixed key set.
+    subscriptions = None
+    measurements = (MassiveMeasurements(client, provider_config, observation, capabilities)
+                    if capabilities is not None and client is not None else None)
+    quota = massive_quota(observation, capabilities, provider_config)
+    if not args.offline and capabilities is not None and quota is not None:
+        from gabfin.market.dynamic import DynamicSubscriptions
+        from gabfin.market.generations import GenerationOwner
+        from gabfin.market.subscriptions import ChannelSupport
+        from gabfin.providers.registry import default_registry
+        owner = GenerationOwner(
+            market=market,
+            factory=lambda keys: dynamic_feed_factory(
+                catalog, provider_config, measurements.current[0])(keys),
+            heartbeat_timeout=25, retry_delay=2, backfill_timeout=20,
+            event_sink=ledger.append)
+        subscriptions = DynamicSubscriptions(
+            owner=owner, registry=default_registry(), catalog=catalog,
+            capabilities=lambda: measurements.current[1], quota=lambda: measurements.current[2],
+            session=(session_clock or (lambda: 'unknown')),
+            supported=[ChannelSupport('quote', asset_class=asset, session=session)
+                       for asset in capabilities.asset_classes
+                       for session in capabilities.sessions])
+        # The desk's own keys are held as demands. Without them the
+        # first plan would drop the key the desk was started to serve.
+        # A key the desk cannot hold is a misconfiguration, not a
+        # detail: the dynamic path is abandoned for the fixed one,
+        # which serves the same keys, and the operator is told.
+        try:
+            subscriptions.seed(keys, owner=runtime_owner(runtime))
+        except Exception:
+            subscriptions = None
+            emit({'kind': 'notice', 'message':
+                  'Desk keys could not be held as demands; serving the fixed key set'})
+    # The dynamic owner is the only feed owner when the desk could
+    # measure its capability and quota. The fixed supervisor would be a
+    # second owner of the same connection, and two owners of one
+    # provider session is exactly the thing this work removes.
+    if subscriptions is not None:
+        market_context = serve_dynamic_market(
+            market, store, owner.factory, keys, heartbeat_timeout=25, retry_delay=2,
+            backfill_timeout=20, host='127.0.0.1', port=0, event_sink=ledger.append,
+            owner=owner)
+    else:
+        market_context = (offline_market(market, store) if args.offline else
+            serve_market(market, store, factory, keys,
+                         heartbeat_timeout=25, retry_delay=2, backfill_timeout=20,
+                         host='127.0.0.1', port=0, event_sink=ledger.append))
+    async with market_context as served, AsyncExitStack() as strategy_resources:
+        address = served[0] if subscriptions is not None else served
         gateway = MarketGateway.from_store(
             host=address[0], port=address[1], store=store,
             registered_keys=keys, source='massive')
+        tape_root = Path(args.tape) if args.tape else runtime / 'research-tape'
+        planes = build_analysis(instrument, tape_root, catalog=catalog)
+        planes['capabilities'] = (measurements if measurements is not None else
+                                  MeasuredCapabilities(capabilities if capabilities is not None
+                                                       else _no_capabilities()))
 
-        planes = build_analysis(instrument, Path(args.tape) if args.tape else None)
-        planes['capabilities'] = (MeasuredCapabilities(capabilities)
-                                  if capabilities is not None
-                                  else MeasuredCapabilities(_no_capabilities()))
-
-        origin = f'https://{args.host}:{args.port}'
+        origin = getattr(args,'origin',None) or f'https://{args.host}:{args.port}'
         static_dir = Path(args.dist) if args.dist else None
         if static_dir is not None and not static_dir.exists():
             emit({'kind': 'notice', 'message':
                   'The front end is not built; run npm.cmd run build'})
             static_dir = None
-        from gabfin.universe.store import CandidateStore
-        from gabfin.universe.directory import InstrumentDirectory
-        reference = history = None
+        from datetime import datetime, timezone
+        from gabfin.oms.bridge import DeskBridge
+        desk_bridge=DeskBridge(runtime/'desktop.sqlite',owner_id=runtime_owner(runtime),
+                               clock=lambda:datetime.now(timezone.utc))
+        calendar = session_clock.calendar if session_clock is not None else None
+        def research_quote(identity):
+            try:
+                snapshot = market.snapshot([identity])
+            except ValueError:
+                return None
+            quotes = snapshot.quotes
+            if not quotes:
+                return None
+            event = quotes[0]
+            return event.payload.model_dump(mode='json') | {
+                'evidence_id':str(event.event_id), 'event_at':event.event_at.isoformat(),
+                'available_at':event.available_at.isoformat(), 'source':event.source}
+        observations = None
         if not args.offline:
-            from gabfin.providers.massive.config import load_config
-            from gabfin.providers.massive.rest import MassiveRestClient
-            from gabfin.providers.massive.reference import MassiveReference
-            from gabfin.providers.massive.history import MassiveHistory
-            client = MassiveRestClient(load_config())
-            reference, history = MassiveReference(client), MassiveHistory(client)
-        directory = InstrumentDirectory(runtime / 'instruments.sqlite',
-                                        lookup=reference.lookup if reference else None)
-        directory.seed(instrument.vendor_symbols['massive'], instrument.instrument_id)
-        universe = {'candidates': CandidateStore(runtime / 'candidates.sqlite'),
-                    'lookup': directory.resolve, 'directory': directory}
-        app = create_market_app(store, allowed_origin=origin, gateway=gateway,
-                                static_dir=static_dir, analysis=planes, universe=universe,
-                                research=build_research(instrument, runtime,
-                                    Path(args.tape) if args.tape else None,
-                                    directory=directory, history=history))
+            try:
+                from gabfin.providers.fred.client import FredClient
+                from gabfin.analysis.sources import FredMacroSource
+                from gabfin.research.capture import fred_observations
+                fred = FredClient(transport=_fred_transport())
+                if fred.configured:
+                    observations = fred_observations(FredMacroSource(fred), 'FEDFUNDS')
+            except Exception:
+                emit({'kind':'notice','message':'Research macro source unavailable'})
+        research=build_research(instrument, runtime,Path(args.tape) if args.tape else None,
+                                directory=directory,history=history,calendar=calendar,
+                                account=research_account(desk_bridge,runtime_owner(runtime)),
+                                limits=research_limits(REPO/'config/paper-policy.json'),
+                                quote=research_quote,observations=observations,
+                                learning_account=getattr(args,'learning_account',None),
+                                learning_oms=getattr(args,'learning_oms',None))
+        discovery = None
+        if client is not None:
+            from gabfin.universe.composition import build_discovery_composition
+            from gabfin.universe.discovery import MassiveMoverSource
+            service = research['jobs'].service
+            discovery = build_discovery_composition(
+                client=MassiveMoverSource(client.get), store=universe['candidates'],
+                directory=directory, jobs=research['jobs'] if service is not None else None,
+                budget=getattr(service, 'budget', None), owner=str(runtime_owner(runtime)),
+                model=getattr(getattr(getattr(service, 'model', None), 'config', None), 'model', None))
+        universe['discovery'] = discovery
+        # The chat path spends out of the same shared budget as research.
+        strategies = build_strategy_lab(runtime, strategy_resources)
+        chat=build_chat(jobs=research['jobs'],directory=directory,desk=desk_bridge,
+                        playbooks=strategies.playbooks.index if strategies.playbooks else None)
+        app = create_market_app(store, allowed_origin=origin, gateway=gateway, desk=desk_bridge,
+                                static_dir=static_dir, analysis=planes, universe=universe, options=options,
+                                research=research, subscriptions=subscriptions, chat=chat, strategies=strategies)
 
         import uvicorn
 
-        config = uvicorn.Config(app, host=args.host, port=args.port,
+        # The provider config and the HTTP config are different things.
+        # Giving them the same name let the HTTP config overwrite the
+        # provider one.
+        http_config = uvicorn.Config(app, host=args.host, port=args.port,
                                  log_config=None, access_log=False,
                                  log_level='warning', proxy_headers=False,
                                  ssl_certfile=str(Path(args.cert)),
                                  ssl_keyfile=str(Path(args.key)),
                                  ws_max_size=16384, limit_concurrency=32,
                                  timeout_graceful_shutdown=5)
-        server = uvicorn.Server(config)
+        server = uvicorn.Server(http_config)
+
+        from gabfin.ops.launcher import report,probe_health
+        from gabfin.ops.health import dependency_probes
+        probes=dependency_probes(market,research['jobs'],getattr(args,'health_authorities',None))
+        probes.update(getattr(args,'health_probes',{}))
+        async def health_loop():
+            while True:
+                import sqlite3
+                from contextlib import closing
+                try:
+                    with closing(sqlite3.connect((runtime/'sessions.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
+                        db.execute('SELECT 1').fetchone()
+                    report(runtime,'database','healthy')
+                except sqlite3.Error:
+                    report(runtime,'database','unavailable',reason='database_probe_failed')
+                report(runtime,'api','healthy' if server.started else 'unavailable')
+                # Operator callbacks must include freshness/rights/calendar and
+                # job deadlines/budget respectively. No HTTP/process-only proof.
+                probe_health(runtime,'market',probes.get('market',lambda:None))
+                probe_health(runtime,'research',probes.get('research',lambda:None))
+                await asyncio.sleep(1)
 
         def ready():
+            on_ready=getattr(args,'on_ready',None)
+            if on_ready is not None:on_ready()
             pairing_code = store.create_pairing()
             emit({'kind': 'ready', 'origin': origin,
                   'internal': f'{address[0]}:{address[1]}',
@@ -385,7 +833,28 @@ async def serve(args) -> int:
                   'pairing_expires_in_seconds': args.pairing_seconds,
                   'serving_front_end': static_dir is not None})
 
-        await run_http_server(server, ready)
+        health_task=asyncio.create_task(health_loop())
+        discovery_stop = asyncio.Event()
+        measurement_task = (asyncio.create_task(run_measurement_loop(measurements, stop=discovery_stop))
+                            if measurements is not None else None)
+        discovery_task = (asyncio.create_task(run_discovery_loop(discovery, stop=discovery_stop))
+                          if discovery is not None else None)
+        try:
+            await run_http_server(server, ready, stop=getattr(args,'shutdown_event',None))
+        finally:
+            try:
+                on_stopping=getattr(args,'on_stopping',None)
+                if on_stopping is not None:await on_stopping()
+            finally:
+                discovery_stop.set()
+                if measurement_task is not None:
+                    await measurement_task
+                if discovery_task is not None:
+                    discovery_task.cancel()
+                    await asyncio.gather(discovery_task, return_exceptions=True)
+                health_task.cancel()
+                await asyncio.gather(health_task,return_exceptions=True)
+                report(runtime,'api','unavailable',reason='api_stopped')
     return 0
 
 
@@ -438,23 +907,56 @@ def main() -> int:
         description='Run the GabFin desk: Massive quotes, the market engine, and the API')
     parser.add_argument('--instrument', type=Path,
                         help='Canonical Instrument JSON; AAPL is used without it')
+    parser.add_argument('--market-instrument', type=Path, action='append', default=[],
+                        help='Additional canonical stock/option Instrument JSON on the same wire')
     parser.add_argument('--runtime', default=str(REPO / 'runtime'),
                         help='Where the session database lives')
+    parser.add_argument('--learning-account', help='Explicit account for owner-only postmortem research')
+    parser.add_argument('--learning-oms', type=Path, help='Existing OMS SQLite source; opened read-only')
     parser.add_argument('--tape',
                         help='The tape root the indicator plane reads')
     parser.add_argument('--dist', default=str(REPO / 'apps/desk-web/dist'),
                         help='The built front end to serve')
     parser.add_argument('--cert', help='The TLS certificate (required to serve)')
     parser.add_argument('--key', help='The TLS private key (required to serve)')
+    parser.add_argument('--origin',help='Exact external HTTPS origin when served through private TLS proxy; no identity bypass')
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=19443)
     parser.add_argument('--offline', action='store_true',
                         help='Serve the desk without opening any provider connection')
+    parser.add_argument('--env-file',type=Path)
+    parser.add_argument('--executor-factory',help='Trusted local approved paper factory; forwarded to the bootstrap')
     parser.add_argument('--session-seconds', type=int, default=3600)
     parser.add_argument('--pairing-seconds', type=int, default=900)
     parser.add_argument('--mint-pairing-code', action='store_true',
                         help='Print a fresh pairing code for a running desk and exit')
+    parser.add_argument('--set-pin', action='store_true',
+                        help='Prompt for a new 4-digit owner PIN (stored salted, revokes owner sessions) and exit')
     args = parser.parse_args()
+
+    if args.set_pin:
+        from gabfin.api.sessions import SessionStore
+        runtime = Path(args.runtime).resolve()
+        runtime.mkdir(parents=True, exist_ok=True)
+        # Plain stdin: getpass reads the Windows console directly and does not
+        # work in IDE terminals. The PIN is visible while typed.
+        first = input('新 PIN（4 位數字）：').strip()
+        second = input('再輸入一次：').strip()
+        if first != second:
+            print('兩次輸入不一致，未更改。', file=sys.stderr)
+            return 2
+        try:
+            store = SessionStore(runtime / 'sessions.sqlite', owner_id=runtime_owner(runtime),
+                                 session_seconds=args.session_seconds,
+                                 pairing_seconds=args.pairing_seconds, max_failures=10)
+            store.set_pin(first)
+        except ValueError as error:
+            print(f'{error}', file=sys.stderr)
+            return 2
+        print('PIN 已更新；既有 owner 登入已撤銷。')
+        return 0
+    if bool(args.learning_account) != bool(args.learning_oms):
+        parser.error('--learning-account and --learning-oms must be supplied together')
 
     if args.mint_pairing_code:
         try:
@@ -474,7 +976,9 @@ def main() -> int:
             print(f'The {label} does not exist: {path}', file=sys.stderr)
             return 2
     try:
-        return asyncio.run(serve(args))
+        from gabfin.ops.bootstrap import serve as bootstrap
+        args.mode='paper'
+        return bootstrap(args)
     except KeyboardInterrupt:
         return 0
     except Exception as error:

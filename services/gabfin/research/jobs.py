@@ -47,7 +47,23 @@ JOB_STATES = ('queued', 'running', 'completed', 'failed')
 
 #: The roles the harness knows. A role outside this set is not a
 #: request the server can honour.
-ROLES = ('discovery', 'technical', 'portfolio')
+ROLES = ('discovery', 'technical', 'portfolio', 'postmortem')
+
+#: Where a job was asked for.
+#:
+#: `manual` is the research centre: a person pressed the button. `chat`
+#: is the application assistant: the owner asked it a question and it
+#: started the research.
+#:
+#: The origin is the server's to write. A browser body, a tool
+#: argument and a model output all carry no origin, so a caller cannot
+#: label its own job and a model cannot label one for it. An origin
+#: outside this set is refused rather than stored, because an unknown
+#: origin is a label nobody can act on.
+JOB_ORIGINS = ('manual', 'chat')
+
+#: The origin a job has when nobody named one: the research centre.
+DEFAULT_JOB_ORIGIN = 'manual'
 
 #: The maximum number of jobs that may be waiting or running at once.
 DEFAULT_MAX_QUEUE = 8
@@ -130,8 +146,18 @@ class ResearchJobs:
              snapshot_id TEXT,
              result TEXT,
              error TEXT,
+             origin TEXT NOT NULL DEFAULT 'manual',
+             triggered_by TEXT,
              created_at TEXT NOT NULL,
              updated_at TEXT NOT NULL)""",
+    )
+
+    #: The columns the origin migration adds. A database written before
+    #: the origin existed has none of them; the migration adds them and
+    #: the rows that predate it read as manual.
+    _ORIGIN_COLUMNS = (
+        ('origin', "TEXT NOT NULL DEFAULT 'manual'"),
+        ('triggered_by', 'TEXT'),
     )
 
     def __init__(self, *, store, service=None, capture=None,
@@ -142,9 +168,10 @@ class ResearchJobs:
                  max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
                  deadline_seconds: float = DEFAULT_JOB_DEADLINE_SECONDS,
                  clock: Callable[[], datetime] | None = None,
-                 instrument_directory=None):
+                 instrument_directory=None, postmortem=None):
         self.store = store
         self.service = service
+        self.postmortem = postmortem
         self.capture = capture
         self._instrument_ids = frozenset(str(item) for item in instrument_ids)
         self.instrument_directory = instrument_directory
@@ -184,7 +211,7 @@ class ResearchJobs:
     def reason(self) -> str | None:
         """Why the stack is not configured, or None when it is."""
         if self.service is None:
-            return 'model_not_configured'
+            return getattr(self, 'disabled_reason', None) or 'model_not_configured'
         if self.capture is None:
             return 'capture_not_configured'
         if not self.instrument_ids:
@@ -207,8 +234,27 @@ class ResearchJobs:
             with connection:
                 for statement in self._SCHEMA:
                     connection.execute(statement)
+                self._migrate_origin(connection)
         finally:
             connection.close()
+
+    @classmethod
+    def _migrate_origin(cls, connection: sqlite3.Connection) -> None:
+        """Add the origin columns to a job table written before them.
+
+        A deployment that upgrades keeps its job history, so the table
+        is altered rather than replaced. The rows that predate the
+        migration carry the default origin: a job nobody labelled was
+        started by hand, because that is the only surface that existed
+        before the assistant could start one.
+        """
+        existing = {row[1] for row in connection.execute(
+            "PRAGMA table_info(research_jobs)").fetchall()}
+        for column, definition in cls._ORIGIN_COLUMNS:
+            if column in existing:
+                continue
+            connection.execute(
+                f"ALTER TABLE research_jobs ADD COLUMN {column} {definition}")
 
     def _fail_interrupted(self) -> None:
         """Fail every job that was in flight when the process died.
@@ -245,7 +291,7 @@ class ResearchJobs:
 
     def _row_to_record(self, row: Sequence[Any]) -> dict[str, Any]:
         (job_id, owner, instrument_id, role, status, snapshot_id, result,
-         error, created_at, updated_at) = row
+         error, origin, triggered_by, created_at, updated_at) = row
         return {
             'job_id': job_id,
             'owner': owner,
@@ -255,17 +301,38 @@ class ResearchJobs:
             'snapshot_id': snapshot_id,
             'result': json.loads(result) if result else None,
             'error': error or None,
+            'origin': origin or DEFAULT_JOB_ORIGIN,
+            'triggered_by': triggered_by or None,
             'created_at': created_at,
             'updated_at': updated_at,
         }
 
+    #: The columns every job read selects, in the order
+    #: `_row_to_record` unpacks them.
+    _COLUMNS = ('job_id, owner, instrument_id, role, status, snapshot_id,'
+                ' result, error, origin, triggered_by, created_at, updated_at')
+
     # --- the queue --------------------------------------------------------
 
-    def enqueue(self, *, owner: str, instrument_id: UUID, role: str | None) -> str:
+    def enqueue(self, *, owner: str, instrument_id: UUID, role: str | None,
+                origin: str = DEFAULT_JOB_ORIGIN,
+                triggered_by: str | None = None) -> str:
         """Record one queued job and return its id.
 
         The record is written before the job runs, so a crash leaves
         evidence of what was asked for.
+
+        `origin` says which surface asked for the job: `manual` for the
+        research centre and `chat` for the application assistant. It is
+        the caller's to state, and the caller is the server: the
+        browser route names `manual` and the chat tool surface names
+        `chat`. Neither value ever comes from a request body or from a
+        model. An origin outside `JOB_ORIGINS` is refused, because an
+        unknown label is not evidence.
+
+        `triggered_by` names the trusted actor the job belongs to. It
+        is the owner the session proved, never the model's idea of who
+        is asking.
 
         The queue bound and the write happen in one transaction, so two
         callers racing for the last slot cannot both take it: a
@@ -274,6 +341,8 @@ class ResearchJobs:
         """
         if not self.configured:
             raise JobError('Research is not configured')
+        if origin not in JOB_ORIGINS:
+            raise JobError('Unknown research job origin')
         identifier = str(uuid.uuid4())
         moment = self._clock().isoformat()
         record = {
@@ -285,6 +354,8 @@ class ResearchJobs:
             'snapshot_id': None,
             'result': None,
             'error': None,
+            'origin': origin,
+            'triggered_by': triggered_by,
             'created_at': moment,
             'updated_at': moment,
         }
@@ -300,11 +371,12 @@ class ResearchJobs:
             connection.execute(
                 "INSERT OR REPLACE INTO research_jobs"
                 "(job_id, owner, instrument_id, role, status, snapshot_id,"
-                " result, error, created_at, updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                " result, error, origin, triggered_by, created_at, updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (record['job_id'], record['owner'], record['instrument_id'],
                  record['role'], record['status'], record['snapshot_id'],
                  record.get('result') or '', record.get('error') or '',
+                 record['origin'], record['triggered_by'],
                  record['created_at'], record['updated_at']))
             connection.commit()
         except BaseException:
@@ -325,13 +397,25 @@ class ResearchJobs:
             connection.close()
         return int(row[0]) if row else 0
 
+    def health_records(self) -> list[dict[str, Any]]:
+        """Read bounded active-job timestamps for the operational deadline probe."""
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                "SELECT status,updated_at FROM research_jobs WHERE status IN ('queued','running') "
+                "ORDER BY updated_at LIMIT ?", (self.max_queue+self.max_concurrency+1,)).fetchall()
+        finally:
+            connection.close()
+        if len(rows)>self.max_queue+self.max_concurrency:
+            raise JobError('Active job capacity exceeded')
+        return [{'status':row[0],'updated_at':row[1]} for row in rows]
+
     def get(self, job_id: str) -> dict[str, Any]:
         """One job record, or an error when there is no such job."""
         connection = self._connect()
         try:
             row = connection.execute(
-                "SELECT job_id, owner, instrument_id, role, status, snapshot_id,"
-                " result, error, created_at, updated_at FROM research_jobs WHERE job_id=?",
+                f"SELECT {self._COLUMNS} FROM research_jobs WHERE job_id=?",
                 (str(job_id),)).fetchone()
         finally:
             connection.close()
@@ -344,8 +428,7 @@ class ResearchJobs:
         connection = self._connect()
         try:
             rows = connection.execute(
-                "SELECT job_id, owner, instrument_id, role, status, snapshot_id,"
-                " result, error, created_at, updated_at FROM research_jobs"
+                f"SELECT {self._COLUMNS} FROM research_jobs"
                 " WHERE owner=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (str(owner), int(limit))).fetchall()
         finally:
@@ -367,13 +450,26 @@ class ResearchJobs:
         payload = self.store.get_snapshot(UUID(identifier))
         evidence = self.store.evidence_ids(UUID(identifier))
         content = payload.get('context') or {}
+        quality = list(payload.get('data_quality') or [])
+        # Describe legacy computation faults without rewriting immutable
+        # snapshots, findings or their content hashes.
+        from decimal import Decimal, InvalidOperation
+        try:
+            bands = {item.get('name'): Decimal(str(item.get('value')))
+                for item in content.get('indicators', []) if isinstance(item, dict)
+                and item.get('name') in ('bollinger_lower', 'bollinger_upper')}
+            lower, upper = bands.get('bollinger_lower'), bands.get('bollinger_upper')
+            if lower is not None and upper is not None and lower.is_finite() and upper.is_finite() and lower > upper:
+                quality.append('indicator_band_order_invalid')
+        except (InvalidOperation, TypeError, ValueError):
+            pass
         digest = hashlib.sha256(
             json.dumps(content, sort_keys=True, separators=(',', ':'),
                        ensure_ascii=False, default=str).encode('utf-8')).hexdigest()
         return {
             'snapshot_id': identifier,
             'as_of': payload.get('as_of').isoformat() if payload.get('as_of') else None,
-            'data_quality': list(payload.get('data_quality') or []),
+            'data_quality': quality,
             'evidence_count': len(evidence),
             'content_hash': digest,
         }
@@ -438,9 +534,16 @@ class ResearchJobs:
         """
         record = self.get(job_id)
         cutoff = self._clock()
+        async def capture_job():
+            if record['role'] != 'postmortem':
+                return await self._capture(UUID(record['instrument_id']), cutoff)
+            if self.postmortem is None:
+                raise JobError('Postmortem source unavailable')
+            return await asyncio.to_thread(self.postmortem.capture,
+                UUID(record['instrument_id']), owner=record['owner'], as_of=cutoff)
         try:
             snapshot_id = await asyncio.wait_for(
-                self._capture(UUID(record['instrument_id']), cutoff),
+                capture_job(),
                 self.deadline_seconds)
         except asyncio.TimeoutError:
             self._update(job_id, status='failed', error='DeadlineExceeded',
@@ -456,7 +559,9 @@ class ResearchJobs:
                      updated_at=self._clock().isoformat())
         try:
             result = await asyncio.wait_for(
-                self.service.run(snapshot_id, role=record['role']),
+                (self.postmortem.run(snapshot_id, owner=record['owner'])
+                 if record['role'] == 'postmortem'
+                 else self.service.run(snapshot_id, role=record['role'])),
                 self.deadline_seconds)
         except asyncio.TimeoutError:
             self._update(job_id, status='failed', error='DeadlineExceeded',
@@ -524,13 +629,28 @@ def _is_success(result: Any) -> bool:
 
 
 def _result_of(result: Any) -> Any:
-    """The part of a harness run that may be stored and shown."""
+    """The part of a harness run that may be stored and shown.
+
+    The gaps travel with the reports. A reader who sees two reports has
+    to be told that a third role was skipped and why, because a report
+    set with a silent hole reads as a complete answer.
+    """
     if not isinstance(result, Mapping):
         return None
     if 'report' in result and isinstance(result.get('report'), Mapping):
-        return dict(result['report'])
+        stored = dict(result['report'])
+        gaps = result.get('gaps')
+        if isinstance(gaps, Mapping) and gaps:
+            stored['gaps'] = {str(key): list(value) for key, value in gaps.items()
+                              if isinstance(value, (list, tuple))}
+        return stored
     reports = result.get('reports')
     if isinstance(reports, Mapping):
-        return {'reports': {str(key): value for key, value in reports.items()},
-                'status': result.get('status')}
+        stored = {'reports': {str(key): value for key, value in reports.items()},
+                  'status': result.get('status')}
+        gaps = result.get('gaps')
+        if isinstance(gaps, Mapping) and gaps:
+            stored['gaps'] = {str(key): list(value) for key, value in gaps.items()
+                              if isinstance(value, (list, tuple))}
+        return stored
     return None

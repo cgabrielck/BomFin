@@ -245,7 +245,7 @@ test('TLS bar stream replaces forming candles, revises history, and never adds d
     status: 'corrected',
     revision: 1,
   });
-  await page.getByText('檢視 K 線數值（最近 10 根）', { exact: true }).click();
+  await page.getByText('檢視 K 線明細（最近 10 根）', { exact: true }).click();
   await expect(
     page.getByRole('cell', { name: '125', exact: true }),
   ).toBeVisible();
@@ -307,7 +307,7 @@ test('leaving the chart releases browser subscriptions and removes canvas', asyn
   await page.getByRole('button', { name: '配對登入', exact: true }).click();
   await expect(page.getByTestId('chart-count')).toHaveText('3');
   await expect.poll(() => opened).toBe(2);
-  await page.getByRole('button', { name: '回首頁', exact: true }).click();
+  await page.getByRole('button', { name: '← 返回總覽', exact: true }).click();
   await expect(page.locator('canvas')).toHaveCount(0);
   await expect.poll(() => closed).toBe(opened);
 });

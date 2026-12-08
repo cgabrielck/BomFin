@@ -11,7 +11,6 @@ from gabfin.api.market import market_router
 from gabfin.api.analysis import analysis_router
 from gabfin.api.research import research_router
 
-
 class ExactTlsOrigin:
     """No proxy-header or localhost identity shortcut; applies to auth too."""
     def __init__(self, app, *, origin):
@@ -31,7 +30,7 @@ class ExactTlsOrigin:
         async def private_send(message):
             if message['type'] == 'http.response.start':
                 private = (scope['path'].startswith('/market/') or scope['path'].startswith('/v1/')
-                           or scope['path'] in ('/pair', '/session', '/logout'))
+                           or scope['path'] in ('/pair', '/login', '/session', '/logout'))
                 if private:
                     headers = [(key,value) for key,value in message.get('headers', []) if key.lower() != b'cache-control']
                     message = {**message, 'headers': headers + [(b'cache-control', b'no-store')]}
@@ -40,7 +39,8 @@ class ExactTlsOrigin:
 
 
 def create_market_app(store, *, allowed_origin, gateway, static_dir: Path | None = None,
-                      analysis=None, research=None, universe=None):
+                      analysis=None, research=None, universe=None, proposals=None, desk=None, options=None,
+                      chat=None, subscriptions=None, strategies=None):
     """The browser app: pairing, market, analysis and research routes.
 
     `analysis` is optional so that a deployment without a tape or a FRED
@@ -52,6 +52,15 @@ def create_market_app(store, *, allowed_origin, gateway, static_dir: Path | None
     configured research model still serves the market routes. It holds
     `{'jobs': ResearchJobs(...)}`, the one injected object the research
     routes need.
+
+    `chat` is optional too. It holds the `ChatService` the chat route
+    uses when a model and a budget are configured; without it the chat
+    route stays read-only, which is the backward-compatible behaviour.
+
+    `subscriptions` is optional for the same reason. It holds the
+    `DynamicSubscriptions` the on-demand subscription routes use; without
+    it the desk serves only the keys it was started with, and the
+    on-demand routes are not mounted.
 
     A research job runs in the background, so the app stops them when
     it shuts down. The handler is registered here rather than in the
@@ -69,6 +78,22 @@ def create_market_app(store, *, allowed_origin, gateway, static_dir: Path | None
     if universe is not None:
         from gabfin.api.universe import universe_router
         app.include_router(universe_router(store, allowed_origin=allowed_origin, **universe))
+    if proposals is not None:
+        from gabfin.api.proposals import proposals_router
+        app.include_router(proposals_router(store,allowed_origin=allowed_origin,**proposals))
+    from gabfin.api.desk import desk_router
+    app.include_router(desk_router(store,allowed_origin=allowed_origin,desk=desk,
+        directory=universe.get('directory') if universe else None,
+        jobs=research.get('jobs') if research else None,chat_service=chat))
+    from gabfin.api.options import options_router
+    app.include_router(options_router(store,allowed_origin=allowed_origin,provider=options))
+    if subscriptions is not None:
+        from gabfin.api.market_subscriptions import subscription_router
+        app.include_router(subscription_router(store, allowed_origin=allowed_origin,
+                                                subscriptions=subscriptions, gateway=gateway))
+    if strategies is not None:
+        from gabfin.api.strategies import strategies_router
+        app.include_router(strategies_router(store, allowed_origin=allowed_origin, strategies=strategies))
     if static_dir is not None:
         app.mount('/', StaticFiles(directory=static_dir, html=True), name='desk')
     return app

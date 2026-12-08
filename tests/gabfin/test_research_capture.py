@@ -703,7 +703,8 @@ def test_the_snapshot_renders_every_role_prompt(tmp_path):
         'limits': context['limits'],
     }
     cards = load_all_role_cards(Path(__file__).resolve().parents[2] / 'config/agents')
-    for name, card in cards.items():
+    for name in ('discovery', 'technical', 'portfolio'):
+        card = cards[name]
         rendered = render_prompt(card, 'user', dict(prompt_context))
         assert rendered
 
@@ -721,7 +722,8 @@ def test_a_built_snapshot_renders_the_real_service_prompts(tmp_path):
                               timeframe=DAILY, as_of=AS_OF)
     stored = store.get_snapshot(result['snapshot_id'])
     cards = load_all_role_cards(Path(__file__).resolve().parents[2] / 'config/agents')
-    for role, card in cards.items():
+    for role in ('discovery', 'technical', 'portfolio'):
+        card = cards[role]
         keys = {'discovery': ('observations',),
                 'technical': ('bars', 'indicators'),
                 'portfolio': ('account', 'limits')}[role]

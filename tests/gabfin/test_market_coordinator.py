@@ -305,3 +305,65 @@ def test_skewed_quote_cannot_fill_a_contiguous_hole_through_history():
     assert not market.recover(batch)
     assert market.snapshot().health.gap_pending
     assert market.snapshot().quotes[0].payload.last.price == 103
+
+
+# --- Epoch-scoped admission ------------------------------------------------
+
+def test_an_event_from_a_closed_epoch_is_refused_without_touching_the_state():
+    """A replaced producer's observation is history, not evidence.
+
+    The coordinator takes a new epoch when it adopts a new coverage.
+    An event that names the epoch before it was refused, and it leaves
+    no trace: no dedup entry, no stream update, no cursor movement.
+    """
+    from gabfin.contracts.subscriptions import SubscriptionKey
+    market = coordinator()
+    closed = market.epoch
+    market.reconfigure([SubscriptionKey(instrument_id=ID, channel='quote', timeframe=None)])
+    assert market.epoch != closed
+    before = market.snapshot().cursor
+    assert market.apply(observation('999'), epoch=closed) == []
+    assert market.snapshot().quotes == ()
+    assert market.snapshot().cursor == before
+
+
+def test_an_event_that_names_the_open_epoch_is_admitted():
+    from gabfin.contracts.subscriptions import SubscriptionKey
+    market = coordinator()
+    closed = market.epoch
+    market.reconfigure([SubscriptionKey(instrument_id=ID, channel='quote', timeframe=None)])
+    assert len(market.apply(observation('100'), epoch=market.epoch)) == 1
+    assert market.snapshot().quotes[0].payload.last.price == 100
+    assert closed != market.epoch
+
+
+def test_a_bound_coordinator_refuses_an_event_that_names_no_epoch():
+    """An unbound event cannot be attributed to the running producer.
+
+    Once a generation owner binds the coordinator to an epoch, an
+    event that arrives without naming one has no producer to point at,
+    so it is not evidence about the feed that is running.
+    """
+    market = coordinator()
+    market.bind_producer(market.epoch)
+    assert market.apply(observation('100')) == []
+    assert market.snapshot().quotes == ()
+
+
+def test_binding_to_a_closed_epoch_is_refused():
+    from gabfin.contracts.subscriptions import SubscriptionKey
+    market = coordinator()
+    closed = market.epoch
+    market.reconfigure([SubscriptionKey(instrument_id=ID, channel='quote', timeframe=None)])
+    with pytest.raises(ValueError, match='stale'):
+        market.bind_producer(closed)
+
+
+def test_a_new_epoch_clears_the_binding_of_the_producer_it_replaced():
+    from gabfin.contracts.subscriptions import SubscriptionKey
+    market = coordinator()
+    market.bind_producer(market.epoch)
+    market.reconfigure([SubscriptionKey(instrument_id=ID, channel='quote', timeframe=None)])
+    # The new epoch has no producer yet, so an unbound event is not
+    # refused on the old binding's account.
+    assert len(market.apply(observation('100'))) == 1

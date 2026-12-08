@@ -37,6 +37,13 @@ def test_a_point_keeps_its_release_date():
     assert point.value == Decimal('1.5')
 
 
+def test_production_research_fedfunds_has_verified_units_and_frequency():
+    point = to_point(observation(), series_id='FEDFUNDS')
+    assert point.units == 'Percent'
+    assert point.frequency == 'monthly'
+    assert describe('FEDFUNDS').category == 'rates'
+
+
 def test_a_point_without_a_release_date_is_refused():
     raw = observation()
     raw.pop('realtime_start')

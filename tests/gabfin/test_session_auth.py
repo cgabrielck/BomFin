@@ -54,6 +54,46 @@ def test_pairing_expiry_and_throttle(tmp_path):
  with pytest.raises(PermissionError):s.issue_session(code)
  with pytest.raises(PermissionError):s.issue_session('invalid')
  with pytest.raises(PermissionError):s.issue_session(s.create_pairing())
+def test_pin_login_rules_and_no_plaintext(tmp_path):
+ import sqlite3
+ from gabfin.api.sessions import SessionStore
+ s=SessionStore(tmp_path/'p.db',owner_id=U,session_seconds=60,pairing_seconds=10,max_failures=3)
+ with pytest.raises(PermissionError):s.issue_session_with_pin('1234')
+ with pytest.raises(ValueError):s.set_pin('12345')
+ with pytest.raises(ValueError):s.set_pin('12a4')
+ s.set_pin('1234')
+ token,csrf=s.issue_session_with_pin('1234');assert s.resolve(token).role=='owner'
+ with sqlite3.connect(tmp_path/'p.db') as c:
+  assert '1234' not in ''.join(str(r) for r in c.execute('SELECT * FROM owner_pin'))
+def test_pin_change_revokes_owner_sessions(tmp_path):
+ from gabfin.api.sessions import SessionStore
+ s=SessionStore(tmp_path/'p.db',owner_id=U,session_seconds=60,pairing_seconds=10,max_failures=10)
+ s.set_pin('1111');token,_=s.issue_session_with_pin('1111')
+ s.set_pin('2222')
+ with pytest.raises(PermissionError):s.resolve(token)
+ with pytest.raises(PermissionError):s.issue_session_with_pin('1111')
+ assert s.issue_session_with_pin('2222')
+def test_pin_shares_failure_lockout(tmp_path):
+ from gabfin.api.sessions import SessionStore
+ t=[datetime(2026,1,1,tzinfo=timezone.utc)]
+ s=SessionStore(tmp_path/'p.db',owner_id=U,session_seconds=60,pairing_seconds=600,max_failures=2,clock=lambda:t[0])
+ s.set_pin('5555')
+ for _ in range(2):
+  with pytest.raises(PermissionError):s.issue_session_with_pin('0000')
+ with pytest.raises(PermissionError):s.issue_session_with_pin('5555')
+def test_login_http_guards(tmp_path):
+ from fastapi.testclient import TestClient
+ from gabfin.api.auth import create_app
+ from gabfin.api.sessions import SessionStore
+ s=SessionStore(tmp_path/'l.db',owner_id=U,session_seconds=60,pairing_seconds=10,max_failures=10)
+ s.set_pin('4321')
+ c=TestClient(create_app(s,allowed_origin='https://desk.test'),base_url='https://desk.test')
+ assert c.post('/login',json={'pin':'4321'},headers={'Origin':'https://evil.test'}).status_code==401
+ assert c.post('/login?x=1',json={'pin':'4321'},headers={'Origin':'https://desk.test'}).status_code==401
+ assert c.post('/login',json={'pin':'0000'},headers={'Origin':'https://desk.test'}).status_code==401
+ r=c.post('/login',json={'pin':'4321'},headers={'Origin':'https://desk.test'})
+ assert r.status_code==200 and 'HttpOnly' in r.headers['set-cookie'] and 'SameSite=strict' in r.headers['set-cookie']
+ assert c.get('/session',headers={'Origin':'https://desk.test'}).status_code==200
 def test_service_principal_from_trusted_store(tmp_path):
  from gabfin.api.sessions import SessionStore
  from gabfin.api.capabilities import authorize

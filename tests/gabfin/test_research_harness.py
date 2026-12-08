@@ -50,7 +50,7 @@ def _run(harness, card, **overrides):
 
 def test_all_three_role_cards_load():
     cards = load_all_role_cards(ROLES_DIR)
-    assert set(cards) == {"discovery", "portfolio", "technical"}
+    assert set(cards) == {"discovery", "portfolio", "technical", "postmortem"}
 
 
 def test_role_card_rejects_execution_capable_tool(tmp_path):

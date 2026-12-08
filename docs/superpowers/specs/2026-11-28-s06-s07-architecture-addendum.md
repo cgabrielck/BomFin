@@ -175,4 +175,5 @@ tests/gabfin/experiments/test_backtest_kernel.py
 - 審查修正：正式 validation／holdout 邊界使用 horizon+embargo，並拒絕不足兩根 bar 的區間；fold sizing 以可用歷史規劃三個互隔窗口。公開 runner 測試直接以 477 根、286/381/5/5 驗證至少三個 folds，不再只測固定 splitter 參數。小資料未必支援三 fold，不宣稱所有輸入均有三個。
 - §13 與本節 SPY validation 數值是修正前版本的歷史證據：當時 final 起點為 index386，walk_forward 僅一個 fold；新版相同參數 final 起點 index391。因此舊收益不得聲稱為新版切分的績效。已消耗 final 不重開；新版三 fold 由合成公開 runner 測試驗證。
 - 延後 Minor：CLI final 失敗時先保存 trial JSON、舊內容鍵 helper 不同 OHLC 完整度的保護、機器可讀短樣本風險標示。日期區間鎖已保護正式 runner；不因 helper 建議移除 high/low 指紋，因 bracket 結果依賴 high/low。
+- 2026-11-29 新版 runner 真實封存補驗：沿用既有 SPY 477 bars／baselines.sqlite，mean_reversion window20/hold5、286/381/5/5；`runtime/s07-20261128/revised-runner-validation.json` 保存 3 folds（test [102,123)、[230,251)、[358,379)），validation return -0.00162098695、ledger error 0.000000。僅 trial，final_consumed=false；未重開 AAPL final、未換新 DB 繞過鎖，未調參。
 - S07 日線實作、選型及一次獨立審查已完成；修正以測試驗證。全 session 能力仍缺、G7_not_passed 維持，無 paper/live 放行。

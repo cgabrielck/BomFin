@@ -1,0 +1,11 @@
+# S11 security evidence — 2026-11-30
+
+- Scope: local working tree; no trading activation or broker credential reads. `git rev-parse HEAD` verified `11d663397d2d063403cd3c0f2e02ec4f0a5f33dd` on `feat/research-harness-langgraph`.
+- `tests/gabfin/security/test_boundaries.py`: forged full scopes for CHAT/RESEARCH cannot grant submit/cancel/worker/policy/approval/intent writes. Existing auth/market suites cover exact Origin, CSRF, WebSocket authentication, expiration and bounded inputs.
+- `uvx pip-audit -r requirements.lock --no-deps --disable-pip --format json`: no known vulnerabilities, 59 pinned dependencies. Lock records versions, not wheel hashes; platform resolution and registry availability remain external constraints.
+- `npm audit --json`: zero findings, 104 dependencies. This is a scanner result, not proof of exploit absence.
+- `uvx pip-licenses --python .venv/Scripts/python.exe --format=json`: completed; UNKNOWN entries refer to local gabfin metadata. No GPL/AGPL metadata matches in the resulting inventory; transitive notices still need distribution packaging review.
+- `uvx detect-secrets scan services scripts config tests apps/desk-web/src`: 11 candidate findings. Two production findings are environment variable name mappings (`providers/massive/config.py:72`, `research/model.py:159`); nine test findings are intentional fixture strings or rejected credential-bearing example URLs. Each location inspected; no operational credential found in this scope. No secret values recorded here.
+- CLI factory is trusted local operator Python code, never HTTP or proposal input. It must return a registry-approved runtime and flush callback; a fresh spawned process owns broker construction. Offline mode forbids this factory. API lifespan never constructs an executor.
+- Shutdown requests cooperative stop and ledger flush. After 15 seconds without exit, report `executor_shutdown_unconfirmed`; never claim clean stop or force-kill an unflushed ledger. Native Windows service-control integration remains unverified.
+- No independent S11 review performed. Self-review found and fixed health-write failure aborting protection and failed ticks marked healthy, each RED→GREEN. Local permissions are the trust boundary for health files and factory modules.

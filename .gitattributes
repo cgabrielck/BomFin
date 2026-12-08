@@ -1,0 +1,4 @@
+# Preserve the reviewed byte representation used by catalog integrity checks.
+config/providers/massive/catalog.json text eol=lf
+config/providers/massive/catalog.sha256 text eol=lf
+massive_WebSocket_plug_in_guide.md text eol=lf

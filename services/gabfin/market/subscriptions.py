@@ -185,7 +185,7 @@ def plan_subscriptions(demands, caps: FeedCapabilities, catalog, *, registry: Pr
         terms = instrument.option
         asset_class = instrument.asset_class
         pool = profile.pool_of(asset_class)
-        if terms is None:
+        if terms is None or profile.option_cost_per_contract:
             cost_key = key.identity
         else:
             cost_key = (terms.underlying_id, terms.expiry, key.channel_identity)

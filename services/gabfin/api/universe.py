@@ -17,7 +17,7 @@ class SymbolList(BaseModel):
     symbols: StrictStr
 
 
-def universe_router(store, *, allowed_origin, candidates, lookup, directory=None):
+def universe_router(store, *, allowed_origin, candidates, lookup, directory=None, discovery=None):
     router = APIRouter()
 
     def guard(request, *, write=False):
@@ -56,7 +56,9 @@ def universe_router(store, *, allowed_origin, candidates, lookup, directory=None
                     pass
             results.append({'observation': row.model_dump(mode='json'), 'instrument': metadata,
                 'evidence': [candidates.evidence(identity).model_dump(mode='json') for identity in row.evidence]})
-        return {'as_of': now.isoformat(), 'candidates': results, 'source_mode': 'manual'}
+        return {'as_of': now.isoformat(), 'candidates': results,
+                'source_mode': 'automatic' if discovery is not None else 'manual',
+                'discovery': discovery.status() if discovery is not None else None}
 
     @router.post('/v1/universe/resolve')
     async def resolve(request: Request):

@@ -32,6 +32,7 @@ from gabfin.api.auth import read_origin, validate_request
 from gabfin.api.capabilities import authorize, require_scope
 from gabfin.contracts.identity import Capability, Resource
 from gabfin.research.jobs import (
+    DEFAULT_JOB_ORIGIN,
     DEFAULT_LIST_LIMIT,
     ROLES,
     JobError,
@@ -144,7 +145,9 @@ def research_router(store, *, allowed_origin, jobs):
         try:
             job_id = jobs.enqueue(owner=str(user.actor_id),
                                   instrument_id=payload.instrument_id,
-                                  role=payload.role)
+                                  role=payload.role,
+                                  origin=DEFAULT_JOB_ORIGIN,
+                                  triggered_by=str(user.actor_id))
         except JobQueueFull:
             raise HTTPException(503, 'Research capacity reached') from None
         except JobError:
@@ -156,6 +159,7 @@ def research_router(store, *, allowed_origin, jobs):
             'snapshot_id': None,
             'instrument_id': instrument_id,
             'role': payload.role,
+            'origin': DEFAULT_JOB_ORIGIN,
             'result': None,
             'reason': None,
             'error': None,
@@ -248,6 +252,11 @@ def _public(record, jobs=None, *, include_result: bool = True) -> dict:
         'instrument_id': record['instrument_id'],
         'role': record.get('role'),
         'snapshot_id': snapshot_id,
+        # Where the job was asked for: `manual` for the research
+        # centre and `chat` for the application assistant. The browser
+        # shows this, so a reader can tell a chat-started job from one
+        # a person started.
+        'origin': record.get('origin') or DEFAULT_JOB_ORIGIN,
         'result': record.get('result') if include_result else None,
         # `reason` is the name the browser reads, and `error` is kept
         # for a caller that reads the old name. They carry the same

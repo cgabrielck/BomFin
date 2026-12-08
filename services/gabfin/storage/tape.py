@@ -76,7 +76,11 @@ def series_key(series: TapeSeries) -> str:
 
 def series_directory(root: Path, series: TapeSeries) -> Path:
     """The directory holding one series' partitions and its manifest."""
-    return root / series.asset_class.value / series.symbol / _timeframe_key(series.timeframe)
+    # Keep canonical O: identity in the manifest, encode the Windows-invalid
+    # colon only at the filesystem boundary. Existing equity paths stay stable.
+    from urllib.parse import quote
+    symbol = quote(series.symbol, safe='.-_')
+    return root / series.asset_class.value / symbol / _timeframe_key(series.timeframe)
 
 
 def _partition_path(root: Path, series: TapeSeries, stamp: datetime) -> Path:

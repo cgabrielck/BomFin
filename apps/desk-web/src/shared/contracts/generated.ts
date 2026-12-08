@@ -109,7 +109,8 @@ export type GabFinContracts =
   | TapeSeries
   | TapeWriteResult
   | MarketRequest
-  | MarketStreamRequest;
+  | MarketStreamRequest
+  | MarketSubscriptionRequest;
 export type Detail = string | null;
 export type Reason = string;
 export type CheckedAt = string;
@@ -138,7 +139,7 @@ export type Sessions = MarketSession[];
 export type Source = string;
 export type TradableForEntry = boolean;
 export type UnavailableReason = string | null;
-export type VenueCoverage = 'iex' | 'sip' | 'futu_nasdaq_totalview' | 'futu_arca' | 'unknown';
+export type VenueCoverage = 'iex' | 'sip' | 'futu_nasdaq_totalview' | 'futu_arca' | 'massive' | 'unknown';
 /**
  * @maxItems 32
  */
@@ -205,18 +206,18 @@ export type Indicator1 =
 export type InstrumentId2 = string;
 export type Realtime1 = boolean;
 export type SchemaVersion3 = '1.0';
-export type SourceCoverage = 'iex' | 'sip' | 'futu_nasdaq_totalview' | 'futu_arca' | 'unknown';
+export type SourceCoverage = 'iex' | 'sip' | 'futu_nasdaq_totalview' | 'futu_arca' | 'massive' | 'unknown';
 export type Value = string | null;
 /**
  * @maxItems 100000
  */
 export type Points = IndicatorPoint[];
-export type SourceCoverage1 = 'iex' | 'sip' | 'futu_nasdaq_totalview' | 'futu_arca' | 'unknown';
+export type SourceCoverage1 = 'iex' | 'sip' | 'futu_nasdaq_totalview' | 'futu_arca' | 'massive' | 'unknown';
 /**
  * @maxItems 64
  */
 export type Series = IndicatorSeries[];
-export type SourceCoverage2 = 'iex' | 'sip' | 'futu_nasdaq_totalview' | 'futu_arca' | 'unknown';
+export type SourceCoverage2 = 'iex' | 'sip' | 'futu_nasdaq_totalview' | 'futu_arca' | 'massive' | 'unknown';
 export type Indicator2 =
   | 'sma'
   | 'ema'
@@ -850,6 +851,13 @@ export type Epoch5 = string | null;
  */
 export type Keys1 = [SubscriptionKey, ...SubscriptionKey[]];
 export type Version9 = number;
+export type ExpiresInSeconds = number;
+/**
+ * @minItems 1
+ * @maxItems 64
+ */
+export type Keys2 = [SubscriptionKey, ...SubscriptionKey[]];
+export type Version10 = number;
 
 /**
  * Why an analysis plane cannot answer right now.
@@ -1762,4 +1770,16 @@ export interface MarketStreamRequest {
   epoch?: Epoch5;
   keys: Keys1;
   version: Version9;
+}
+/**
+ * A request to keep a key live, and for how long.
+ *
+ * The request names keys; it does not decide whether the feed will
+ * serve them. The planner decides that against measured capability
+ * and quota, and the owner applies the result.
+ */
+export interface MarketSubscriptionRequest {
+  expires_in_seconds?: ExpiresInSeconds;
+  keys: Keys2;
+  version: Version10;
 }

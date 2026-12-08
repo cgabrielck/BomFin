@@ -323,6 +323,45 @@ def test_the_adapter_does_not_change_the_canonical_fred_contract():
 
 # --- the frozen market snapshot ---------------------------------------------
 
+def test_live_sources_updated_after_cutoff_become_gaps_instead_of_poisoning_snapshot():
+    store = FakeStore()
+    future = '2099-01-01T00:00:00Z'
+    capture = _capture(store,
+        account=lambda: {'equity':'1000','as_of':future},
+        quote=lambda: {'price':'100','available_at':future})
+    result = capture.capture(instrument_id=INSTRUMENT, symbol=SYMBOL, timeframe=DAILY, as_of=AS_OF)
+    assert result['context']['account'] is None
+    assert result['context']['quote'] is None
+    assert 'account_after_cutoff' in result['data_quality']
+    assert 'quote_after_cutoff' in result['data_quality']
+
+
+def test_capture_freezes_live_sources_before_slow_macro_read():
+    from copy import deepcopy
+    store = FakeStore()
+    live = {'equity':'1000','as_of':AS_OF.isoformat()}
+    def observations(as_of):
+        live['as_of'] = '2099-01-01T00:00:00Z'
+        return []
+    capture = _capture(store, account=lambda:deepcopy(live), observations=observations)
+    result = capture.capture(instrument_id=INSTRUMENT, symbol=SYMBOL, timeframe=DAILY, as_of=AS_OF)
+    assert result['context']['account']['as_of'] == AS_OF.isoformat()
+
+def test_macro_history_is_bounded_after_cutoff_filtering():
+    from datetime import timedelta
+    from gabfin.research.capture import fred_observations
+    cutoff = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    start = cutoff.date() - timedelta(days=100)
+    class Source:
+        def observations(self, series_id):
+            return [dict(date=str(start + timedelta(days=i)), value='3.5',
+                realtime_start=str(start + timedelta(days=i)),
+                realtime_end=str(start + timedelta(days=i))) for i in reversed(range(170))]
+    rows = fred_observations(Source(), 'FEDFUNDS')(cutoff)
+    assert len(rows) == 60
+    assert rows[0]['observation_date'] == str(cutoff.date() - timedelta(days=59))
+    assert rows[-1]['observation_date'] == str(cutoff.date())
+
 def test_the_market_snapshot_is_the_frozen_quote_when_there_is_one():
     """A role that asks for the market snapshot gets the quote's evidence."""
     store = FakeStore()

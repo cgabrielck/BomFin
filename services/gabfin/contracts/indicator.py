@@ -21,11 +21,18 @@ from gabfin.contracts.market import Timeframe
 
 #: The data basis an indicator was computed from. These are not
 #: interchangeable: IEX and SIP report different volumes.
+#:
+#: `massive` is a vendor provenance, not a venue. Massive publishes
+#: consolidated market data with no single venue behind it, and the tape
+#: records the vendor's own name for such a series. Naming the vendor
+#: keeps the provenance honest and the numbers usable, where `unknown`
+#: would refuse to compute and claiming SIP or IEX would be false.
 SourceCoverage = Literal[
     'iex',
     'sip',
     'futu_nasdaq_totalview',
     'futu_arca',
+    'massive',
     'unknown',
 ]
 

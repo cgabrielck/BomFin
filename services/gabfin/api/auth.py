@@ -38,6 +38,10 @@ class PairingInput(BaseModel):
     model_config=ConfigDict(extra='forbid')
     code: StrictStr
 
+class LoginInput(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    pin: StrictStr
+
 def create_app(store,*,allowed_origin):
     parsed=urlsplit(allowed_origin)
     if parsed.scheme!='https' or not parsed.netloc or parsed.path or parsed.query or parsed.fragment:raise ValueError('Exact HTTPS origin required')
@@ -54,6 +58,15 @@ def create_app(store,*,allowed_origin):
         response=JSONResponse({'csrf':csrf});response.set_cookie('gabfin_session',token,httponly=True,secure=True,samesite='strict',max_age=store.session_seconds)
         # Browser-readable anti-CSRF nonce, bound to the server's session record.
         # The actual authentication token remains exclusively HttpOnly.
+        response.set_cookie('__Host-gabfin_csrf',csrf,httponly=False,secure=True,samesite='strict',path='/',max_age=store.session_seconds)
+        return response
+    @app.post('/login')
+    def login(body:LoginInput,request:Request):
+        if request.headers.get('origin')!=allowed_origin or request.query_params:raise HTTPException(401,'Unauthorized')
+        try:token,csrf=store.issue_session_with_pin(body.pin)
+        except PermissionError:raise HTTPException(401,'Unauthorized') from None
+        from fastapi.responses import JSONResponse
+        response=JSONResponse({'csrf':csrf});response.set_cookie('gabfin_session',token,httponly=True,secure=True,samesite='strict',max_age=store.session_seconds)
         response.set_cookie('__Host-gabfin_csrf',csrf,httponly=False,secure=True,samesite='strict',path='/',max_age=store.session_seconds)
         return response
     @app.get('/session')

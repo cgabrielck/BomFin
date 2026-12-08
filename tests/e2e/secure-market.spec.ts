@@ -19,7 +19,7 @@ async function paired(
   await expect(
     page.getByRole('button', { name: '登出', exact: true }),
   ).toBeVisible();
-  await page.getByRole('button', { name: 'AAPL ↗', exact: true }).click();
+  await page.getByRole('button', { name: '個股行情', exact: true }).click();
   await expect(page.getByTestId('last-price')).toHaveText('210.00');
   await expect(page.getByTestId('market-health')).toContainText('連線：已連線');
 }
@@ -44,7 +44,7 @@ test('server mode requires pairing and receives private TLS market state', async
   const { code } = await market.command('pair');
   await page.getByLabel('配對碼', { exact: true }).fill(String(code));
   await page.getByRole('button', { name: '配對登入', exact: true }).click();
-  await page.getByRole('button', { name: 'AAPL ↗', exact: true }).click();
+  await page.getByRole('button', { name: '個股行情', exact: true }).click();
   await expect(page.getByTestId('last-price')).toHaveText('210.00');
   await market.command('price', { symbol: 'AAPL', price: '211.25' });
   await expect(page.getByTestId('last-price')).toHaveText('211.25');
@@ -98,7 +98,7 @@ test('BBO-only quotes show independent bid and ask times, updates, missing sides
   const { code } = await market.command('pair');
   await page.getByLabel('配對碼', { exact: true }).fill(String(code));
   await page.getByRole('button', { name: '配對登入', exact: true }).click();
-  await page.getByRole('button', { name: 'AAPL ↗', exact: true }).click();
+  await page.getByRole('button', { name: '個股行情', exact: true }).click();
   await expect(page.getByTestId('bid-price')).toHaveText('210.00');
   await expect(page.getByTestId('ask-price')).toHaveText('359.17');
   await expect(page.getByTestId('bid-source')).toContainText(bidAt);
@@ -111,9 +111,9 @@ test('BBO-only quotes show independent bid and ask times, updates, missing sides
   await expect(page.getByTestId('ask-price')).toHaveText('—');
   await expect(page.getByTestId('ask-source')).toContainText('未知');
   await page.getByRole('button', { name: '登出', exact: true }).click();
-  await expect(page.getByTestId('bid-price')).toHaveText('—');
-  await expect(page.getByTestId('ask-price')).toHaveText('—');
-  await expect(page.getByTestId('bid-source')).not.toContainText(bidAt);
+  await expect(page.getByTestId('bid-price')).toHaveCount(0);
+  await expect(page.getByTestId('ask-price')).toHaveCount(0);
+  await expect(page.getByTestId('bid-source')).toHaveCount(0);
 });
 
 test('logout clears the quote before network confirmation', async ({
@@ -132,7 +132,7 @@ test('logout clears the quote before network confirmation', async ({
   try {
     await page.getByRole('button', { name: '登出', exact: true }).click();
     await started;
-    await expect(page.getByTestId('last-price')).toHaveText('—');
+    await expect(page.getByTestId('last-price')).toHaveCount(0);
     await expect(
       page.getByRole('heading', { name: '登入行情工作台' }),
     ).toBeVisible();
@@ -150,7 +150,7 @@ test('quiet expired session clears prices and reconnects with a new pairing', as
   await expect(
     page.getByRole('heading', { name: '登入行情工作台' }),
   ).toBeVisible();
-  await expect(page.getByTestId('last-price')).toHaveText('—');
+  await expect(page.getByTestId('last-price')).toHaveCount(0);
   const { code } = await market.command('pair');
   await page.getByLabel('配對碼', { exact: true }).fill(String(code));
   await page.getByRole('button', { name: '配對登入', exact: true }).click();
@@ -171,7 +171,7 @@ test('expired session still clears prices when the close code is a generic trans
   await expect(
     page.getByRole('heading', { name: '登入行情工作台' }),
   ).toBeVisible();
-  await expect(page.getByTestId('last-price')).toHaveText('—');
+  await expect(page.getByTestId('last-price')).toHaveCount(0);
 });
 
 test('reload restores same-origin session without storing tokens and logout revokes it', async ({
@@ -190,7 +190,7 @@ test('reload restores same-origin session without storing tokens and logout revo
     })),
   ).toEqual({ local: 0, session: 0, hasAuth: false });
   await page.getByRole('button', { name: '登出', exact: true }).click();
-  await expect(page.getByTestId('last-price')).toHaveText('—');
+  await expect(page.getByTestId('last-price')).toHaveCount(0);
   await expect
     .poll(async () =>
       (await page.request.get(market.origin + '/session')).status(),
@@ -214,9 +214,9 @@ test('late server snapshot cannot replace a newer selected instrument', async ({
     }
     await route.continue().catch(() => {});
   });
-  await page.getByRole('button', { name: /^MSFT Microsoft/ }).click();
+  await page.getByRole('button', { name: /^MSFT / }).click();
   await started;
-  await page.getByRole('button', { name: /^NVDA NVIDIA/ }).click();
+  await page.getByRole('button', { name: /^NVDA / }).click();
   await expect(page.getByTestId('last-price')).toHaveText('140.00');
   release();
   await market.command('price', { symbol: 'MSFT', price: '999.00' });
@@ -252,7 +252,7 @@ test('canonical validation refuses a foreign instrument in an HTTP snapshot', as
     body.quotes[0].instrument_id = '11111111-1111-4111-8111-111111111111';
     await route.fulfill({ response, json: body });
   });
-  await page.getByRole('button', { name: /^MSFT Microsoft/ }).click();
+  await page.getByRole('button', { name: /^MSFT / }).click();
   await expect(page.getByTestId('last-price')).toHaveText('—');
   await expect(page.getByTestId('market-error')).toContainText('行情股票或來源不一致');
 });

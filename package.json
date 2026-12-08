@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": { "node": "24.19.0", "npm": "11.17.0" },
   "workspaces": ["apps/desk-web"],
   "scripts": {
     "dev": "npm run dev --workspace @gabfin/desk-web --",

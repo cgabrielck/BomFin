@@ -1,23 +1,41 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import type { ChartTimeframeMode } from '../features/chart/ChartPanel';
+import type { ChatInitialContext } from '../features/chat/ChatDrawer';
 import HomePage from '../features/market/HomePage';
-import type { Scenario } from '../features/market/demo-catalog';
+import { type Scenario } from '../features/market/demo-catalog';
+import { useResolvedInstrument } from '../features/market/useResolvedInstrument';
+import type { ChatPlaybookLens } from '../shared/transport/chat';
+import {
+  fetchStrategyTriage,
+  saveStrategyTriage,
+  type Lens,
+  type TriageGrade,
+} from '../shared/transport/strategies';
+import {
+  AccountIcon,
+  ChatIcon,
+  MoonIcon,
+  OptionsIcon,
+  OverviewIcon,
+  ResearchIcon,
+  SearchIcon,
+  StockIcon,
+  StrategyIcon,
+  SunIcon,
+} from '../shared/ui/Icons';
 import { PlannedDialog } from '../shared/ui/PlannedDialog';
-import { useRoute } from './useRoute';
 import { PairingPanel, SourceControl, useServerSession } from './ServerSession';
+import { useTheme } from './ThemeContext';
+import { useRoute } from './useRoute';
 
 const StockDetail = lazy(() => import('../features/market/StockDetail'));
 const ResearchCenter = lazy(() => import('../features/research/ResearchCenter'));
 const CandidateWorkspace = lazy(() => import('../features/market/CandidateWorkspace'));
+const AccountWorkspace = lazy(() => import('../features/portfolio/AccountWorkspace'));
+const OptionsWorkspace = lazy(() => import('../features/options/OptionsWorkspace'));
+const StrategyLabWorkspace = lazy(() => import('../features/strategies/StrategyLabWorkspace'));
+const ChatDrawer = lazy(() => import('../features/chat/ChatDrawer'));
 
-/**
- * The desk's own tabs.
- *
- * These live beside the route rather than inside it: `useRoute` owns
- * the instrument, and the research centre is a workspace that can be
- * opened on its own or next to a stock. Putting it in the hash would
- * make every existing route assertion depend on a new URL shape.
- */
-type Workspace = 'overview' | 'research' | 'stock';
 const scenarioMessages: Record<Scenario, string> = {
   sample: '',
   offline: '離線情境：保留最後示範資料並標記為舊價；沒有新的市場資料。',
@@ -28,170 +46,275 @@ const scenarioMessages: Record<Scenario, string> = {
 export default function App() {
   const session = useServerSession();
   const demo = session.mode === 'demo';
-  const { symbol, navigate } = useRoute();
+  const { tab, symbol, navigate, navigateTab } = useRoute();
+  const { theme, toggleTheme } = useTheme();
   const [search, setSearch] = useState('');
   const [scenario, setScenario] = useState<Scenario>('sample');
   const [watch, setWatch] = useState<Set<string>>(() => new Set());
   const [planned, setPlanned] = useState<string | null>(null);
-  // The research centre is a local tab, so opening it never changes the
-  // hash and never invalidates the instrument the reader already chose.
-  const [tab, setTab] = useState<Workspace>('overview');
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatContext, setChatContext] = useState<ChatInitialContext | null>(null);
+  const [chartTimeframe, setChartTimeframe] = useState<ChartTimeframeMode>('1m');
+  const [chartLens, setChartLens] = useState<Lens>('jlaw_vcp');
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [triageMap, setTriageMap] = useState<Record<string, TriageGrade>>({});
+  const [triageError, setTriageError] = useState('');
+  const [triageLoadedSession, setTriageLoadedSession] = useState<string | null>(null);
   const [listSelection, setListSelection] = useState<{ id: string; symbol: string } | null>(null);
+  const selectedResearchId =
+    tab === 'research' && session.status === 'paired' && listSelection?.symbol === symbol
+      ? listSelection.id
+      : null;
+  const resolution = useResolvedInstrument(selectedResearchId ? null : symbol);
+  const lastSymbolRef = useRef('AAPL');
   const searchRef = useRef<HTMLInputElement>(null);
-  // A route change made from elsewhere — a deep link, or the home page's
-  // stock cards — brings the stock workspace back with it. The research
-  // tab is never overridden this way, because it never changes the hash.
+  const triageSeqRef = useRef<Record<string, number>>({});
+  const triageMapRef = useRef<Record<string, TriageGrade>>(triageMap);
+  triageMapRef.current = triageMap;
+
   useEffect(() => {
-    setTab(symbol ? 'stock' : 'overview');
-    setListSelection(null);
-  }, [symbol]);
+    if (symbol) lastSymbolRef.current = symbol;
+    setListSelection((current) =>
+      session.status === 'paired' && current?.symbol === symbol ? current : null,
+    );
+  }, [symbol, session.status]);
+
+  const sessionKey = `${session.mode}-${session.status === 'paired' ? 'paired' : 'unpaired'}`;
+  const isSwingTimeframe = chartTimeframe === '1day' || chartTimeframe === '1week';
+
+  // Hydrate persisted triage grades once per paired session when entering swing chart mode.
+  useEffect(() => {
+    if (demo || session.status !== 'paired') {
+      setTriageLoadedSession(null);
+      setTriageError('');
+      return;
+    }
+    if (!isSwingTimeframe || triageLoadedSession === sessionKey) return;
+    const controller = new AbortController();
+    fetchStrategyTriage(controller.signal)
+      .then((response) => {
+        if (controller.signal.aborted) return;
+        const next: Record<string, TriageGrade> = {};
+        for (const item of response.items) {
+          next[item.symbol.toUpperCase()] = item.grade;
+        }
+        setTriageMap(next);
+        triageMapRef.current = next;
+        setTriageLoadedSession(sessionKey);
+        setTriageError('');
+      })
+      .catch(() => {
+        // Triage service is optional; keep local flags functional.
+        if (!controller.signal.aborted) {
+          setTriageLoadedSession(sessionKey);
+        }
+      });
+    return () => controller.abort();
+  }, [demo, session.status, isSwingTimeframe, triageLoadedSession, sessionKey]);
+
+  const handleSetTriage = useCallback(
+    (targetSymbol: string, grade: TriageGrade) => {
+      const normalized = targetSymbol.trim().toUpperCase();
+      const seq = (triageSeqRef.current[normalized] ?? 0) + 1;
+      triageSeqRef.current[normalized] = seq;
+      const previous = triageMapRef.current[normalized];
+      const optimistic = { ...triageMapRef.current, [normalized]: grade };
+      triageMapRef.current = optimistic;
+      setTriageMap(optimistic);
+      setTriageError('');
+      if (demo || session.status !== 'paired') return;
+      void saveStrategyTriage({ symbol: normalized, grade }).catch((failure: unknown) => {
+        if (triageSeqRef.current[normalized] !== seq) return;
+        const reverted = { ...triageMapRef.current };
+        if (previous === undefined) delete reverted[normalized];
+        else reverted[normalized] = previous;
+        triageMapRef.current = reverted;
+        setTriageMap(reverted);
+        setTriageError(
+          failure instanceof Error ? failure.message : '儲存觀察分級失敗，已回復先前記錄。',
+        );
+      });
+    },
+    [demo, session.status],
+  );
+
+  const handleAskAi = useCallback((targetSymbol: string, playbookLens: ChatPlaybookLens) => {
+    setChatContext({
+      nonce: Date.now(),
+      lens: playbookLens,
+      message: `請以 ${playbookLens === 'jlaw_vcp' ? 'JLaw VCP' : playbookLens} 視角檢視 ${targetSymbol} 的趨勢結構、量價與風控重點。`,
+    });
+    setChatOpen(true);
+  }, []);
+
   const toggleWatch = (value: string) =>
     setWatch((previous) => {
       const next = new Set(previous);
-      next.has(value) ? next.delete(value) : next.add(value);
+      if (next.has(value)) next.delete(value);
+      else next.add(value);
       return next;
     });
+
   const reset = () => {
     setSearch('');
     setScenario('sample');
   };
+
   return (
     <>
-      <div className="preview">
-        <div>
-          <strong>GABFIN / {demo ? '示範工作台' : '行情工作台'}</strong>　
-          {demo
-            ? '固定示例 · 未接行情、AI 或帳戶'
-            : '行情獨立登入 · 研究卡仍為示例'}
-        </div>
-        <div className="preview-controls">
-          <SourceControl />
-          {demo && (
-            <>
-              <label htmlFor="scenario">示範情境</label>
-              <select
-                id="scenario"
-                aria-label="示範情境"
-                value={scenario}
-                onChange={(event) =>
-                  setScenario(event.target.value as Scenario)
-                }
-              >
-                <option value="sample">示範／部分報告</option>
-                <option value="offline">離線／舊資料</option>
-                <option value="missing">行情缺資料</option>
-                <option value="empty">空清單</option>
-              </select>
-            </>
-          )}
-        </div>
-      </div>
       <div className="app">
         <aside className="sidebar" aria-label="主導航">
           <div className="brand">
-            gabfin<i>.</i>
-            <small>RESEARCH WORKSPACE</small>
+            GabFin<i>.</i>
+            <small>EQUITY DESK</small>
           </div>
           <nav className="nav-group">
-            <div className="nav-label">你的工作區</div>
+            <div className="nav-label">工作區</div>
             <button
+              type="button"
               className={`nav-button ${tab === 'overview' ? 'active' : ''}`}
               aria-current={tab === 'overview' ? 'page' : undefined}
               data-testid="nav-overview"
-              onClick={() => {
-                setTab('overview');
-                navigate(null);
-              }}
+              onClick={() => navigateTab('overview')}
             >
-              ◈　機會總覽
+              <OverviewIcon />
+              <span>市場總覽</span>
             </button>
             <button
+              type="button"
               className={`nav-button ${tab === 'stock' ? 'active' : ''}`}
               aria-current={tab === 'stock' ? 'page' : undefined}
               data-testid="nav-stock"
-              onClick={() => {
-                setTab('stock');
-                navigate(symbol ?? 'AAPL');
-              }}
+              onClick={() =>
+                navigateTab('stock', listSelection?.symbol ?? symbol ?? lastSymbolRef.current)
+              }
             >
-              ⌁　股票詳情
+              <StockIcon />
+              <span>個股行情</span>
             </button>
             <button
+              type="button"
               className={`nav-button ${tab === 'research' ? 'active' : ''}`}
               aria-current={tab === 'research' ? 'page' : undefined}
               data-testid="nav-research"
-              onClick={() => setTab('research')}
+              onClick={() => navigateTab('research', listSelection?.symbol ?? symbol)}
             >
-              ◎　研究中心
+              <ResearchIcon />
+              <span>研究報告</span>
             </button>
-            {['投資組合', '期權研究'].map((name) => (
-              <button
-                key={name}
-                className="nav-button"
-                onClick={() => setPlanned(name)}
-              >
-                {name}
-                <small>規劃中</small>
-              </button>
-            ))}
+            <button
+              type="button"
+              className={`nav-button ${tab === 'strategies' ? 'active' : ''}`}
+              aria-current={tab === 'strategies' ? 'page' : undefined}
+              data-testid="nav-strategies"
+              onClick={() => navigateTab('strategies')}
+            >
+              <StrategyIcon />
+              <span>策略實驗室</span>
+            </button>
+            <button
+              type="button"
+              className={`nav-button ${tab === 'account' ? 'active' : ''}`}
+              aria-current={tab === 'account' ? 'page' : undefined}
+              onClick={() => navigateTab('account')}
+            >
+              <AccountIcon />
+              <span>帳戶與委託</span>
+            </button>
+            <button
+              type="button"
+              className={`nav-button ${tab === 'options' ? 'active' : ''}`}
+              aria-current={tab === 'options' ? 'page' : undefined}
+              onClick={() => navigateTab('options')}
+            >
+              <OptionsIcon />
+              <span>期權鏈</span>
+            </button>
+            <button
+              type="button"
+              className={`nav-button ${chatOpen ? 'active' : ''}`}
+              aria-pressed={chatOpen}
+              onClick={() => {
+                setChatOpen((value) => {
+                  if (!value) setChatContext(null);
+                  return !value;
+                });
+              }}
+            >
+              <ChatIcon />
+              <span>查詢助手</span>
+            </button>
           </nav>
           <div className="sidebar-foot">
-            個人研究工作台
-            <br />
-            Paper 未啟動
-            <br />
-            <br />
-            先理解，再作決定。
+            <strong>模擬盤工作台</strong>
+            <span>僅供研究查詢 · 不自動下單</span>
           </div>
         </aside>
+
         <div className="workspace">
           <header className="topbar">
-            <div className="search">
-              <span aria-hidden="true">⌕</span>
+            <form
+              className="search"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const next = search.trim().toUpperCase();
+                if (next) navigate(next);
+              }}
+            >
+              <SearchIcon />
               <input
                 ref={searchRef}
                 type="search"
                 value={search}
-                aria-label="搜尋示範股票"
-                placeholder="搜尋股票，例如 AAPL、MSFT…"
-                onChange={(event) => {
-                  setSearch(event.target.value);
-                  if (symbol) {
-                    setTab('overview');
-                    navigate(null);
-                  }
-                }}
+                aria-label={demo ? '搜尋示範股票' : '搜尋股票代號'}
+                placeholder="輸入美股代號，如 AAPL、MSFT…"
+                onChange={(event) => setSearch(event.target.value)}
               />
-            </div>
-            <div className="top-meta">
-              <span className="pill">PAPER · 未啟動</span>
+            </form>
+
+            <div className="top-controls">
+              <span className="pill gray">模擬盤 · 未啟動</span>
+              {demo ? (
+                <span className={`pill ${scenario === 'offline' ? 'amber' : 'gray'}`}>
+                  {scenario === 'offline' ? '離線示範 · 舊價' : '示範資料'}
+                </span>
+              ) : (
+                <span className={`pill ${session.status === 'paired' ? 'up' : 'amber'}`}>
+                  {session.status === 'paired' ? '行情已連線' : '行情未登入'}
+                </span>
+              )}
+              {demo && (
+                <>
+                  <label htmlFor="scenario" className="sr-only">
+                    示範情境
+                  </label>
+                  <select
+                    id="scenario"
+                    className="ctrl-select"
+                    aria-label="示範情境"
+                    value={scenario}
+                    onChange={(event) => setScenario(event.target.value as Scenario)}
+                  >
+                    <option value="sample">示範／部分報告</option>
+                    <option value="offline">離線／舊資料</option>
+                    <option value="missing">行情缺資料</option>
+                    <option value="empty">空清單</option>
+                  </select>
+                </>
+              )}
+              <SourceControl />
               <button
-                className="text-button"
-                onClick={() => {
-                  setTab('overview');
-                  navigate(null);
-                }}
+                type="button"
+                className="btn btn-sm btn-secondary"
+                aria-label="切換淺色／深色主題"
+                onClick={toggleTheme}
               >
-                回首頁
+                {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+                <span>{theme === 'dark' ? '淺色' : '深色'}</span>
               </button>
             </div>
           </header>
-          <div className="status-strip" role="status">
-            <span>
-              {demo
-                ? scenario === 'offline'
-                  ? '◌ 離線示意 · 舊資料'
-                  : '◌ 示範模式 · 無真實連線'
-                : session.status === 'paired'
-                  ? '◌ 行情已登入 · 連線狀態見股票詳情'
-                  : '◌ 行情未登入'}
-            </span>
-            <span>
-              {demo ? '來源：本機人工樣本' : '來源及時間：見個別報價'}
-            </span>
-            {demo && <span>快照：2026/11/25 21:00 UTC（示例）</span>}
-            <strong>即時權益未驗證</strong>
-          </div>
+
           <main>
             <PairingPanel />
             {demo && scenario !== 'sample' && (
@@ -199,32 +322,64 @@ export default function App() {
                 {scenarioMessages[scenario]}
               </div>
             )}
-            {tab === 'research' ? (
-              <Suspense fallback={<p role="status">載入研究中心…</p>}>
+            {tab === 'account' ? (
+              <Suspense fallback={<p role="status">載入帳戶…</p>}>
+                <AccountWorkspace key={sessionKey} />
+              </Suspense>
+            ) : tab === 'options' ? (
+              <Suspense fallback={<p role="status">載入期權鏈…</p>}>
+                <OptionsWorkspace key={sessionKey} />
+              </Suspense>
+            ) : tab === 'strategies' ? (
+              <Suspense fallback={<p role="status">載入策略實驗室…</p>}>
+                <StrategyLabWorkspace
+                  key={sessionKey}
+                  onInspectSymbol={(selectedSymbol) => navigate(selectedSymbol)}
+                />
+              </Suspense>
+            ) : tab === 'research' ? (
+              <Suspense fallback={<p role="status">載入研究報告…</p>}>
                 <ResearchCenter
                   demo={demo}
-                  instrumentId={listSelection?.id ?? findCandidate(symbol ?? '')?.id ?? null}
+                  instrumentId={selectedResearchId ?? resolution.instrument?.id ?? null}
                   symbol={listSelection?.symbol ?? symbol}
                 />
               </Suspense>
-            ) : symbol && tab === 'stock' ? (
-              <Suspense fallback={<p role="status">載入股票工作區…</p>}>
+            ) : tab === 'stock' && symbol ? (
+              <Suspense fallback={<p role="status">載入個股行情…</p>}>
                 <StockDetail
                   key={symbol}
                   symbol={symbol}
+                  resolution={resolution}
                   scenario={demo ? scenario : 'sample'}
                   watch={watch}
                   toggleWatch={toggleWatch}
                   navigate={navigate}
                   planned={setPlanned}
+                  timeframe={chartTimeframe}
+                  onTimeframeChange={setChartTimeframe}
+                  lens={chartLens}
+                  onLensChange={setChartLens}
+                  inspectorCollapsed={inspectorCollapsed}
+                  onToggleInspector={() => setInspectorCollapsed((value) => !value)}
+                  triageMap={triageMap}
+                  onSetTriage={handleSetTriage}
+                  triageError={triageError}
+                  onAskAi={handleAskAi}
+                  onGoToAccount={() => navigateTab('account')}
+                  shortcutsDisabled={chatOpen || planned !== null}
                 />
               </Suspense>
             ) : !demo ? (
-              <Suspense fallback={<p role="status">載入候選工作區…</p>}>
-                <CandidateWorkspace key={session.status} paired={session.status === 'paired'} openResearch={(id, selectedSymbol) => {
-                  setListSelection({ id, symbol: selectedSymbol });
-                  setTab('research');
-                }} />
+              <Suspense fallback={<p role="status">載入觀察清單…</p>}>
+                <CandidateWorkspace
+                  key={sessionKey}
+                  paired={session.status === 'paired'}
+                  openResearch={(id, selectedSymbol) => {
+                    setListSelection({ id, symbol: selectedSymbol });
+                    navigateTab('research', selectedSymbol);
+                  }}
+                />
               </Suspense>
             ) : (
               <HomePage
@@ -237,17 +392,24 @@ export default function App() {
                 planned={setPlanned}
               />
             )}
+
             <footer>
-              <span>GabFin / 研究示例，非投資建議</span>
-              <span>
-                {demo
-                  ? '沒有連接券商、AI 或交易服務'
-                  : '只讀行情 · AI、帳戶及交易未接入'}
-              </span>
+              <span>GabFin 個人研究工作台 · 僅供分析參考，非投資建議</span>
+              <span>模擬盤唯讀狀態 · 不執行自動交易</span>
             </footer>
           </main>
         </div>
       </div>
+
+      {chatOpen && (
+        <Suspense fallback={null}>
+          <ChatDrawer
+            key={sessionKey}
+            onClose={() => setChatOpen(false)}
+            initialContext={chatContext}
+          />
+        </Suspense>
+      )}
       <PlannedDialog name={planned} onClose={() => setPlanned(null)} />
     </>
   );

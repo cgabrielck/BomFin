@@ -1,314 +1,145 @@
-# Execution checkpoint
+﻿# Execution checkpoint
 
-- 2026-11-28 S07 本地提交收尾：保留 S06 未提交修改，僅 stage experiments/strategies、對應測試與三支 S07 腳本、engine-bakeoff；索引起始為空，無需因不同檔案的混合修改另開 checkout。
-  修正 embargo 後的最小區間檢查（3 項 RED→GREEN），公開 runner 以 477 根資料直接驗證多 fold；聚焦 experiments 104 passed。修正一個測試邊界誤算（2 根誤當 1 根）。
-  清除 tasks 與架構補充的過時待審狀態；舊真實報告明示為時間切分修正前歷史證據，不重開已消耗 final。
-  完整 GabFin/providers 1640 passed／65.04 秒、lint 與 staged diff check 通過；程式提交 `e930b20`（26 檔）。文件與 checkpoint 另行提交，未 push；工作樹剩 S06 research 修改及其測試。下一單位 S08 動態風控／paper OMS，先依既有規格定義未批准數值的 fail-closed 行為。
+- 2026-12-07 **Rev 3.1 專業波段終端＋美股資金流／AVWAP＋策略 v2 校準（Wave 1A–2C 全數完成）**（`C:\Users\001\Downloads\GabFin-ai-trade`，未提交／未 push，未重啟 `19443`，全程零消耗 `claudeAgent` CLI，僅使用 `codex / gpt-6.2-sol` 與 `antigravity / gemini-4-neon, claude-opus-5-5`）：
+  - **Wave 1A（後端因果指標／圖表 API／Playbook Schema）**：擴充 [swing.py](../../services/gabfin/indicators/swing.py) 因果欄位（`anchored_vwap`、`pocket_pivot`、`up_down_volume_ratio`、`close_location_value`、`undercut_and_rally`、邊緣冷卻 `rs_blue_dot`）；新增 [chart_annotations.py](../../services/gabfin/strategies/chart_annotations.py)（`1day`＋XNYS 完整週 `1week` 含「當週未收盤」護欄、cutoff 鎖定 24 桶 VPFR、最終保留區回放遮蔽、日／週一致性 `SPY < SMA200` 警示、4 流派與 `none`）；[strategies.py](../../services/gabfin/api/strategies.py) 新增 `/v1/strategies/{chart-annotations,triage,pinescript}`（`MAX_TRIAGE_ITEMS=500`，全數 `execution_authority='none'`）；[playbooks.py](../../services/gabfin/research/playbooks.py) 擴充 `RuleCard.source_urls` 且保留純 YouTube 卡 `content_hash` 相容。
+  - **Wave 1B（原子規則卡擴充）**：新增 [us-price-action-trap-avwap-cards.json](../knowledge/traders/rule-cards/us-price-action-trap-avwap-cards.json)（4 張 IG/價格行為卡）與 [multi-trader-swing-cards.json](../knowledge/traders/rule-cards/multi-trader-swing-cards.json)（16 張 JLaw M.E.T.A./Minervini/Qullamaggie/TraderLion/Quantified Strategies 卡）；知識庫共 **50 篇筆記 ＋ 36 張規則卡**、0 重複 ID。
+  - **Wave 1C（`lightweight-charts 5.3.0` 原生工作區）**：新增 [jlaw-primitives.ts](../../apps/desk-web/src/features/chart/jlaw-primitives.ts)、[SwingChartCanvas.tsx](../../apps/desk-web/src/features/chart/SwingChartCanvas.tsx)、[ChartInspector.tsx](../../apps/desk-web/src/features/chart/ChartInspector.tsx)、[chart-overlays.spec.ts](../../tests/e2e/chart-overlays.spec.ts)，並升級 [ChartPanel.tsx](../../apps/desk-web/src/features/chart/ChartPanel.tsx)／[StockDetail.tsx](../../apps/desk-web/src/features/market/StockDetail.tsx)／[App.tsx](../../apps/desk-web/src/app/App.tsx)／[useRoute.ts](../../apps/desk-web/src/app/useRoute.ts)（`1m | D | W` 預設保底 `1m`、4 核心＋4 進階圖層、可收合側欄、What-If 美元曝險／淨值比、誠實持倉「成本未知」提示、`useLayoutEffect` 鍵盤 `Space/↑/↓/1/2/3` 焦點隔離與失敗回滾）。
+  - **Wave 2A 獨立審查與修復**：[2026-12-07-chart-overlays-review.md](../audit/2026-12-07-chart-overlays-review.md)（0 P0 / 4 P1 / 12 P2）；4 項 P1（保留區回放遮蔽、週 K SPY 狀態同步、What-If 美元曝險換算、誠實成本顯示）＋多項 P2（Button Space 讓位、切股即時清空、triage 序號回滾與 500 筆上限、AVWAP 跨錨切斷、鍵盤 `useLayoutEffect` 消競態）已全數修復覆驗。
+  - **Wave 2B（策略 v2 與訓練／驗證窗校準，0 Holdout 消耗）**：[swing_strategies.py](../../services/gabfin/strategies/swing_strategies.py) 新增第 6 套 `avwap_bear_trap_swing`（不改既有 `_stage2_checks`/`decide_entry`/`decide_exit` 簽名）、修正 Qullamaggie 整理前 50 日均量分母；[swing_replay.py](../../services/gabfin/strategies/swing_replay.py) 同日現金分配改依訊號收盤 RS 由高至低排序。2022–2025 連續淨報酬（嚴格截止 `2025-11-18`，`final_consumed=false`）：`Stage 2/VCP +39.54%`（DD `6.59%`、Sharpe `1.01`、PF `2.84`）、`Donchian/ATR +40.16%`、`RSI(2) +9.58%`、`AVWAP 假跌破收復 +6.85%`（3 折複利 `+8.77%`、主驗證 54 筆 Max DD `9.38%`）、`Qullamaggie -0.49%`；原 v1 已封存為 [scoreboard-baseline-v1.json](../../runtime/swing-dataset-v1/scoreboard-v1/scoreboard-baseline-v1.json)，詳見 [2026-12-07-swing-scoreboard-v2.md](../audit/2026-12-07-swing-scoreboard-v2.md)。
+  - **Wave 2C 最終驗證與常駐 LAN 服務部署**：Python 7 檔回歸 **232 passed / 0 failed**（`38.34s`）；整合＋AST 檢查確認 6 目錄策略＋7 組評分軌跡、50 筆記＋36 卡載入與 **0 個** `gabfin.oms`/broker/provider 匯入；`tsc --noEmit` 與 `vite build` 通過（更新 `dist`）；Playwright 6 支回歸共 **42 / 42 passed**（`4.2m`，`chart-overlays` 另跑 3× 壓測 9/9 通過）。已建立脫離 T3 Code 的 Windows 工作排程常駐任務 **`GabFinDeskServer`**（呼叫 [run-desk-daemon.ps1](../../scripts/run-desk-daemon.ps1)，登入自啟、無時間上限、意外退出 5s 自動重啟），綁定 `0.0.0.0:19443`、Origin 設為 **`https://192.168.0.10:19443`**（無 executor；365 天自簽憑證 SAN 含 `127.0.0.1`/`192.168.0.10`/`localhost`；Windows 防火牆已放行 Private TCP `19443`；owner PIN 已設為 `1145`），實測 `GET /` 回 `200`、`/v1/strategies/catalog` 回 `401`。
 
-- 2026-11-28 S07 收尾，base `d529420`、既有 feature branch 混合修改保留，未提交／推送。
-  新增 `scripts/compare-nautilus-fixtures.py` 與 `docs/audit/engine-bakeoff.md`；原生 Nautilus 1.231.0 五案例差異已量測，LEAN runtime 缺失依可操作性拒採。引擎裁定見架構補充 §14。
-  bracket 與 written_at 防護、embargo 正式區間、至少 3 個 rolling folds 均以 RED→GREEN 補測。SPY 兩 baseline validation 保存含負結果，未重跑已消耗的 AAPL final。
-  獨立唯讀審查以 `d529420` 為基準；兩項 Important 已修，三項 Minor 延後。完整 `.venv/Scripts/python.exe -m pytest tests/gabfin tests/providers -q`：1637 passed／65.84 秒；experiments 101 passed；ReadLints 無錯誤、git diff --check 退出 0。
-  日線研究交付證據齊備但不代表全 S07 session 能力；盤中／extended-hours／margin／locate／dividends 缺失，不做 paper/live/G7 放行。尚未建立 commit。
+- 2026-12-07 美股波段副駕駛 Phase A–D 主線實作與獨立審查完成（`C:\Users\001\Downloads\GabFin-ai-trade`，未提交／未 push，未重啟 19443 現場服務，全程零消耗 `claudeAgent` CLI 額度）：
+  - **Phase A（`SW-02`/`SW-03` 資料與基準）**：[fetch_swing_dataset.py](../../scripts/fetch_swing_dataset.py) 拉取 18 檔跨牛熊美股常規日線（`2021-01-04`–`2026-12-04`，每檔 1,488 根共 26,784 根、0 缺漏，含 `FB`→`META` 正式更名接合與半日市成交量）；Baseline 0 三折 Walk-Forward（54 試）扣成本淨報酬為 `trend +6.81%`、`mean_reversion +4.20%`、`long_short +0.46%` vs 同窗 SPY `+21.69%`。報告：[2026-12-07-baseline-swing-backtest.md](../audit/2026-12-07-baseline-swing-backtest.md)。
+  - **Phase B（`SW-04`/`SW-05`/`SW-06`/`SW-06b` YouTube 知識庫與 4 層 LangGraph/Harness 檢索）**：於獨立 `.tools/yt-asr-venv` 建置 3 層零遺漏轉錄管線（[yt_knowledge_pipeline.py](../../scripts/yt_knowledge_pipeline.py)，支援官方繁中人工字幕直通車 `yt_manual_cc` 8–12s／支 ＋ 本機 RTX 4060 `BatchedInferencePipeline(batch_size=8)` `faster-whisper large-v3` 8–14× 即時速，複用 `agent-reach` `ffmpeg 9.0.2`）；收錄 **5 大頻道共 2,301 支公開影片目錄**（JLaw 111、Mark Minervini 74、Qullamaggie 588、TraderLion 807、Quantified Strategies 721），完成 **50 篇結構化繁中分類筆記**（JLaw 30 含 M.E.T.A. EP1–4、其餘 4 頻道各 5 篇，0 失敗、0 殘留暫存檔）；蒸餾出 [PLAYBOOK.md](../knowledge/traders/jlaw/PLAYBOOK.md)（17 條核心規則）、[jlaw-vcp-cards.json](../knowledge/traders/rule-cards/jlaw-vcp-cards.json)（16 張原子規則卡）與 [strategy-rules.json](../knowledge/traders/jlaw/strategy-rules.json)（皆標 `extracted_unverified` / `execution_authority='none'`）。實作 [playbooks.py](../../services/gabfin/research/playbooks.py)（中英雙語 SQLite FTS5、角色情境路由上限 4 卡／4,500 字元、單筆正文上限 1,500 字元、`evidence_id` 防杜撰驗證與 `WikiStore` 橋接）；實測 `StrategyPlaybooks.from_directory` 載入 **50 篇筆記 ＋ 16 張原子卡零錯誤**。
+  - **Phase C（`SW-07`/`SW-08`/`SW-09`/`SW-10` 開源審計、波段指標、5 套策略與回測擂台）**：靜態審計 12 個美股開源倉庫（[2026-12-07-us-equity-oss-audit.md](../audit/2026-12-07-us-equity-oss-audit.md)），獨立純 Python + `Decimal` 實作 [swing.py](../../services/gabfin/indicators/swing.py)、[swing_replay.py](../../services/gabfin/strategies/swing_replay.py)、[swing_strategies.py](../../services/gabfin/strategies/swing_strategies.py) 與 [run_swing_scoreboard.py](../../scripts/run_swing_scoreboard.py)。2022–2025 連續回放（嚴格截至 `2025-11-18`，最終保留集 `2025-12-04`–`2026-12-04` **0 消耗**）：`Stage 2 / VCP` `+35.20%`（Max DD `6.59%`、Sharpe `0.98`、Calmar `1.23`、PF `2.66`、2022 熊市 `-1.47%`）、`雙動能 ETF 100%` `+57.79%`（DD `22.96%`）、`Donchian/ATR` `+33.60%`（DD `14.84%`）、`RSI(2)` `+11.33%`、`Qullamaggie 旗形` `-1.52%`（過嚴僅 3 筆）vs SPY `+37.38%`（DD `25.61%`）。六組皆暫列 `G7_rejected_research_only`（部署門檻維持 `G7_not_passed`）。報告：[2026-12-07-swing-scoreboard-v1.md](../audit/2026-12-07-swing-scoreboard-v1.md)。
+  - **跨供應商獨立 Quant & Code Review（AGY `claude-opus-5-5`）**：[2026-12-07-phase-c-quant-review.md](../audit/2026-12-07-phase-c-quant-review.md)，裁決 **0 個阻斷性缺陷**（實跑 90 項測試＋100 個真實 tape 增量切點 0 不一致＋確認零前視、零 holdout 讀取、零 OMS 匯入、FTS5 無注入）；標註非阻斷改進項（v2 同日現金排序改依 RS 排名取代字母序、Qullamaggie 量縮基準排除整理區）。
+  - **Phase D（`SW-11`/`SW-12`/`SW-13` 半自動副駕駛前後端）**：新增 [strategies.py](../../services/gabfin/api/strategies.py)（`/v1/strategies/{catalog,report,preferences,scan,swing-indicators,playbooks}`，全數 `execution_authority='none'`，POST 強制 session + Origin + CSRF）與 `POST /v1/chat` 選填 `playbook_lens`；新增前端「策略實驗室」（`#strategies`，[StrategyLabWorkspace.tsx](../../apps/desk-web/src/features/strategies/StrategyLabWorkspace.tsx)）、圖表一鍵波段指標套組（`JLaw 波段組` 等）、Chat 分析視角與 [strategies-lab.spec.ts](../../tests/e2e/strategies-lab.spec.ts)（已納入根目錄 `playwright.config.ts`），重建 `apps/desk-web/dist`。
+  - **驗證**：SW-08/09/10 完成時完整 Python 套件 **3,026 passed / 2 skipped**；Phase D + SW-06 後合併回歸 `test_swing_{indicators,strategies}` + `test_playbooks` + `test_strategies_api` + `test_chat_u13` **158 passed / 0 failed**（SW-06 收尾驗證 `test_playbooks`/`test_strategies_api`/`test_chat_u13` **89 passed / 0 failed**，正式索引 30 篇筆記＋16 張原子卡零錯誤、4 角色路由探針全通過）；前端 `tsc --noEmit` / `npm run typecheck` / `vite build`（338ms）通過；Playwright 聚焦 **39 passed**（`strategies-lab` 經根目錄 config 覆驗 **5/5 passed**、`ui-redesign` 7、`chat-drawer` 6、`chart` 10、`analysis-ui` 11）。剩餘待辦：重啟 19443 以載入新版後端＋`dist`、續轉其餘 JLaw 教學／Minervini／Qullamaggie、策略 v2 校準（RS 排序）、美股開市 G2 即時行情與 Paper Executor 實機串接（Phase E）。
 
-- 2026-11-28 S07 真實封存驗收續作：新增 `scripts/archive-s07-live.py` 及 5 項離線測試；兩個明確 REST 請求封存 AAPL/SPY 各 477 根至 `runtime/s07-20261128/tape`，未購買／交易／碰 WS。
-  固定 trend(20)/hold5 經正式 CLI 完成一次 final，報告 `runtime/s07-20261128/report.json`、審計 `experiments.sqlite`；第二次同指令退出 1，拒絕 consumed holdout。詳細數值及限制由架構補充 §13 擁有。
-  驗證 experiments 94 passed（7.01 秒）、git diff --check 退出 0；本輪未重跑全庫（既有 1625 passed 非本輪結果）。未提交／推送，未派子 Agent／未獨立審查；下一單位為外部引擎 parity。
+- 2026-12-07 券商風格 UI 重構與前端缺陷修復（`C:\Users\001\Downloads\GabFin-ai-trade`，未提交／未 push；後端與 `generated.ts` 未更動）：
+  - **設計與版面重組**：建立無漸層雙主題設計系統（預設暗黑終端 `dark`＋機構淺色 `light`，`ThemeContext.tsx` 寫入 `localStorage('gabfin-theme')` 並同步 `ChartCanvas`/`chart-port`）；全站正文字級 `14px`、下限 `12px`、數值套用 `tabular-nums`，`textarea` 補齊繼承字體；頂部三層橫列整合為單行 `.topbar`；新增統一 SVG 側欄圖示（`Icons.tsx`）；重寫文案去除英文工程副標／AI 術語，原始快照 ID／audit／JSON 收進可摺疊區塊，同時保留既有誠實警語、錯因代碼與 `data-testid`。
+  - **核心前端修復**：修復 `761–1100px` `.app` grid 少第二欄導致塌縮成 `155px` 細條的破版、補寫 `.bbo-quotes` 與 `.section-heading`、對齊 `OptionsWorkspace`/`CandidateWorkspace`/`ChatDrawer` 表單控制項與 `.chat-backdrop`/`Escape` 關閉、消除 `StockDetail` 雙層邊框並改為頂部橫向快切＋寬圖表兩欄首屏見 K 線；修正 `visibilitychange` 切回分頁清空草稿、擴充 `#home`/`#stock`/`#research`/`#account`/`#options` hash 同步與搜尋框不劫持分頁、K 線 `ATR14` 獨立副圖＋參數化 `lineKey`＋按需增減子窗格、`useCandidatesList` 還原候選明細、`AccountWorkspace` 輪詢失敗不清空畫面；最後修復 `390×844` 捲軸造成 `.chat-drawer` 左緣裁切 `15px` 之問題。
+  - **驗證**：Wave 2（`.chat-drawer` 最後 15px 微調前）`tsc --noEmit`／`npm.cmd run typecheck`／`npm.cmd run build --workspace @gabfin/desk-web` 與全部 13 份 Playwright spec 分批 **101/101 passed**（含新增 `tests/e2e/ui-redesign.spec.ts` 7 項回歸檢查）。最後修改 `.chat-drawer` CSS 與 `ui-redesign.spec.ts` 後重跑 `vite build`（363ms）、`tsc --noEmit`（exit 0）、`styles.css` 無 BOM UTF-8 驗證，並重跑受影響 Batch 1（`market`/`chart`/`candidates-ui`/`ui-redesign` **25/25 passed**）與 Batch 5（`s10-desk`/`chat-drawer` **12/12 passed**）共 **37/37 passed**。實機 `https://127.0.0.1:19443/` 已驗 `1024×768`（`workspaceWidth=852`）、`1440×900` 深淺雙主題與 K 線首屏、`390×844` 無溢位且 `.chat-drawer` `x=0 / w=375`，`sub12pxCount=0`、零漸層、無預期外 console error。
 
-- 2026-11-28 S07 日線研究流程續作，base `d529420`，分支 `feat/research-harness-langgraph`，保留既有混合修改，未提交／推送。
-  新增 datasets/runner/metrics/engine_protocol/fixtures/temporal 與 experiments CLI、strategies baselines；kernel 補曝險／成本／R 所需 ledger，拒絕無效價格／費率。
-  實作範圍、裁定及限制由[架構補充 §12](../superpowers/specs/2026-11-28-s06-s07-architecture-addendum.md#12-s07-日線研究流程與引擎決策2026-11-28)擁有；原計畫檔未改。
-  TDD 抓到並修正：初始本金 DD、隔夜基準歸因、既有 holdout 移入訓練、validation 改作 holdout、trial 寫入競態、凍結競態、失敗 attempt 遺漏。
-  驗證 `.venv/Scripts/python.exe -m pytest tests/gabfin tests/providers -q`：1625 passed，64.81 秒；最後聚焦 experiments：89 passed；CLI help/lint/diff check 通過。
-  日線 adapter 五手算零差異；Nautilus 1.231.0 原生 next-open probe 仍失敗；Windows/WSL 缺 LEAN runtime，未跑完整外部比較。
-  僅自查，未獨立審查；本機 tape 僅 3 根 AAPL、無 SPY；仍缺真實封存策略驗收／盤中模型，S07 全範圍不標完成，G7 不放行。
+- 2026-12-06 股票頁／報告可讀性修復（同混合工作樹，未提交）：server 股票路由改獨立 resolver，不再拿自動候選清單判斷可查性；App／StockDetail／Research 共用解析 ID，取消過期解析且禁止跨標的舊資料套用。實際 CUA 驗 AAPL、NVDA；未知代號／供應商失敗分開且不回退 demo。
+  - 報告：自動開同標的最近成功工作，香港時間、原文重點摘錄、角色用途及白話品質；失敗歷史、證據 ID／raw metadata 折疊。失敗／拒收角色不進人類結論；最後一次角色驗證決定 retry 是否成功，所有舊 audit/raw 保留。AI readiness 未讀取前不顯示已配置。
+  - 同輪實報告揭露 Bollinger 上下緣倒置：`bands()` 回 lower/middle/upper，engine 原 upper=0／lower=2，已交換。來源／快照不改寫；`describe_snapshot` 對舊 inverted bands 加衍生品質警告。公開 capture 測試驗順序＋percent_b／bandwidth公式，legacy metadata 測試驗不可變性，均 RED→GREEN。
+  - 驗證：Python 研究／analysis／tape／engine parity **492 passed／37.60s**；typecheck/build／範圍 diff check 通過；兩次聚焦唯讀獨立審查無阻塞。E2E 廣域40首輪35過5舊顯示位置斷言失配，五項調整為展開後驗證後全部覆驗通過；重點9項、未知/失敗1項、成功retry1項分批通過，最後3項UI再驗全綠。未知代號測試曾因候選fixture缺 observation 而崩潰，改有效空候選回應後通過；非真實resolver錯誤。未宣稱單次完整E2E全綠。
+  - 正式 API 已重新完整跑 AAPL（三角色及 checks success），新快照 band order 正確、舊快照警告存在；CUA 顯示最新 **23:12 香港時間** 完成報告並保留頁面。仍無即時報價／市場快照，不以新價格補缺；未啟動交易。整體 V1 待辦仍見 tasks。
 
-- 2026-11-28 S07 续作（未推送）：新增 `services/gabfin/experiments/splits.py`（walk-forward，含 purge horizon 与 embargo）。
-  kernel 仓位改为 floor(cash/(成交价+佣金))，避免超买导致现金为负；新增 `buy_and_hold_return`，scorecard 基准与策略同一套成交与成本规则，修正除零。
-  独立只读审查两轮：第一轮两项阻断已修，第二轮无阻断。`pytest tests/gabfin tests/providers` 1543 passed。
-  仍未完成：止损/目标同根 K 线保守解析、做空与借券成本、LEAN/NautilusTrader 引擎决定、holdout 与 scorecard 的正式流程接线。
+- 2026-12-06 研究中心即用修復（原混合工作樹，未提交／push）：正式 `https://127.0.0.1:19443/` 以統一 paper bootstrap 運行；無 executor。研究 status `configured=true`；經認證 API 提交 AAPL 全流程，最終 `completed`，discovery／technical／portfolio 與 durable harness checks 均 `success`。
+  - 啟用設定：`.env` 指向 `config/research/lanyi-gpt61-budget.json`，研究／Chat 共用既有預算帳本。既有總額內先設 HKD100/月；價格依供應商公開 tiered expression 上界及 HKD8/USD 預留因子估算，非發票。原 unapproved 範本不變；診斷失敗的未知 hold 保留，未重設帳本。
+  - 修復：FEDFUNDS 補可信單位；policy evidence 改內容綁定 UUID＋完整 SHA256；macro cutoff 後留60筆；合併快照超限時裁舊指標展示點、保留來源 bars／每項最新值。live account／quote 提早凍結，晚於 cutoff 的更新列 gap；明示未來 quote.as_of 仍硬拒絕。
+  - 模型視窗：prompt／SnapshotTools 共用最新10 bars、每指標最新點、最新12 macro observations；完整快照不變、指標依完整 frozen history 計算。工具版本 v3、prompt 明示視窗與合併工具讀取，未增加角色 token 上限。
+  - 驗證：相關 Python **497 passed／23.45s**；研究 UI／flow Playwright **25 passed／4.2m**（最終後端視窗追加之前）；build 成功、範圍 diff check 0；聚焦唯讀獨立審查無阻塞。最終真實 API 三角色完成作 production 證據。
+  - 剩餘：本次 snapshot 無即時 quote／massive_snapshot，報告保留缺口；不宣稱即時行情或全部 V1 完成。雙股票／期權研究、ORB 治理與風險基準見 tasks。
 
-- 2026-11-28 未提交改动整理：基准 `96780b0`，提交 `2e40d7a`、`ed667ee`、`f3aa6ef`、`688bb44`。S07 回测 bootstrap（`services/gabfin/experiments/{kernel,scorecard}.py`）与测试、Massive 诊断脚本、research counter_evidence schema 与 harness 越权测试已分组提交。
-  验证：`pytest tests/gabfin tests/providers` 1535 passed；`npm run typecheck` 与 `npm run build` exit 0。
-  误删的 `docs/demo/strategy-layer/*` 已从 HEAD 恢复，未删除。S07 仅为 bootstrap：未做 LEAN/Nautilus spike 决定、时间切分 holdout 与成本后基准的完整验收。
+- 2026-12-05 03:50 UTC+8 收尾（同原混合工作樹 base `11d6633`、`feat/research-harness-langgraph`，未提交／push）：AI 對照器語意修正與完整回歸完成，完整 `.venv/Scripts/python.exe -m pytest tests/gabfin tests/providers -q -p no:randomly` **2926 passed、2 skipped／184.06s，exit 0**。
+  - **AI 對照缺陷（已修）**：`_ai_signals` 原本丟棄 `flat` 決策（模型想平倉卻被略過，只能等到視窗結束平倉），且 `max_holding_bars` 只是 context 上的標籤、回測從未強制。現 `flat` 依模型決策送出，宣告期限到期由 comparator 自己排程平倉並記 `ORIGIN_HORIZON_EXIT`（不冒充模型決策）；同時禁止同時持有第二倉。`compare(ai_max_holding_bars=...)` 的覆寫值在寫 trial 前仍生效，ledger 記錄實際評分用的 horizon。回歸測試 `test_ai_flat_decision_closes_the_open_ai_position`、`test_ai_arm_exits_at_the_declared_horizon`、`test_ai_arm_never_holds_a_position_beyond_the_declared_horizon`、`test_trial_ledger_records_the_horizon_that_actually_scored_the_ai_arm`、`test_holdout_comparison_refuses_a_rules_spec_that_is_not_the_frozen_one`。
+  - **日線入場語意（已修）**：producer 只接受「倒數第二根 bar 產生的 long」作為可成交入場（kernel 於訊號日之後第一個開盤成交），每日 claim 以 `bars[-1].day` 為 key 並另記 `record_entry_session`，同一決策不會以隔日 key 重複開倉。`baselines_{producer,core}`＋factory **35 passed**。
+  - **驗證**：`tests/gabfin/experiments` **144 passed**（固定與隨機排序皆綠）；匯入隔離檢查（載入 comparison／recorded_ai 後無 `gabfin.oms`／broker／alpaca 模組）；`git diff --check` 0（僅 CRLF 警告）；CLI `--help` 顯示 `--compare/--ai-log/--ai-version/--comparison-holdout`。
+  - 文件同步：功能矩陣 U20/U25 改寫為「缺陷已修、仍為研究介面、`G7_not_passed`／`execution_authority='none'`」；operator-guide 補 `flat` 為真實出場與 `horizon_exit` 標記語意。
+  - 現場狀態不變：研究入口仍 `configured=false / budget_not_configured`（無可信模型價格與批准），ORB 仍被 registry owner mismatch／artifact 無法核對／risk basis mismatch 阻擋，`doctor` 仍 degraded／`entry_allowed=false`。完整 Playwright 89 passed／12.8m 為修正前執行，前端此輪未變更。
 
-- 2026-11-27 13:50 UTC 用户授权真实Massive现场验证：`scripts/verify-massive-live.py`仅输出白名单诊断。
-  reference AAPL/MSFT均ticker匹配、stocks/us/active/USD，ZZZZZZ不存在；3请求、0限流。
-  单连接WS Q.AAPL握手/订阅ACK通过，24.58秒收到3帧且3条通过现有QuoteMarketEvent解析，最后event_at=13:50:27.998 UTC；closed=true。
-  暂停原19443 live进程后探测，结束后恢复19443；19444/19445离线实例保留。本次证明reference及股票报价传输可用，不代表期权/全部频道权益或G2完整验收。
-  13:55 UTC扩展探测：SPY期权snapshot单页20个有效合约、有next_page；2个有Greeks及IV，未抓全链。
-  股票T/A/AM与期权Q/T/AM共6参数均ACK；45秒观察T.AAPL=73、A.AAPL=6、AM.AAPL=1、Q.O:SPY261127C00595000=316。
-  期权T/AM未见推送，仅确认ACK，不能宣称实际数据通过；4次REST、0限流、WS closed=true，恢复19443。
-  诊断脚本语法/lint/秘密扫描通过；真实LLM仍按用户决定后续验证。
+- 2026-12-05 01:53 UTC+8 接續驗收（同原混合工作樹，未提交／push）：typecheck/build 再驗通過，`pip check` 無衝突，離線 comparator CLI help 可用。日線 baseline／factory＋restore＋account storage **69 passed、2 skipped／29.68s**；研究 production capture／指標＋Chat／budget＋dynamic blockers **129 passed／15.07s**；帳戶 API／bridge／估值＋publisher／bootstrap **113 passed／43.44s**。restore 兩項 skip 仍為 symlink 權限限制。
+  - 現場 `doctor --runtime runtime` 回 degraded／`entry_allowed=false`：API/database healthy；market unknown；research degraded；executor/reconciliation missing report。不改寫為可交易。
+  - 自查確認 comparator 忽略 flat 且未落實 horizon，已交策略 reviewer 修正與回歸；整合／權限 reviewer 亦接續收尾。完整 Playwright 最終 **89 passed／12.8m，exit 0**，涵蓋研究稽核與 UI 文案；早先間歇失敗根因仍未確認。操作文件補 baseline composition 與 recorded AI CLI 的限制；ReadLints 無錯、diff check 通過。
 
-- 2026-11-27 桌面续建：`universe/directory.py`持久化验证标的；Massive reference核对ticker/us/stocks/active/USD，404与供应商故障/限流分开。
-  launcher共享reference/history REST client；目录seed保留既有UUID。ResearchJobs动态读取目录，新标的不需重建队列。
-  `research/directory_capture.py`先读本地tape，缺失按需导入370日窗口到昨日；unknown coverage保留，无自动WS订阅。
-  同步capture与清单解析移到线程以免阻塞HTTP；超时可停止等待，但正在运行的同步线程无法强制取消，导入锁避免并发半写。
-  候选显示目录ticker/公司名及研究入口；解析逐项未知/非法/不可用。完整pytest1520 passed；TLS/清单11 passed；最后名称补充聚焦通过，typecheck/build/lint通过。
-  本轮未真实调用reference/LLM，未独立审查；机构来源登记/多来源聚合待办，历史缓存目前已有即复用（未自动刷新）。离线19445重载首轮因旧Python子进程占端口10048失败；确认完整命令后结束旧子进程，新实例已输出ready，原19443/19444保留。
+- 2026-12-05 01:43 UTC+8 本機整合 checkpoint（base `11d6633`、`feat/research-harness-langgraph` 原混合工作樹，未提交／push）：完整 `.venv/Scripts/python.exe -m pytest tests/gabfin tests/providers -q -p no:randomly` **2870 passed、2 skipped／456.75s**；typecheck/build 已通過。實作代理仍在完成 comparator／baseline／origin／storage，新增範圍另驗，不把此數字當之後修改的最終證據。
+  - 正式 TLS 19443 配對後 account／research status／options SPY／capabilities／subscriptions 均 200；broker fresh、controls disconnected、研究 `budget_not_configured`。以隔離 collect_environment 傳 executor 設定跑 ORB preflight：憑證／paper／行情／policy 通過，registry owner mismatch／artifact 無法驗證／risk basis configuration mismatch 仍阻擋；未重設身份或基準、未啟 executor。
+  - 正式 desktop SQLite backup 成功，restore 至另一新檔成功（integrity／audit／source unchanged）；只驗 desktop 單庫。Tailscale 不存在；GitHub 可讀但 run list 空，無遠端 CI 完成證據。操作文件與功能矩陣已更新。
+  - 新增 comparator／baseline producer＋factory／restore／account storage 聚焦 **85 passed、2 skipped／37.95s**；兩項 skip 因本平台無 symlink 建立權限，不當作 symlink 實機驗證通過。`pip check` 無依賴衝突。
+  - E2E 前輪 85 passed／1 failed（研究稽核 UI）；該失敗單獨重驗 1 passed，根因未明。重建後完整 E2E 與獨立整合審查進行中。研究未就緒／帳戶文案已修，最終 build 通過；因完整 E2E 已開始，變更文案案例待再聚焦驗證。
+
+- 2026-12-05 DeskBridge 讀路徑不再搶寫鎖（子代理，範圍限 `services/gabfin/oms/bridge.py`、`services/gabfin/ops/account_publisher.py`、`services/gabfin/api/desk.py` 與 `tests/gabfin/execution/test_desk_account_storage.py`（新）；**未動** UI、`scripts/desk-server.py`、research／OMS／shared memory）。
+  - **根因（實測重現）**：`DeskBridge.snapshot` 每次 GET 都用 `BEGIN IMMEDIATE` 開寫交易，另在 GET 內 `AccountObservationStore(...)` 重跑 DDL（`executescript` CREATE TABLE）再取一次寫鎖，`store.snapshot` 本身又是 `BEGIN IMMEDIATE`。publisher 行程持有寫交易時，`/v1/account` 在 `timeout=5` 後拋 `sqlite3.OperationalError: database is locked` → **500**。實測基線：snapshot 5.48s 後失敗；修後 0.03s 成功。
+  - **修法（三層分開）**：`ops/account_publisher.py` 提供 `readonly_connection`（`file:...?mode=ro` URI，物理上拿不到寫鎖）與 `writable_connection`（`pragma journal_mode=WAL`＋`busy_timeout=5000`）；`AccountObservationStore.ensure_schema()` 只在建立時跑一次 DDL／`_migrate`，**讀取路徑不再建 schema**，讀取改走模組層 `observation_snapshot(path, owner_id, clock, actor)`（不建表、不寫、不遷移）。`DeskBridge` 增 `readonly()` 唯讀交易；`snapshot`／`receipt`／`poll` 的讀取皆走唯讀。WAL 是檔案層屬性，設定一次即可讓讀者與寫者並行。
+  - **queue expiry 與讀分離（TTL 未放寬）**：`receipt()` 先唯讀取得該筆，由 stored `at` **就地計算** TTL（10s）→ 到期即回 `status='expired', reason='control_expired'`，再另外嘗試把到期寫回 durable ledger（寫鎖被佔時靜默略過，答案不依賴寫入）。`command()`／`poll()` 的全批 `_expire` 與 `poll` 的執行端到期路徑維持原樣，owner 身分（`_owner`／`PermissionError`）與 publisher 的 generation fencing／account pinning 完全未動。
+  - **503 而非 500（broker vs executor 分開報）**：`api/desk.py` 新增 `unavailable_account_view()`（全部欄位留空、`entry_ready=False`、`protection_authorized=False`、`paused=True`、`controls_connected=False`、`mismatches=['desktop_storage_unavailable']`、`broker_observation.reason='account_storage_unavailable'`）與 `is_storage_failure()`；`/v1/account` 遇不可用儲存回 **503** 且不外洩 driver 訊息。**broker 讀失敗不等於 executor 失敗**：`DeskBridge.snapshot` 攔到 broker 讀錯時只把 `broker_observation` 標 unavailable，executor view（`controls_connected`／`entry_ready`／`protection_authorized`）原樣保留；反向亦然。`/v1/controls`、`/v1/controls/{id}` 與 chat `read_account` 工具同樣有 503／降級路徑。
+  - **驗證**：`tests/gabfin/execution/test_desk_account_storage.py` **16 passed**（RED→GREEN 逐條）。RED 觀察：讀取在寫鎖下 5.48s 後 `OperationalError`；GET 重建 schema；GET 內重跑 DDL。GREEN 觀察：寫鎖下 `/v1/account` **200**、`broker_observation.quality='fresh'`、equity 正確；唯讀連線不建 `account_observations` 表；`receipt` 在寫鎖下仍回 expired 且 durable ledger 同步為 expired。端對端實測（publisher 迴圈持續持寫鎖＋20 次真實 HTTP GET）：journal_mode=wal、**全部 200**、最大延遲 0.032s、broker observation fresh。既有 `test_desk_bridge.py`／`test_desk_api.py`／`test_desk_service.py`／`test_account_publisher.py`／`test_account_bridge.py` ＋新檔合計 **115 passed**；`tests/gabfin/execution`＋`tests/gabfin/ops` **487 passed／2 skipped**；完整 `tests/gabfin`＋`tests/providers` **2918 passed／2 skipped／2 failed**，兩項失敗皆非本範圍：`test_sandbox.py::test_bounded_child_computation_and_artifact`（隔離跑 4/4 通過、合跑才失敗的 load 型 flaky；`services/gabfin/experiments/**` 與本三檔**無任何 import 關係**）、`test_market_dynamic.py::test_an_unmeasured_quota_does_not_lose_the_demand`（market 模組，單獨重跑即通過，屬並行改檔暫態）。未讀 .env／未呼叫供應商／未 commit／未 stash 他人檔案。
+
+- 2026-12-05 dynamic demand blockers 收尾＋epoch fencing（子代理，範圍限 `services/gabfin/market/{coordinator,generations,supervisor}.py`、`services/gabfin/market/{demand,dynamic}.py` 與 `tests/gabfin/test_market_dynamic_blockers.py`、`tests/gabfin/test_market_{coordinator,generations}.py`；**未動** `scripts/desk-server.py`（主代理在做 measurements loop）、research／UI／OMS／shared memory）。
+  - **受保護需求生命週期**：`DemandBook.record` 以 `(owner, key.identity)` upsert，同一 owner 對同一 key 重複請求不重複佔配額 slot、不重複延長到期；不同 owner 各佔一格。`holding`／`strategy` 優先級為 `PROTECTED_PRIORITIES`，到期時間為 `NEVER_EXPIRES`，`DynamicSubscriptions.release_key` 對受保護需求回 `SubscriptionRefused('protected_demand')`，只有信任的 `release_protected(key, owner)` 能釋放。`DynamicSubscriptions.snapshot()` 回報 `capabilities_checked_at`／`quota_checked_at`／`blocked_reasons`／`generation`／`status`／`owned_keys`。
+  - **epoch fencing（RED→GREEN）**：`test_a_late_event_from_an_old_generation_cannot_update_the_new_epoch` 原本 RED。根因：**key 集合在世代間保留，identity 無法分辨兩個世代**；而 `MarketEvent` 契約不含 epoch／generation 標記，所以事件內容（`event_at`／`received_at`／`available_at`／`dedup_key` 全部相同）也無法分辨——只能由生產端標記。解法：epoch 當閘門。`GenerationOwner._open` **每個世代都 `reconfigure()`**（不再只在 key 集合改變時），開新 epoch；`MarketCoordinator.bind_producer(epoch)` 要求後續 admission 必須指名 epoch，`apply(event, *, epoch=None)` 對不匹配或未指名的 epoch 直接拒收（不動 dedup／sequence／stream 狀態）；`FeedSupervisor` 綁定所屬 epoch 並在 `apply` 傳入；`GenerationOwner._closed_epoch` 記錄被關閉的 epoch。`recover()` 走 `epoch=self._position.epoch`（補缺屬於當前世代）。未綁定的 coordinator（純 unit test／e2e fixture）維持舊行為。
+  - 驗證：`tests/gabfin/test_market_dynamic_blockers.py` **21 passed**；`test_market_coordinator.py`／`test_market_generations.py`／`test_market_dynamic_integration.py`／`test_market_host.py`／`test_market_api.py`／`test_internal_market_stream.py`／`test_quote_stream.py` 全綠；完整 `tests/gabfin` **2668 passed / 2 failed**，兩項失敗為 `test_orb_setup.py`（另一代理 2026-12-05 01:08 寫入的 `runtime/orb-deployment.json` runtime artifact 造成 `Owner mismatch`，與本單位無關）；`test_bootstrap.py::test_service_stops_when_its_trusted_parent_dies` 為 Windows multiprocessing 計時型 flaky，單獨跑會過。未讀 .env／未呼叫供應商／未 commit／未 stash 他人檔案。
+
+- 2026-12-04 Task11 動態訂閱／唯一 owner 世代（子代理，範圍限 `services/gabfin/market/{generations,demand,dynamic,session}.py`（新）、`services/gabfin/market/{coordinator,host}.py`、`services/gabfin/api/{market_gateway,market_subscriptions}.py`、`services/gabfin/contracts/web_market.py`、`services/gabfin/providers/massive/license.py`、`scripts/desk-server.py` 接線段；**未動** research／UI／api desk／universe／ OMS）。
+  - **單一 owner 世代**：`GenerationOwner` 是 feed 的唯一持有者。替換世代前必須 `wait_closed()` 拿到 `FeedCleanup`（`release_confirmed=True`、`context_closed=True`、`requested_keys` 與持有集合完全相等）才連線下一個世代；未確認釋放 → `GenerationRejected('release_not_confirmed')`，不建立第二個 owner。`MarketCoordinator.reconfigure()` 在 key 集合改變時重置 streams／required_keys／序列／history 並發新 epoch，舊世代晚到事件因 `Unregistered source/instrument` 被拒，reader 無法跨世代 resume。
+  - **需求帳本與配額**：`DemandBook` 記意圖不開連線；配額以實測 `QuotaSnapshot` 限制，slot 以 (owner, key identity) 去重，過期或未量測配額一律拒。**受保護需求**（priority `holding`／`strategy`）不得由他者釋放（`protected_demand`），且在配額最後一格優先於瀏覽器 watchlist——對應 R3「交易保護／持倉訂閱不可被 UI 或研究請求踢出」。
+  - **量測時段**：`market/session.py` 的 `CalendarSession` 以可信 XNYS 日曆回答當前時段（regular／pre_market／post_market／unknown）。desk 原本硬寫 `session=lambda: 'regular'`，現改為實測；日曆不可用 → `unknown` → 計畫拒絕套用（未量測時段不是可交易時段）。Massive `to_feed_capabilities` 原回 `sessions=()` 會讓 planner 永遠 `session_unverified`／套用不了；現於有授權時回 `(pre_market, regular, post_market)`，未授權仍為空。
+  - **API**：`POST /market/subscriptions`、`DELETE /market/subscriptions`（新增，可撤回自己求的 key）、`GET /market/subscriptions`；皆需已配對 session ＋ `READ_MARKET` ＋ CSRF。`MarketGateway` 允許 `registered_keys` 起初為空，並有 `register_keys`／`unregister_keys`（上限 `max_registered_keys`，預設 64、上限 256）。
+  - **desk 接線（已由本單位實作，主代理需知悉）**：`scripts/desk-server.py` 的 provider config 與 uvicorn config 已分名（`provider_config`／`http_config`），feed factory closure 不再被 HTTP config 覆寫；動態路徑用 `dynamic_feed_factory(catalog, provider_config, observation)` ＋ `serve_dynamic_market(..., owner=owner)`，desk 自己的 key 以 `subscriptions.seed(keys, owner=runtime_owner(runtime))` 持為 `holding` 需求（否則第一次計畫會把 desk 啟動要服務的 key 丟掉）；研究用的 `calendar` 與 session 用同一個 XNYS 日曆實例。
+  驗證：Task11 聚焦 **80 passed**（generations 10／demand 14／gateway dynamic 7／dynamic 17／host 2／API 10／session 7／desk wiring 11／massive sessions 4／integration 3）；`tests/gabfin`（除 execution/integration/fault/security/storage）**2072 passed**，execution＋security＋storage **402 passed**。既有失敗 4 項已用 stash 驗證與本單位無關：`test_bootstrap.py::test_real_offline_cli_starts_tls_host_and_stops_cleanly`、`test_massive_catalog.py` 兩項（另一代理未追蹤的 catalog sha256）、`test_universe_composition.py` 一項。未讀 .env／未呼叫供應商／未 commit。
+
+- 2026-12-04 Task3 接線後補充（子代理，範圍仍限 `services/gabfin/research/directory_capture.py` ＋研究測試；**未動** `scripts/desk-server.py`、UI、shared memory、其他模組）。主代理已加 `build_research(..., account/limits/quote/observations/calendar)` 並轉發給 `DirectoryCapture`；本單位據此修兩項 production 缺陷：
+  - **quote 綁定**：`research_quote(identity)` 是 instrument-id-aware，但 `SnapshotCapture` 只會零參數呼叫 quote source → 原會 `CaptureError` 讓整個 capture 失敗。新增 `_bind_quote(source, instrument_id)`（`inspect.signature` 判斷：剛好一個 positional → 綁 `lambda: source(instrument_id)`；零參數原樣；多參數／kwonly／非 callable 不猜）。主代理的 quote 現會拿到**被選取的** instrument。
+  - **日曆真實可用**：原 `_calendar_from` 請求 `today ± 730 天`，XNYS 最後 session 是 2027-12-03，故 `DateOutOfBounds` 被 `except Exception` 吞掉 → **生產永遠拿不到交易日曆**、finalized-session 增量刷新從未跑。現在優先讀日曆自己發布的 `sessions`（XNYS 實測 5282 sessions／34.2ms），並以 `first_session`／`last_session` 夾窗＋逐步收窄／放寬作 fallback；亦修正 pandas `DatetimeIndex` truth value 陷阱。
+  - 帳戶 gap 語意維持：來源**回傳 None** → gap（`portfolio` 缺 `account`／`limits` → `context.gaps`，discovery／technical 仍出報告）；來源**拋例外** → `CaptureError`（capture 級致命）。這是既有契約，未改。`limits` 的 `policy_status='draft'`／`execution_authorized=False` 由來源原樣帶入 snapshot context，capture 不授執行權。
+  - 驗證：`tests/gabfin/research/test_directory_capture_production.py` **20 passed**（新增 5 項：1-arg quote 綁定、0-arg quote、quote 回 None 為 gap、日曆拒絕超界範圍、日曆自發布 sessions）；`test_indicator_coverage.py` **7 passed**（massive vendor provenance 指標全數通過，named venue 仍拒、`unknown` 仍拒算）；研究＋massive＋desk 聚焦 **106 passed**；完整 `tests/gabfin` **2415 passed／1 failed**（唯一失敗為 `test_universe_composition.py::test_composition_ingests_schedules_and_reports`，**stash 掉本單位 `directory_capture.py` 後仍同樣失敗**，證實與本單位無關，屬另一代理在 `universe/` 範圍）。未讀 .env／未呼叫供應商／未 commit。剩餘接線由主代理完成：`scripts/desk-server.py` 的真實 `research_quote`／`research_account`／`research_limits`／observations 已就位，本單位只需其傳入即可運作；主代理另需知悉 `massive` 會出現在 coverage 欄位（vendor provenance，不是 venue）。
+
+- 2026-12-04 Task8 U13 Chat（子代理，範圍限 `services/gabfin/research/chat.py`（新）＋ `api/{capabilities,desk,app}.py` ＋ `tests/gabfin/test_chat_u13.py`（新）＋ `tests/gabfin/execution/test_desk_api.py` 的一項既有斷言更新）。**未動** research model/service/nodes/jobs/capture/tools/directory_capture/budget 模組、`scripts/desk-server.py`、UI（`apps/desk-web/src/**`）。
+  - **能力上限**：`Role.CHAT` ceiling 擴為 `{READ_ACCOUNT, RESOLVE_SYMBOLS, READ_REPORT, START_RESEARCH, DRAFT_TRADE_PLAN}`。執行／控制類（`SUBMIT_ORDER`／`CANCEL_ORDER`／`START_WORKER`／`PAUSE_WORKER`／`RESUME_WORKER`／`WRITE_POLICY`／`APPROVE_PROPOSAL`／`EMIT_STRATEGY_INTENT`）**仍在上限外**，`RESEARCH` 角色邊界未擴。
+  - **可信 principal 派生**：`chat_principal(owner_id)` 由已認證 session 的 `actor_id` 建出 `Principal(role=Role.CHAT, scope=CEILINGS[Role.CHAT])`。body／model 輸出／tool 參數**都不能**指定 actor、role、scope；body 以 `extra='forbid'` 解析，含 actor/role/scope 的 body 直接拒絕。`ChatTools.dispatch` 比對傳入 principal 的 `actor_id` 與 role，外來 principal 一律 `ChatToolDenied`。
+  - **固定工具面**：`CHAT_TOOLS = (read_account, read_report, resolve_symbols, start_research, draft_trade_plan)`，寫死在程式碼裡；prompt 不構成邊界，dispatch 才是。每次 tool 呼叫都重查 capability 與 resource owner（`read_report` 另查 record owner，他人報告視為不存在）。`read_account`／`start_research` 的 owner 一律綁 principal，不採模型說法。
+  - **預算權威**：每次模型呼叫前 `budget.reserve()`，之後 `settle()`；失敗／未知金額走 `mark_unknown()` 保留 hold，**不寫回 0**。無 budget 或無 model 時 `configured=False`，直接拒絕而不是無預算呼叫。
+  - **不杜撰報告**：`ChatTools.read_reports` 記錄本回合實際讀過的報告；`_read_reply` 只回傳 `read_reports` 內的 `cited_report_ids`，模型聲稱引用沒讀過的報告會被濾掉。草稿（`draft_trade_plan`）剝除 `intent_id` 並標 `status='draft'`，**不是 `StrategyIntent`**，觸不到 executor。
+  - **向後相容**：未注入 chat service（`create_market_app(..., chat=None)`）時 `/v1/chat` 維持原本唯讀三工具（`read_account`／`resolve_symbols`／`read_report`）行為，body 帶 `tool` 時仍走舊路徑。
+  驗證：新增 `tests/gabfin/test_chat_u13.py` **34 passed**（含 spoofed principal、execution 能力全禁、預算 reserve/settle/exhausted/hold、無 model 回退、anti-fabrication）；`tests/gabfin/execution/test_desk_api.py` 更新 CHAT ceiling 斷言後通過；完整 `tests/` **2480 passed／230.94s**（`-p no:randomly` 確定性順序，0 失敗）。先前一輪 `test_massive_tape.py` 1 項失敗是**另一代理**改 `analysis/sources.py`／`storage/tape.py` 的暫態，該檔重跑 20 passed、完整套件重跑全綠，與本單位無關（stash 驗證並已完整還原工作樹）。
+  **剩餘接線由主代理完成**：
+  1. `scripts/desk-server.py` 建 `ChatService`：`model=` 研究同一個 budgeted model adapter、`budget=` 同一個 `ModelBudget` authority、`tool_factory=` 綁 `ChatTools`（注入 account_reader／report_reader／research_starter／planner／symbol_resolver），再 `create_market_app(..., chat=chat_service)`。
+  2. `start_research` 走既有 `ResearchJobs` 佇列（owner 由 principal 決定），不另開路徑。
+  3. UI 尚無 chat 自然語言輸入（`apps/desk-web/src/**` 未動）；`/v1/chat` 回傳形狀為 `{answer, mode, ok, reason, tools, reports, report, model_version, usage}`，mode 取值 `model`／`read_only`／`unconfigured`／`budget_refused`／`model_failed`／`forbidden`。
+
+- 2026-12-04 Task10a 模型預算權威（子代理，範圍限 `services/gabfin/research/budget.py`（新）＋ `research/service.py` ＋ `ops/configuration.py` ＋ `config/research/budget.json`（新）＋ 三份預算測試）。實作持久共用 SQLite 預算帳本（`model_budget_reservations`／`model_budget_periods`），兩段式 reserve→settle。裁決：
+  - **未知價格 fail closed**：`cap_not_configured`／`price_unknown`／`budget_exhausted` 三種拒絕原因；例外只走**明確有界的 diagnostic allowance**（`allow_diagnostic`，用盡即拒絕，絕不靜默加碼）。
+  - **18,322 token 差異**：計費一律採**供應商回報的 usage**，不以本地請求字串長度估算。已加測試鎖定（18,322 in／9 out＠HK$3／15 = HK$0.055101）。先前測試期望值算錯（0.054966 漏加 output），已修正為 0.055101——**實作本身正確**。
+  - **崩潰／逾時不當零花費**：hold 保留為 `unknown`，金額不被寫回 0；僅未發生的呼叫可 `release()`。
+  - **版本化價格**：`price_version` 隨 settlement 寫入，改價不改寫歷史。
+  - **零秘密外洩**：錯誤字串／repr／帳本不含 base_url、key、payload。
+  - `BudgetedModel` 為研究與未來 Chat 共用 seam（reserve → 呼叫 → settle／mark_unknown）。
+  價格與月預算**未杜撰**：system design §12／U17 只有「基礎 HK$400／月」＋「建議預留：行情 HK$150／研究 HK$200／備援 HK$50」且明言「這是分配提案，不是供應商報價，也未批准任何購買」；repo 內無任何確認的模型價格。故 `config/research/budget.json` 為 `status:"unapproved"`、`monthly_cap:null`、`models:{}`，開箱即拒絕消費。啟用方式見該檔 notes（填真實價格＋`price_version`＋`status:"approved"`）。
+  驗證：預算三檔 **54 passed／2.75s**；聚焦（預算＋research_service＋chat_u13＋desk_api＋massive_tape）**140 passed／12.90s**；完整 `tests/gabfin` 確定性順序 **2365 passed／234.79s**。其後數輪完整套件出現 1–3 個 `test_orb_setup.py`／`test_directory_capture_production.py` 失敗且**失敗集合每輪不同**，重跑即換一組——實為另一代理併行改寫 `capture.py`／`directory_capture.py`（該兩檔 diff 各 +101／+417 行，非本單位所有）造成的暫態；`capture.py` 對 budget 零引用，本單位 54 項預算測試每輪全綠。py_compile 通過；ReadLints 無錯；repo 無 Python linter（package.json 只有前端 script）。
+  未讀 .env／未呼叫供應商／未 commit／未接 `scripts/desk-server.py`（主代理所有）。**剩餘接線由主代理完成**：於 `scripts/desk-server.py` 注入 `ModelBudget`（`LLM_BUDGET_CONFIG`／`LLM_BUDGET_LEDGER` 已加入 `ops/configuration.py` 的 `RESEARCH_NAMES` allowlist），並把同一 authority 傳給 research 與未來 chat 路徑。
+
+  **已驗證的接線契約（2026-12-04 21:xx 實測，供主代理直接使用）**：
+  - `configured_service(store, *, roles_dir: Path, schema_dir: Path, budget=None)` —— 唯一新增關鍵字參數是 `budget`；`ResearchService.__init__` 另有 `budget_model: str | None = None`（**只在價格表有多個模型、需指定計價 key 時才用**，單模型時不必傳）。
+  - 計價 key 會**自動**從 `LLM_MODEL`（`model.config.model`）解析；價格表只有一個模型時連 key 名都不必填（`resolve_price_key(None)` 回傳該唯一模型）。實測 `my-provider/model-x` → `my-provider/model-x`。
+  - 建立權威：`budget_from_environment()` 讀 `LLM_BUDGET_CONFIG`（**無預設值**，未設 → `configuration_missing`）與 `LLM_BUDGET_LEDGER`（預設 `runtime/research-budget.sqlite`）。缺檔／未批准／無 cap 一律 `BudgetConfigError` 拋出，**不回退假權威**。
+  - 已批准設定形狀（實測可建權威）：頂層 `schema_version`／`status:"approved"`／`currency`／`monthly_cap`／`diagnostic_allowance`／`prices`／`notes`（**未知欄位拒收**）；`prices` 含 `schema_version`／`price_version`／`currency`／`models`，每模型 `{"input_per_million":"3.00","output_per_million":"15.00"}`（**必須字串／Decimal，float 拒收**；單位為每百萬 token）。
+  - `budget.report()` 形狀：`period`／`currency`／`cap`／`spent`／`reserved`／`remaining`／`unknown_count`／`price_version`／`diagnostic_used`／`diagnostic_allowance`／`cost_state`（`known` 僅在無 hold 且無 unknown 時）。只有金額與計數，**不含憑證／base_url／模型名**，可安全顯示。
+  - **定價權威阻塞（已確認）**：repo 內 `input_per_million`／`output_per_million`／`price_version` 只出現在 `config/research/budget.json` 範本本身；docs 亦無任何供應商 token 單價（`plus-sections.md:120` 只說「不能混成一個 token 價格」）。**沒有可用的實際價格來源**，`config/research/budget.json` 維持 `status:"unapproved"`／`monthly_cap:null`／`models:{}`／`price_version:null`。研究花費在 owner 填入真實價格並改 `status:"approved"` 前一律拒絕（實測 `configuration_unapproved`）。
+
+- 2026-12-04 Task3 研究 production composition（子代理，範圍限 `services/gabfin/research/{directory_capture,capture,nodes,jobs,tools}.py` ＋研究測試）。修兩項缺陷：舊 tape 不刷新（改依交易日曆增量補最後 finalized session，週末／假日不算缺 bar）＋ portfolio 缺 account／limits 讓整體 failed（改為 `ROLE_REQUIREMENTS` gap，discovery／technical 仍出報告，job 狀態為 completed＋`gaps`）。`DirectoryCapture` 新增 `calendar`／`account`／`limits`／`quote`／`observations`／`history`／`lookback_days` 選擇性注入；`SnapshotCapture.capture` 新增 `extra_quality`；`SnapshotTools` 新增 `read_gaps`。指標必交付：canonical `SourceCoverage` 新增 `massive` vendor provenance（不是 venue），Massive tape 改寫 `venue_coverage='massive'`，舊 `unknown` tape 下次寫入自動升級；`analysis/sources.py` 以契約 `SourceCoverage` 為權威。指標點以 `MAX_INDICATOR_POINTS=60` 截尾，否則全 canonical 指標 × 長歷史會超過 snapshot 10,000 items 上限。schema／codegen 同步：`schemas/gabfin-1.0.json` ＋ `npm run contracts`。
+  驗證：新增 `tests/gabfin/research/test_directory_capture_production.py` 15 passed、`test_indicator_coverage.py` 7 passed；既有研究測試 353 passed；`tests/gabfin/test_massive_tape.py` 20 passed；契約測試 183 passed；完整 `tests/gabfin` **2365 passed／231.18s**、`tests/providers` 115 passed；`npm.cmd run typecheck`／`npm.cmd run build` 通過；ReadLints 無錯、git diff --check 0。未讀 .env／未呼叫供應商／未 commit／未接 `scripts/desk-server.py`（主代理所有）。canonical 契約改動影響 `VenueCoverage` 與 UI 顯示，主代理需知悉 `massive` 會出現在 coverage 欄位。
+
+- 2026-12-04 Task3 補充裁定與剩餘事項：`massive` 是 vendor provenance 不是 venue，故 Massive 仍不得冒稱 `KNOWN_VENUES`（`iex`／`sip`／`futu_*`），`analysis/sources.py` 的 venue 守門保留、`coverage_of` 改以契約 `SourceCoverage` 為權威。指標點以 `MAX_INDICATOR_POINTS=60` 截尾（最新值永遠保留），否則全 canonical 指標 × 長歷史會超過 snapshot 10,000 items 上限而無法寫入。剩餘 production 接线由主代理在 `scripts/desk-server.py` 注入真實 calendar／account／limits／quote／observations 並跑 research-flow E2E。另注意：完整套件曾出現 19 個 chat／budget／controls 失敗，重跑同一程式碼失敗數在 2→1→1 間變動，屬既有 flaky（主代理範圍），非本單位引入；最終完整輪全綠。
+
+- 2026-12-04 20:06 使用者授權接續 Batch 1；保留原混合工作樹（base 11d6633）。新增 `oms/account_reader.py`（GET-only、外部 unmapped 部位／委託、截斷與非原子標示）、`ops/account_publisher.py`（獨立 observation 表／不可改歷史／世代 fencing／時效／安全失敗／合作停止），bootstrap 以 `serve --account-id` 啟獨立 reader child；API snapshot 的 `broker_observation` 與 executor state 分離，帳戶 UI 顯示各自證據。Ruling：讀取帳戶即使 trading blocked 仍可展示；不作 execution capture、不授權控制。可信 bootstrap 必須先停止舊 worker 再替換；fencing 不是跨 host 程序鎖。
+  驗證：啟動／設定／帳戶整合 **83 passed／18.59s**；後增 CLI binding 聚焦 **16 passed／1.16s**；估值 persistence 原測試 import 錯誤修為 test_recovery.reserved，實際缺少 payload.position_values RED→GREEN，估值＋對帳 **34 passed／1.01s**。typecheck／build 通過；Playwright 新 broker view fixture **1 passed／11.6s**；ReadLints 無錯、diff check 0（CRLF warnings）。未讀 .env／呼叫真供應商／啟動真帳戶或交易／提交／獨立審查。Task2 真實入口驗收與 Task5／3／6／10a／11 待續，第一批未完成。前文的待整體接受為歷史狀態。
+
+- 2026-12-04 本聊天核對另一 AI 修訂稿並更新主 brief／附件；目前仍待整體計畫接受，未開工。合成 dotenv＋paper config、暫存 SQLite 無 executor 控制回條已重現；未跑完整應用測試、未呼叫供應商、未輸出秘密值。核對結果與更正（含撤回 12/8 錯誤歸因、區分另一工具自報曝光）由 [技術附件](../superpowers/plans/2026-12-04-app-setup-brief-review-and-revision.md) 擁有，工作入口由 tasks 最新條目擁有；下列外部工具紀錄保持歷史。
+
+- 2026-12-04 App 設定 brief 審查：原 brief 保留為輸入，另新增 [審查與修訂版計劃](../superpowers/plans/2026-12-04-app-setup-brief-review-and-revision.md)（5 項實測事實、4 項裁定、14 張票）。實測確認 `paper_preflight.load_environment` 對現有 `.env` 有三個獨立拒絕原因：`APCA_End_point` 小寫鍵名（`paper_preflight.py:26` 的 `[A-Z][A-Z0-9_]*`，本次新發現）、`APCA_PAPER=True` 大小寫、缺 `APP_ENV`；只修大小寫仍拒絕。`SUPPORTED` 不含 `LLM_*`／`FRED_API_KEY`，兩個 loader 各自不足；`desk-server.py` 無 `--mode`／`--executor-factory`，執行器只能走 `-m gabfin serve`。另確認 `Position` 無每倉市值、無 executor 時控制會永遠 queued（`bridge.py:37` + `AccountWorkspace.tsx:56`）、`desk-server.py:342` 硬寫 entitlement。未改應用邏輯／`.env` 值、未啟動服務或交易。
+- 2026-12-04 整體現態檢查，基準仍為 `11d6633`／原混合工作樹。僅新增 audit／更新相關記憶；未改應用邏輯、提交、部署或啟用交易。[readiness 檢查](../audit/2026-12-04-project-readiness.md) 擁有本輪 Python／前端／18 項 E2E、真實 LLM 工具回合／FRED／Massive 授權及單股票 quote 證據與限制；兩項新研究缺陷由 issues 追蹤。下一步建議由 tasks 最新條目擁有，舊日期紀錄保持歷史。
+
+- 2026-12-01 SPY期權Task6 kernel／6b有限抽樣：新增options_replay（Bar／DailyQuotes開收盤分離／Fill／ReplayReport）及options_coverage純統計、CLI、測試與audit。273暖身、前收盤→次開盤、一持倉、缺估值return/drawdown=None、到期未平告警、cash/hold與10% gate；14項回放含正向完整平倉。自查待退出被覆蓋及到期後成交兩項RED→GREEN。裁定由期權plan擁有，daily stop非盤中保證。
+  完整Python **2315 passed／146.74s**；先前策略＋risk251 passed（最後正向gate test前），ReadLints 0、pip check通過。安裝既有optional exchange-calendars==4.13.3；真實2025-03／2026-03各2合約sample，合計4/4 contract-session有bid/ask，6 REST請求；非ATM／全量／開收盤coverage，詳audit/options-coverage.md。首次probe因缺calendar依賴失敗後安裝重跑成功。未實跑真實策略績效，6b全量仍未完成；事件資料unverified，未獨立審查／提交／啟用交易。
+
+- 2026-12-01 SPY 期權Task5：新增 `strategies/options_events.py`／測試／`config/options/event_calendar.json`。finite EventCalendar＋strict JSON／verified status，XNYS實際sessions（假日不計、半日計一日）、當日／休市日事件、缺覆蓋與資料未知阻擋；window=1可供Task2事件退出。裁定由期權plan擁有；設定刻意unverified，未把示例日期當真實資料。
+  RED缺模組→GREEN；策略＋risk **233 passed／1.37s**；完整Python **2296 passed／140.76s**（最後兩項補充測試前），事件最終 **22 passed／1.64s**。ReadLints 0；未提交／獨立審查／網絡／啟用。下一Task6/6b；真實事件核對與後續OMS／風控接線仍待。
+
+- 2026-12-01 SPY 期權續作 Task3–4：新增 `strategies/options_contract.py`／`options_costs.py` 與兩份測試，`risk/sizing.py` 新增獨立 size_option，既有 share size 未改。最近合格 expiry→ATM／固定等距裁定、SPY OCC身分／C/P／履約價一致、流動性 gates、HALF_UP成交價及Fraction精確張數；每筆2美元佣金誤作每張的計畫公式已修正，裁定由期權 plan 擁有。
+  RED缺模組→GREEN；策略＋risk **213 passed／1.13s**；最終完整 Python `tests/gabfin tests/providers` **2276 passed／181.76s**。ReadLints 0、範圍diff check 0（新檔為untracked）。未提交／獨立審查／網絡／啟用；size_option尚未接RiskService帳戶預留，並非完整下單風控。下一Task5事件與exchange calendar接線。
+
+- 2026-12-01 SPY 期權 Task 1–2，base `11d6633`／`feat/research-harness-langgraph` 原混合工作樹：新增 `strategies/options_signal.py`、兩份策略測試，EMA/SMA seed、對齊方向、cross-only 反轉、20 log-return RV 對前252值百分位、四級出場優先序。裁定由期權 plan 擁有：273 closes／inclusive ties；必要 XNYS CalendarSnapshot、假日／半日市／逾期仍退出、缺價不阻排程原因。
+  兩任務缺模組／函式 RED→GREEN；自查部分到期日 coverage 接受缺陷另 RED→GREEN 修正。完整 Python `tests/gabfin tests/providers` **2237 passed／168.08s**（最後 coverage 邊界修正前）；最終策略 **87 passed／3.89s**（新增39項含該修正）。ReadLints 無錯誤；git diff --check 0（既有 CRLF 警告）。未提交／派 reviewer／讀秘密／網絡／啟用交易；Task3以後未實作，出場排程／未成交警示仍待 runtime。
+
+- 2026-12-01 Massive／Wiki Session 2–3 收尾，base `11d6633`／原混合工作樹：共用每合約每頻道 quota、單一混合資產 adapter、license limits、TTL/LRU chain/reference／expiry／partial、gzip 上限、Windows-safe 期權 tape、desk/options API 接線已實作。新增 append-only owner/account Wiki、凍結 evidence、既有 LangGraph/Harness postmortem、數字核對及 owner hypothesis→既有治理入口；`--learning-account/--learning-oms` 為可信本機綁定。
+  最終完整 Python **2195 passed／138.53s**；三階段集中 **82 passed／13.69s**。真 OMS→Wiki 重啟冪等、sink 寫入失敗恢復、凍結檢索及 SQLite 防覆寫/hash 損壞已驗。typecheck/build、pip check、ReadLints、diff --check 通過。Playwright 分批 **80 項通過**（研究＋S10 16、其餘 56、修正後重驗8／1.2m）；不是單次全綠執行。TLS fixtures 補真候選來源，舊期權佔位彈窗／公司名與登出斷言改驗現有功能及行情元件移除。
+  ORB claim／歷史 risk basis 仍 `orb_basis_not_attached`；跨庫時間證據不足，不宣稱完整根因。standalone host 維持單股票；同 Key 不可與 desk 並跑，沒有跨程序 Key 鎖。真實雙資產事件／模型／paper 未驗，本輪不讀 .env 值、不呼叫 provider/broker、不 stage／commit／push；獨立審查按使用者要求延後。裁定及範圍由三階段計劃擁有。
+
+- 2026-12-01 Massive／Wiki Session 1，base `11d6633`／原混合工作樹。使用者授權三個 session，規格及交接由 [live-ingress-and-knowledge-loop](../superpowers/plans/2026-12-01-live-ingress-and-knowledge-loop.md) 擁有。新增人工核對 catalog＋來源／內容 SHA、strict loader，license 雙資產隔離／觀測 limits／時鐘倒退刷新，REST 每產品 10 槽／混合雙池／503 三次有界重試與 QPM 計數；唯讀 OMS outcome 含 Decimal 毛損益／缺費用 net null／UNKNOWN／cutoff／hash。核心新增測試已觀察 RED→GREEN；fixture SQL 參數數量與 immutable identity 測試設定曾修正。
+  最終完整 `.venv/Scripts/python.exe -m pytest tests/gabfin tests/providers -q`：2174 passed／139.38s；其後兩項補充 outcome 邊界含於聚焦 56 passed／9.78s。ReadLints 無錯誤、git diff --check 退出0。未讀 .env／網絡／broker／重啟／stage／commit，未派 reviewer，自查不等於獨立審查。limits 套用 host／WS／共用 quota 及真資料／桌面歸 Session 2；Wiki＋LangGraph／ORB basis 附加證據歸 Session 3。未宣稱全方案或 paper 啟用完成。
 
 
-- 2026-11-27 桌面候选首切片；用户从next-stage选项选择desk，基准582c0cb，保留混合未提交。
-  `universe/store.py/resolve.py/__main__.py`：不可变证据/观测、UTC时点/到期/排除、1MiB原子导入、50项解析。
-  `api/universe.py`与app/launcher接线：会话/Origin/CSRF/START_RESEARCH；读取来源及解析清单。
-  `CandidateWorkspace.tsx`替换server首页示例，demo保持原页；逐项未知/非法/已注册→研究中心。
-  验证：候选/研究API/launcher 56 passed，补CSRF/回滚2 passed；新Playwright1 passed，typecheck/build/lint及秘密扫描通过。
-  既有research-ui/acceptance回归17 passed（2.3m）；未独立审查。新增离线TLS实例19445，/v1/universe未认证401确认挂载；原19443/19444保留。
-  未完成：全市场resolver/池外capture、机构自动来源登记、ticker显示/聚合；不声称任意美股研究或完整Task8交付。
-  真实LLM明日再验；G2/交易/外部部署不放行。下一步继续候选供应商解析与历史接线。
-
-- 2026-11-27 S5 桌面研究中心前端（本次；分支 feat/research-harness-langgraph，混合脏树未提交）：
-  只改 `apps/desk-web/src/**`（不含 generated/schema），新增 `tests/e2e/research-ui.spec.ts`；
-  未改后端／scripts／docs／他人 fixture，未提交。
-  新增 `apps/desk-web/src/shared/transport/research.ts`（全部业务请求集中于此，本地 wire types，
-  不动 canonical schema）、`apps/desk-web/src/features/research/useResearchView.ts`（轮询 hook）、
-  `apps/desk-web/src/features/research/ResearchCenter.tsx`（共享组件，full-tab 与 compact 两种形态）。
-  `App.tsx` 用局部 `tab` 状态（'overview'|'research'|'stock'）新增 `◎　研究中心` 导航，
-  不改 `useRoute` 的 hash 契约，既有指标／宏观／能力 UI 与回归断言全部保留；
-  `StockDetail.tsx` 用 `<details data-testid="research-entry">` 挂同一个 `ResearchCenter`（compact）。
-  API 消费假设（已与同事后端 `services/gabfin/api/research.py` 逐字段核对一致）：
-  `GET /v1/research/status` → `{configured, reason}`；
-  `POST /v1/research/jobs` → 202 `{job_id,status:'queued',snapshot_id,instrument_id,role,result,reason,error,checks,snapshot}`；
-  `GET /v1/research/jobs` → `{jobs:[...]}`；`GET /v1/research/jobs/{id}` → 同形加 `result/checks/snapshot`。
-  写请求 `credentials:'same-origin'`、`cache:'no-store'`、CSRF nonce 取 `__Host-gabfin_csrf` cookie
-  送 `X-CSRF-Token`；body 只送 `{instrument_id: UUID, role}`（后端 `extra='forbid'`）。
-  轮询在卸载／换 instrument／登出时 abort（含 generation 计数防竞态），401 走既有 `session.expire()`。
-  界面诚实性：未配置 → 显示「明日可接入」且 `research-start` 仍渲染但 disabled；任务失败 → 失败横幅且无结论；
-  审查拒收 → 明示「被拒收的结果不会当成结论显示」；缺快照／缺证据 → 明说无可引用证据；
-  503 → 显示后端 reason 而非报告；demo → 明示未接 AI 且不造数字；旁注「研究只产生分析结论，不会下单」。
-  展示 role 结论 + evidence ids + snapshot_id/as_of/data_quality + 审查校验（结构化，
-  原始报告折叠在 `research-raw`）。`ExecutionResult` 六个取值中 5 个非 success 判为拒收，与后端一致。
-  TDD：先写 12 个 Playwright mock fixture 测试取得 RED，再实现转 GREEN。
-  验证：`npm.cmd run build` 干净、`tsc --noEmit` 干净；
-  `research-ui.spec.ts` **12 passed**；回归 `secure-market`＋`analysis-ui` **23 passed**、
-  `chart` **10 passed**、`market` **7 passed**；同事的 `research-flow.spec.ts` **11 passed**。
-  截图：`docs/superpowers/logs/research-ui-shot.png`。
-  过程中发现并修复：stash 往返把同事 `styles.css` 压成 UTF-16 导致 vite 报
-  「stream did not contain valid UTF-8」，且丢失同事 760px 断点规则造成 390px 窄屏横向溢出 4px；
-  已转回 UTF-8 并完整还原同事 CSS（我的样式为纯追加 184 行），溢出复测 `scrollWidth == 390` 已消除。
-  未改后端；真实 LLM 仍未验证。
-
-- 2026-11-27 S5/S6 本地交付（同分支/基准，混合未提交）：
-  [session10](../superpowers/logs/2026-11-27-session-10.md)拥有最终证据、审查、启动和验收边界。
-  研究任务API/SQLite有界队列、服务端UTC快照、Origin/session/CSRF/owner/能力检查已接通；
-  桌面研究中心展示状态/角色结论/证据/快照/审计，退出/切标的终止轮询。
-  launcher接实际tape与配置服务，runtime持久owner；`scripts/start-desk.ps1`一键构建/TLS/启动。
-  完整pytest1500通过；typecheck/build、pip check、秘密扫描1012路径0命中、diff-check通过。
-  独立审查所列权限/截止/错误字段/整图形状均已修；全套浏览器74通过，唯一旧占位断言修正复跑1通过。
-  三角色真实TLS闭环通过；最终独立复查状态见session10，真实LLM仍未验证。
-  新版已在https://127.0.0.1:19444/离线运行并返回200，不占第二条Massive连接；原19443保留。
-  真实LLM/成本按用户决定明日配置后验证，G2未放行，无下单/paper执行/外部部署。
-
-- 2026-11-27 S5/S6 研究端到端驗收（本次；分支 feat/research-harness-langgraph，混合脏树未提交）：
-  新增 4 个文件，未改任何既有 fixture（`market-server.py`／`secure-market.ts` 保持原样）：
-  `tests/e2e/fixtures/research-server.py`、`tests/e2e/fixtures/research.ts`、
-  `tests/e2e/research-flow.spec.ts`、`playwright.research.config.ts`。
-  fixture 用真实 TLS（OpenSSL 自签）、真实 `create_market_app(..., research={'jobs': jobs})`、
-  真实 `ResearchStore`／`SnapshotCapture`／`ResearchService`／LangGraph runtime／harness；
-  唯一替换件是 model adapter（本地 `FixtureModel`，从渲染 prompt 里读真实 evidence_id，无网络、无 .env）。
-  时钟钉在 `FIXTURE_AS_OF=2026-11-27T21:00:00Z`，否则快照前视检查会拒。
-  三个 fixture profile：`configured`（全链路成功）／`unconfigured`（无 model 无 capture，status `configured:false`，
-  POST 503 `Research model not configured`）／`no-history`（tape 未写过该序列，capture 拒绝，job 真实 failed、
-  `error=CaptureError`、snapshot_id/result 皆 null）。配对码只走 stdio 管道，无测试后门 HTTP 路由。
-  端口由 OS 分配（`bind(('127.0.0.1', 0))`），不占 19045，故与并行 UI 同事的 dev server 无冲突；
-  `playwright.research.config.ts` 不启动 vite dev server，只跑 `research-flow.spec.ts`。
-  验证：`npx.cmd playwright test --config=playwright.research.config.ts` **10 passed**（连续三轮全绿）。
-  覆盖：technical 报告绑定真实 snapshot UUID + `as_of` + evidence_id + harness verdict `success`/
-  `fixture-model-v1`；完整研究页与个股详情 compact 页的报告一致性；SQLite 持久审计与浏览器显示一致；
-  缺 CSRF → 403；未知 instrument → 404；未知 role → 422；他人 job → 404；登出清空面板且 session 变 401；
-  unconfigured 不产生任何 fake 报告；no-history 真实失败且无结论。
-  截图：`runtime/research-acceptance.png`（无配对码）、`runtime/research-acceptance-tab.png`。
-  发现的真实 UI 契约（供前端同事对齐）：`research-start` 在 unconfigured 时**仍渲染但 disabled**
-  （不是隐藏）；`research-raw` 只在完整研究页出现，个股详情 compact 模式刻意不含原始 JSON；
-  `research-data-quality` 仅在 `data_quality` 非空时渲染；`research-report` 卡片在失败 job 时也存在，
-  失败表现为 `research-failed` 横幅 + 无 role 结果/快照/证据/verdict。
-  已知竞态：`App.tsx` 用 effect 切 tab，pick 股票后需等 `research-entry` 出现才稳定（已用 waitFor 修正）。
-  未做：真实 LLM 供应商未验证（既定范围）；未提交、未推送。
-
-- 2026-11-27 S5 研究 API（本次；分支 feat/research-harness-langgraph，基准 582c0cb，混合脏树未提交）：
-  新增 `services/gabfin/api/research.py`、`services/gabfin/research/jobs.py`、
-  `tests/gabfin/test_research_api.py`；`api/app.py` 最小接入（`create_market_app(..., research=None)`）。
-  注入形状固定为 `research={'jobs': ResearchJobs(...)}`；`scripts/desk-server.py` 由并行单位自行接线，
-  本单位未改前端／launcher／docs／S4 源码。
-  路由：`GET /v1/research/status` → `{configured, reason}`（未配置仍存在）；
-  `POST /v1/research/jobs` → 202 `{job_id,status:'queued',snapshot_id:null,instrument_id,role}`；
-  `GET /v1/research/jobs/{id}` → 同形加 `result/checks/snapshot`；
-  `GET /v1/research/jobs` → `{jobs:[最近20本人]}`。
-  安全：服务端注入 capture(instrument_id, as_of=UTC)，客户端不得传 snapshot/context/as_of（extra=forbid → 422）；
-  快照只报身份／截止／data_quality／evidence 数／content hash，不泄账户原文；
-  权限 START_RESEARCH（建）与 READ_REPORT（读）+ owner 校验；写需 CSRF（403），无会话／错 origin／凭证 query → 401；
-  未配置 → 503 `Research model not configured`；未知 instrument/job → 404。
-  队列有界（原子检查＋写，默认 max_queue=8／max_concurrency=2），单 job 有截止（默认 300s，**capture 与
-  service.run 同受截止约束**），shutdown 经 app lifespan（`app.router.lifespan_context` 扩展，非 deprecated
-  `on_event`）取消后台任务；进程重启时 queued/running 在下次打开被标 failed。
-  错误只存异常类型名，不存 provider URL／key／traceback；响应同时给 `reason` 与 `error`（前端读 `reason`）。
-  **并行 reviewer 的三处 repro 已修**：list 路由原本回传 report body，绕过单 job 路由的
-  `authorize(READ_REPORT)`——现无该能力者只看得到自己的 job 身份与状态；
-  capture 原本不受截止约束，可能永久占用并发槽；`reason` 字段名原本只有 `error`。
-  验证：新增测试 46 passed（先 RED）；完整 pytest 1499 passed；pip check／py_compile／
-  秘密扫描 1004 路径 0 命中；`-W error::DeprecationWarning` 干净。未执行独立 review；真实 LLM 未验证。
-
-- 2026-11-27 S4整合：[session09](../superpowers/logs/2026-11-27-session-09.md)拥有最终接口与验证；以下模块自查记录不是最终整合结论。
-  CLI capture/run/checks、本地冻结工具、SQLite快照/审计、LLM_*可替换adapter已接线；未提交。
-  真实Massive tape3 bars→technical离线注入模型→SQLite重开1条audit通过；三角色/HTTP工具往返fixture通过。
-  BUG-020至024及future quote时间键已修；最终独立复查tests全套1446 passed，功能审查通过。
-  最终接口/审查裁定由session09拥有；真实供应商现场验收待LLM配置，不声明生产全门放行。
-  LLM_*实际配置缺失，真实模型未验证；unknown coverage拒指标，缺账户不伪造portfolio；S5未开始。
-
-- 2026-11-27 S3/S4 独立只读复查（基准582c0cb，未提交）：B1（窗口外修订）、BLOCK01（跨月中断）、
-  B2（Massive伪SIP）三项经代码与测试双重确认已关闭；S4 FRED接线经`to_point`/`as_of`规范转换后
-  capture显式`release_date`已就绪。独立复核：`tests`全套 **1446 passed**（含tests/gabfin 1331）。
-  B3结论：账本同timestamp多报价属独立观测，`source_seq`为供应商毫秒时间戳
-  （契约 `OpaqueKey | None`，非唯一交易序号），原"一刀切拒绝"不成立，改为如实记录
-  "同源时间多事实"限制即可。剩余阻塞：LLM_*实际配置缺失致真实模型未验证（既定范围，非新需求）。
-  未修改文件、未发网络、未读.env。
-
-- 2026-11-27 S4 研究存储：`services/gabfin/research/store.py` + `tests/gabfin/test_research_store.py`，
-  仅这两个文件，未动其他文件、未提交。`ResearchStore(path)` 自建 `research_snapshots`/`research_checks` 两表，
-  不写 `schema_migrations`，不改现有 schema 版本迁移。
-  接口：`create_snapshot(*, as_of, context, data_quality, evidence_ids) -> UUID`；
-  `get_snapshot(UUID) -> dict`（snapshot_id/as_of/context/data_quality，未知抛 KeyError）；
-  `evidence_ids(UUID) -> frozenset[str]`；`append_check(CheckResult) -> None`；
-  `checks(UUID) -> tuple[CheckResult, ...]`（按插入顺序）。
-  快照不可改：同 id 同内容幂等、不同内容拒绝（conflict），读取回传深拷贝。
-  证据：注册集必须是 UUID；context 内 evidence_id 必须在注册集内，否则拒绝。
-  前视：as_of 必须 aware UTC（naive、非零 offset 拒绝，零 offset 归一）；
-  context 内 event_at/available_at/published_at/first_seen_at 不得晚于 as_of，
-  release_date 以日期比较（当日不算前视）；无法解析的文本不推断、不拒绝。
-  审计 FK 指向快照，缺快照拒绝；内容 SHA256 写入，读取时校验，篡改 context/as_of/evidence 均报错。
-  上下文有界：MAX_CONTEXT_BYTES 1MiB、MAX_CONTEXT_ITEMS 10000、MAX_QUALITY_BYTES 64KiB；
-  非 JSON 值（任意对象）拒绝而非 default=str 落库；错误讯息只述限制不回显 payload，
-  provider URL/token 不外泄。
-  验证：新增测试 52 passed（先 RED 后 GREEN）；完整 pytest 1395 passed；
-  pip check 干净、py_compile 干净、diff-check 通过、秘密扫描 990 路径 0 命中。
-  仅自查，未执行独立 review；未发网络、未读 .env、未提交。
-
-- 2026-11-27 S4 模型适配器：`services/gabfin/research/model.py` + `tests/gabfin/test_research_model.py`，
-  仅新增这两个文件，未改 `research/nodes.py`（`ModelRequest`/`ModelReply`/`async model(request, dispatch)` 保持不变）。
-  `ModelConfig` + `OpenAICompatibleModel(config, transport=None)`；`load_model_config()` 仅读
-  `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL`/`LLM_TIMEOUT_SECONDS`，不自动载 dotenv，缺值即明确失败，不 fallback 假模型。
-  固定 role→tool 映射（仅白名单工具）；工具参数只允许空对象；工具往返上限 8 轮。
-  累计 input/output tokens，每轮 `max_tokens` 递减；usage 缺失或非法即拒绝。
-  回应 model_version 取供应商实际回传的 model（缺则退回设定值）。
-  最终 content 必须是 JSON 对象；JSON fence／非对象文字一律拒绝。
-  所有例外只输出固定 reason（`ModelProviderError.reason`），不外泄 url／payload／header／key；
-  HTTPS only、拒绝 redirect、URL 不得带 credential；pydantic SecretStr 隐藏 base_url 与 key。
-  transport 为可注入的同步 callable（`ModelHttpRequest`→`ModelHttpResponse`），在 `asyncio.to_thread` 中执行；
-  测试全程注入，不发网络、不读 .env、未新增依赖、未提交。
-  验证：新增测试 52 passed；research 子系统 86 passed；完整 pytest 1383 passed
-  （余 1 失败在并发中的 `test_research_capture.py`，与本单位无关）；pip check 干净；秘密扫描 990 路径 0 命中。
-  仅自查，未执行独立 review；真实 LLM 调用未验证，无供应商成本证据。
-
-- 2026-11-27 S3收尾：[session08](../superpowers/logs/2026-11-27-session-08.md)拥有验收证据；同基准/分支，未提交。
-  真实AAPL历史3 bars重复导入/读回一致（2 REST请求），unknown coverage仍拒绝指标决策。
-  合成2000事件重开逐条相等、SQLite integrity_check=ok；19.263s，非长时性能证明。
-  BUG-019同时间戳OHLCV冲突写前拒绝（RED→GREEN）；中断manifest与阻塞sink停止测试通过。
-  完整pytest1240通过；聚焦81通过；pip check/lint/diff-check通过，秘密扫描978路径0命中。
-  S3功能验收已补齐，独立数据完整性审查仍待授权reviewer；保持S3，不进入S4。
-  跨partition/manifest提交非事务，失败后拒读并需新目录重建；缓存/长时性能与G2限制见session08。
-
-- 2026-11-27 S3续接：见[session07](../superpowers/logs/2026-11-27-session-07.md)，同分支/基准、未提交。
-  desk/standalone host将quote先经线程写market-events.sqlite再发布；写盘失败保持gap并关闭feed。
-  账本重捕获按source事实去重，保留首条；IndicatorPlane由tape续算新增bars，修订/截短重建，16系列缓存加锁。
-  完整pytest1237通过，最后host注入后host/runtime14通过；pip check/lint/diff-check通过，秘密扫描977路径0命中。
-  S3基础接线完成，仅自查，无真实网络/长时压测；未知Massive coverage仍拒绝决策，G2未放行。
-  下一步S4本地工具白名单/快照/SQLite研究审计；LLM供应商与预算尚未决定。
-
-- 2026-11-27 S3基础切片：同分支/基准582c0cb、未提交；见[session06](../superpowers/logs/2026-11-27-session-06.md)。
-  Massive历史store/CLI→Parquet/manifest；保留massive/adjusted/unknown coverage，禁止伪装SIP。
-  TapeBarSource验证来源和SHA256；导入前验证旧分区。EventLedger复用SQLite事件表，幂等/冲突拒绝。
-  录制bars落盘读回与synthetic SIP 65 bars/7切分点指标一致性已验；未知coverage拒入指标决策。
-  完整回归1231通过；最后完整性修正后受影响54通过。pip check/lint/diff-check通过，秘密扫描976路径0命中。
-  仅自查；S3尚未完整：常驻feed账本与增量指标接线仍缺；无真实REST导入。本轮无前端修改。
-
-- 2026-11-27 S2：同分支、基准 `582c0cb`，未提交。REST/历史/期权基础见
-  [初轮日志](../superpowers/logs/2026-11-27-session-02.md)；运行接线见
-  [续作日志](../superpowers/logs/2026-11-27-session-03.md)。
-  WS 独立读循环与确认分发，adapter 满足 ManagedFeedAdapter 并接入 supervisor；
-  desk-server/market host 行情入口已迁移 Massive，不再要求 SDK/OpenD。
-  真实服务验证：授权 active/未过期，股票+期权、1连接/100参数；历史3 bars、期权第二页、
-  单连接 receive 期间追加订阅与 quote、关闭均成功；白名单录制 fixture 已入测试。
-  录制证据见 [真实验收日志](../superpowers/logs/2026-11-27-session-04.md)。
-  最新TLS验收：[session05](../superpowers/logs/2026-11-27-session-05.md)；真实Massive→TLS snapshot到达，
-  配对/刷新/登出撤销正常。BBO展示现已实现：买卖价各自时间/年龄、last独立；
-  BBO-only及会话清空TLS5项通过；真实Massive UI复验显示BBO与登出清空正常。
-  build/typecheck通过；Playwright49通过/2窄屏失败（规格仅桌面）。续作修复BUG-011
-  （session两读间撤销导致None索引；CSRF同窗口）及审查BUG-014/015/016（仅https/wss、
-  mint按模式校验TLS、缺现有数据库安全报错）；均先RED后GREEN，独立聚焦复查通过（130组合测试通过）。
-  最新完整pytest1212通过、TLS撤销/过期/刷新4通过、秘密扫描972路径0命中；详情由session05拥有。
-  BUG-012/013已修。ACK已录制并重放；ready改为绑定后输出，真实立即TLS200；
-  正常运行后5468ms退出0、1连接开/关确认。相关58测试通过，秘密扫描973路径0命中。
-  BUG-017已确定性修复，真实早停1249ms、exit0、1开1关；本轮仅自查，未独立审查。
-  最终60项受影响测试通过；真实最终轮ACK成功但有界观察无报价、1次重连，2开2关、5389ms退出0。
-  Windows实际Ctrl+C未验；仍单equity host，行情稳定性/gap及G2未放行。不推送、部署或交易。
-
-- 2026-11-27 S1 清理与地基：分支 `feat/research-harness-langgraph`，实际基准
-  `582c0cbce545c02ab18f1696a5138526f3aa5322`；保留既有修改，未提交。
-  默认 registry 以 Massive 替换 Alpaca，Alpaca 查询明确拒绝；旧离线工具保留。
-  `providers/massive/config.py` 显式读取环境，SecretStr、隐藏端点输出、无凭证 ws_url；
-  `scripts/check-massive-secrets.py` 检查当前真实配置值，不输出值本身。
-  最终验证：完整 pytest **1171 passed**；typecheck、pip check、编辑器 lint 通过；
-  秘密扫描 0 命中。RED/GREEN、迁移裁决及边界见
-  [S1 日志](../superpowers/logs/2026-11-27-session-01.md)。
-  仅自查，独立安全审查及 BUG-008 漏洞数据库审计未执行；G2 未放行。
-  S1 后续接线进度由上方 S2 checkpoint 拥有。
-
-- 2026-11-27 research 單位：在 `feat/research-harness-langgraph` 延續既有未提交角色卡，
-  基準 `b435abe92f17da33dcb859fe62f7f127aedbd1cb`；保留其他既有修改。
-  `research/nodes.py` 實作 discovery → technical → portfolio 的 LangGraph，
-  各節點獨立 prompt、輸出 schema 必驗、執行前工具拒絕、總時限與累計 token 檢查。
-  `schemas/research/` 為節點 DTO；不是既有 canonical `ResearchReport` 的替代。
-  已宣告 research extra 並安裝 LangGraph；真實 LLM/provider 工具、數值來源比對、
-  持久化審計及快照儲存接線仍待後續，現時只以注入 adapter 驗證。
-  驗證：`tests/gabfin + tests/providers` 1151 passed；最後超時終止修正後
-  research 聚焦測試 33 passed；`pip check` 與編輯器 lint 無錯誤。
-  本輪自查；未執行獨立 reviewer，不視為 production 安全放行。
-
-- Section / unit: **Part 2 即時主線進行中**。WU-7（provider routing）與
-  WU-9（分析平面 + 三個端點 + 合約擴充）已提交並交接前端。分析平面的生產接線
-  已於 `cd59fca1` 補上。G2 仍未放行。
-- Checkout: `C:/Users/001/Downloads/GabFin-ai-trade`（repo 根目錄）。
-  2026-11-27 起使用者指定只改 Downloads 內；舊 Desktop checkout 不再作工作位置。
-  同日起原始碼由 `.worktrees/gabfin-s01` 提升至 repo 根目錄，路徑引用已改為根層相對路徑。
-- Branch: `codex/s01-source-baseline`（GitHub 對應 `cgabrielck/BomFin` 的 `gabriel-dev`）。
-- Current HEAD: `8cd7449`（`Rebase the repository on the current architecture`）。
-  2026-11-27 原始碼由 `.worktrees/gabfin-s01` 提升至 repo 根目錄；legacy
-  `backend/`、`web/` 舊前端、30 個 legacy 文件與 139 個 legacy 測試已移除，
-  歷史保留在 BomFin 的 `legacy-full` 分支。根層重建後驗證：
-  **1099 pytest passed**（tests/gabfin + tests/providers）、`npm run typecheck`
-  與 `npm run build` 乾淨、**50 Playwright passed**。
-  新增依賴宣告：`pyarrow`（tape）與 `jsonschema`（schema artifact 測試）。
-- 前端交接狀態：`docs/handover/HANDOVER.md` 的 `stage: ready-for-ui`，
-  任務卡 `docs/handover/ui-tasks/WU-9-ui.md`。Gemini 4 Carbon 可開始。
-  **後端此時不可動 `apps/desk-web/src/**`。**
-- 驗證：**2388 pytest passed / 4 skipped**（另有 4 個本輪之前即失敗的既有失敗，
-  見 [issues](issues.md)）、**39 Playwright passed**、tsc --noEmit 乾淨。
-- 詳細見 [progress](progress.md) 與
-  [供應商執行計劃](../superpowers/plans/2026-11-27-gabfin-provider-execution-plan.md)。
-- WU-9 修正三個真實缺陷：
-  1. `_timeframe` 用 `rstrip` 去掉數字、把單位留在 `unit`，導致 `1day` 完全無法解析。
-  2. `_date` 在 macro 的 `try` 內被呼叫，日期格式錯誤被吞成 503 而非 400。
-  3. `authorize`／`require_scope` 丟出的 `PermissionError` 未被捕捉，會變成 500。
-- `cd59fca1` 修正第四個更根本的缺口：三個分析端點沒有任何生產路徑掛載
-  （`analysis=None` 預設），且 `IndicatorPlane` 沒有任何 `BarSource` 實作。
-  已補 `analysis/sources.py`、`analysis/runtime.py`、`tape.read_rows`，
-  並讓指標平面在 venue 未知時拒絕計算。
-- 前端交接機制（`docs/handover/`）與多模型分工邊界見 [decisions](decisions.md) D011。
-- 04e 交付、量測與界線：[s04-core-acceptance](../audit/s04-core-acceptance.md)；
-  evidence 在 [artifacts/s04-04e](../audit/artifacts/s04-04e)。
-- 本機實測（04e）：**925 core／33 Playwright passed**。量測分兩個環境：
-  API 與 quote trace 量自合成 TLS fixture；首屏與快取切頁量自 Vite dev server。
-- 使用者已授權並上傳 source 至 `cgabrielck/BomFin` 的 `gabfin-s04d` 分支；原 main 保留。
-- Freshness、trade bars、coordinator/recovery/replay、managed lifecycle、
-  authenticated loopback stream 及 quote-only host 已交付。
-- [工程票](../tickets/s03-stream/issues/02-market-state-recovery.md) 已完成；
-  [G2 票](../tickets/s03-stream/issues/03-feed-evidence-g2.md) 保持未完成。
-- 04b／04c／04d 交付報告見 [audit](../audit) 目錄。
-- Next exact action: **等待 Carbon 完成 WU-9-ui**，之後後端做 diff 審查、整合、
-  跑 pytest 與 Playwright、commit。Part 2 剩餘 WU-4 Futu bid/ask、WU-5 order book
-  （**BBO 暫緩**，使用者 2026-11-27 決定）。`npm.cmd run build` 必須在 Playwright 之前。
-  長駐 operator 入口與遠端部署仍待交付。
-- G2 可以另作有界驗證；缺 channel／權益證據及未批准政策維持拒絕新入場。
-- 不購買、不啟動交易、不部署；不重啟既有 OpenD。
-- 實作／審查路由：[workflow](../agents/workflow.md)。
+- 2026-11-27 至 2026-11-29 的較早執行紀錄已移至 [execution archive](execution-archive.md)。

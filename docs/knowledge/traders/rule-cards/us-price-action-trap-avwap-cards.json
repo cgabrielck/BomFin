@@ -1,0 +1,114 @@
+[
+  {
+    "card_id": "uspa.trap.failed-breakdown-bear-trap",
+    "youtuber": "alphatrends",
+    "category": "02-chart-patterns-vcp",
+    "title": "明顯型態失敗跌破與 Bear Trap 收回",
+    "summary": "教科書型態跌破後，若 1–3 個交易日內以日線收盤收回關鍵位，視為空頭陷阱候選；交易價格行為而非型態名稱。",
+    "body": "來源案例（@alphatrends，Brian Shannon）：生技 ETF 形成過於明顯的頭肩頂，跌破頸線後引發一致追空與停損，隨即失敗並強勢反轉。原則為「Don't trade the textbook. Trade the price action.」，並以 Anchored VWAP 追蹤平均持倉成本。來源為 Instagram Reel 摘要，尚無逐字稿。GabFin 美股日線轉譯：被跌破的位須在跌破前已可見（頸線、雙底低點、前波段低點、上升 50MA）；判定以日線收盤為準，不以盤中影線；跌破後 1–3 個交易日內收盤重回該位之上才成立。隔夜跳空可能直接越過關鍵位，進場與停損須按實際開盤價重算。確認強度看收回日相對量、收盤位置，以及能否站上自右肩高點或跌破日錨定的 AVWAP。再度收盤跌破掃蕩低點即失效。期貨的 Liquidity Sweep／AMD 只作類比，美股日線沒有統一盤口流動性資料。",
+    "trigger_tags": [
+      "us_price_action",
+      "bear_trap",
+      "failed_breakdown",
+      "liquidity_sweep",
+      "avwap",
+      "price_action"
+    ],
+    "red_flags": [
+      "跌破由財報或下修指引等基本面跳空造成",
+      "收回僅見盤中影線而收盤仍在關鍵位下方",
+      "價格處於下降中的 SMA200 之下的 Stage 4",
+      "收回日量能萎縮且收在日內低位",
+      "再度收盤跌破掃蕩低點"
+    ],
+    "source_video_ids": [],
+    "source_urls": [
+      "https://www.instagram.com/alphatrends/reel/DgXb6jppC9u/"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "uspa.trap.undercut-and-rally-shakeout",
+    "youtuber": "us-price-action",
+    "category": "03-entry-exit-execution",
+    "title": "Undercut & Rally 洗盤收回執行規則",
+    "summary": "上升趨勢中跌破前低或 20／50MA 後 1–3 日收回，於收回確認後進場，停損放在掃蕩低點下方並受個股風險上限約束。",
+    "body": "情境：股價處於 Stage 2（收盤高於上升中的 SMA50／SMA200），回檔時盤中或收盤跌破近 N 日前低、20EMA／50MA 或基底低點，觸發明顯停損盤後，在 1–3 個交易日內收盤重回該支撐之上。執行（GabFin 研究預設，N 與天數須在訓練窗事先鎖定）：收回日收盤或次日升穿收回日高點才視為觸發；停損設於掃蕩最低點下方，結構停損距離超過既定上限（例如 8% 個股硬上限）即放棄。次日若跳空高開遠離收回位，套用禁追高門檻並等待新的回測。確認因子：收回日放量且收在日內高位、Pocket Pivot、站回自近期擺盪低點錨定的 AVWAP。期貨日內 Liquidity Sweep 依賴盤口與逐筆資料，美股日線只能以收盤與量能近似。概念與知識庫中 TraderLion 21 EMA 破底翻、JLaw 洗盤重進一致。",
+    "trigger_tags": [
+      "us_price_action",
+      "undercut_and_rally",
+      "shakeout",
+      "reclaim",
+      "pocket_pivot",
+      "avwap"
+    ],
+    "red_flags": [
+      "超過 3 個交易日仍未收回支撐",
+      "掃蕩低點至進場價距離超過風險上限",
+      "大盤同時放量破位或出貨日密集",
+      "收回後次日跳空遠離仍追價",
+      "價格位於下降中的 SMA200 之下"
+    ],
+    "source_video_ids": [],
+    "source_urls": [
+      "https://www.instagram.com/alphatrends/reel/DgXb6jppC9u/",
+      "https://www.instagram.com/abeteddymaruta/reel/Dgnka80CwuS/"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "uspa.avwap.institutional-cost",
+    "youtuber": "alphatrends",
+    "category": "03-entry-exit-execution",
+    "title": "Anchored VWAP 機構成本線與錨點紀律",
+    "summary": "自可客觀確認的事件或擺盪點錨定 VWAP，以價格相對 AVWAP 的位置判斷錨點以來平均持倉者盈虧；錨點規則須事先登記且不得回填。",
+    "body": "定義：AVWAP_t = Σ(典型價 × 量) ÷ Σ量，自錨點日累加至 t；日線版典型價為 (H+L+C)/3，與盤中逐筆 VWAP 有差異，屬近似。錨點只用事前可定義的事件：已確認的擺盪低點或高點、突破日、財報或重大消息跳空日、指數重要高低點。擺盪點需右側 k 根 K 線確認，AVWAP 只能自確認日之後使用，確認前的回填數值屬未來函數。解讀：價格位於自擺盪低點錨定的 AVWAP 之上，代表自低點以來的平均買家仍有浮盈，回測不破可視為支撐；跌破且收不回代表該批持有者轉為虧損，可能形成賣壓。Bear Trap 收回時同時站上自高點錨定的 AVWAP 屬較強確認。多條錨點並列時只按預先登記的規則選錨，禁止事後挑最貼合的一條。價量須按拆股與股息一致調整。",
+    "trigger_tags": [
+      "us_price_action",
+      "avwap",
+      "anchored_vwap",
+      "institutional_cost",
+      "anchor_discipline"
+    ],
+    "red_flags": [
+      "事後挑選最貼合走勢的錨點",
+      "以未確認的擺盪點回填 AVWAP 歷史值",
+      "把日線典型價近似當作真實成交 VWAP",
+      "錨點跨越拆股而價量未一致調整",
+      "價格反覆穿越 AVWAP 仍視為有效支撐"
+    ],
+    "source_video_ids": [],
+    "source_urls": [
+      "https://www.instagram.com/alphatrends/reel/DgXb6jppC9u/"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "uspa.orderflow.daily-proxy",
+    "youtuber": "us-price-action",
+    "category": "02-chart-patterns-vcp",
+    "title": "美股日線資金流代理：Pocket Pivot、U/D 量比與 CLV",
+    "summary": "沒有 Level 2 與 Footprint 資料時，以 Pocket Pivot、20 日上漲／下跌量比及收盤位置近似吸籌與派發，只作輔助確認。",
+    "body": "期貨 SMC 的 Order Flow 依賴盤口、逐筆與 Delta；美股成交分散於多交易所與暗池，GabFin 亦已暫緩 BBO／Order Book，故改用日線 OHLCV 代理。來源為 Instagram Reel 摘要，尚無逐字稿。Pocket Pivot：上漲日成交量高於過去 10 日內最大下跌日成交量。U/D Volume Ratio：近 20 日上漲日總量 ÷ 下跌日總量，高於 1 偏吸籌。CLV（本計劃定義）：(C − L) ÷ (H − L)，介於 0–1，等同 IBS；另一常見版本為 ((C − L) − (H − C)) ÷ (H − L)，介於 −1 至 1，研究前須鎖定版本，H = L 時記為缺值。放量且收在日內高位偏承接；放量但長上影、收在低位偏派發。三者皆為代理，不能證明機構身分，須與趨勢、基底及 AVWAP 共同使用。期貨 AMD 模型在美股可類比 Wyckoff 吸籌與 VCP 洗盤後突破。",
+    "trigger_tags": [
+      "us_price_action",
+      "orderflow_proxy",
+      "pocket_pivot",
+      "up_down_volume_ratio",
+      "close_location_value",
+      "accumulation"
+    ],
+    "red_flags": [
+      "四巫日、指數再平衡或半日市的異常量能",
+      "財報日量能未分開處理",
+      "H 等於 L 時未處理除零",
+      "混用不同 CLV 定義",
+      "以單一代理訊號推斷機構行為"
+    ],
+    "source_video_ids": [],
+    "source_urls": [
+      "https://www.instagram.com/abeteddymaruta/reel/Dgnka80CwuS/"
+    ],
+    "verification_status": "extracted_unverified"
+  }
+]

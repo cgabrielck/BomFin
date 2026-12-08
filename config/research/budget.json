@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.0",
+  "status": "unapproved",
+  "currency": "HKD",
+  "monthly_cap": null,
+  "diagnostic_allowance": null,
+  "prices": {
+    "schema_version": "1.0",
+    "price_version": null,
+    "currency": "HKD",
+    "models": {}
+  },
+  "notes": [
+    "This file holds no prices and no cap on purpose.",
+    "The system design sets HK$400 per month in total (U17) and proposes HK$200 per month for the research model, but it says explicitly that the split is a proposal, not a supplier quote, and that no purchase is approved.",
+    "No provider price for any model has been confirmed in this repository, and the supplied budget has not been approved as a spendable cap.",
+    "Until an owner records a real price table and approves a cap, the budget authority refuses to spend: a model with no price is refused, and a budget with no cap is refused.",
+    "To enable research spending, copy this file, fill in monthly_cap, diagnostic_allowance and the models price table with prices from the provider's own billing page, set price_version to the date the prices were read, and set status to approved."
+  ]
+}

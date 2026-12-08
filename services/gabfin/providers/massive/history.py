@@ -14,6 +14,14 @@ KNOWN_VENUES: frozenset[str] = frozenset({
     'iex', 'sip', 'futu_nasdaq_totalview', 'futu_arca',
 })
 
+#: The coverage a Massive series is written with. It names the vendor
+#: rather than a venue, because that is the truth about where these
+#: consolidated bars came from. The canonical contract accepts this
+#: label, so a research snapshot can compute indicators over the frozen
+#: series and name their provenance, instead of refusing to compute or
+#: borrowing a venue the provider cannot support.
+VENDOR_COVERAGE = 'massive'
+
 
 def extract_bar(raw: dict) -> dict:
     """Refuse incomplete or inconsistent OHLCV rather than filling values."""
@@ -78,7 +86,7 @@ class MassiveHistory:
             new_series, manifest_path, write_partitions, build_manifest,
             manifest_partition_paths, stored_partition_paths,
         )
-        if not re.fullmatch(r'[A-Z0-9]+(?:\.[A-Z0-9]+)*', symbol):
+        if not re.fullmatch(r'(?:[A-Z0-9]+(?:\.[A-Z0-9]+)*|O:[A-Z0-9]+[0-9]{6}[CP][0-9]{8})', symbol):
             raise ValueError('Invalid Massive tape symbol')
         if now.tzinfo is None or start > end:
             raise ValueError('Invalid Massive tape clock or range')
@@ -87,7 +95,8 @@ class MassiveHistory:
         if timeframe.unit.value not in spans:
             raise ValueError('Unsupported Massive tape timeframe')
         series = new_series(symbol, timeframe.model_dump(mode='json'), source='massive',
-            venue_coverage='unknown', adjustment='adjusted', retention='rolling_2y')
+            venue_coverage=VENDOR_COVERAGE, adjustment='adjusted', retention='rolling_2y',
+            asset_class='option' if symbol.startswith('O:') else 'equity')
         path = manifest_path(root, series)
         existing = None
         if path.exists():
@@ -107,6 +116,12 @@ class MassiveHistory:
                 if sha256((root / partition.path).read_bytes()).hexdigest() != partition.sha256:
                     raise ValueError('Existing tape partition checksum mismatch')
             series = existing.series
+            if series.venue_coverage == 'unknown':
+                # A series written before the vendor provenance existed
+                # names nothing. It is the same vendor's data, so the
+                # write gives it the vendor's name; the bars themselves
+                # are untouched.
+                series = series.model_copy(update={'venue_coverage': VENDOR_COVERAGE})
         _refuse_inconsistent_partitions(root, series, existing)
         rows = list(self.bars(symbol, multiplier=timeframe.count, timespan=spans[timeframe.unit.value],
                               start=start, end=end))

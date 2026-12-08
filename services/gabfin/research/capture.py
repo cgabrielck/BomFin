@@ -37,6 +37,10 @@ The rules are deliberately conservative:
 - **Missing facts stay missing.** A snapshot with no quote says so in
   its data quality; a snapshot with no account does not invent an
   equity balance, and the portfolio role fails on it.
+- **A role that cannot read its evidence gets a gap, not a number.**
+  The snapshot records which role lacks which source, so the reader can
+  see what was not said and why. The gap never turns into a balance, a
+  position count or a concentration figure.
 
 Nothing here reaches the network or reads the environment. The builder
 is handed its sources and reads only what it was given.
@@ -55,9 +59,54 @@ from gabfin.indicators.inputs import PriceBar
 #: with anything else yields `unknown`, and the indicator plane then
 #: refuses to compute rather than labelling the result with a wrong
 #: venue.
+#:
+#: `massive` is a vendor provenance rather than a venue. The tape
+#: manifest records the vendor's own name for a consolidated series,
+#: and the vendor's name is the truth about where the bars came from.
+#: A research snapshot over such a series can therefore compute
+#: indicators over its frozen bars and name their source, instead of
+#: refusing to compute or borrowing a venue the provider cannot
+#: support.
 KNOWN_COVERAGES: frozenset[str] = frozenset({
-    'iex', 'sip', 'futu_nasdaq_totalview', 'futu_arca',
+    'iex', 'sip', 'futu_nasdaq_totalview', 'futu_arca', 'massive',
 })
+
+#: The context fields each role cannot proceed without, and the source
+#: that supplies each one. A role whose source is absent gets a gap
+#: instead of a report: it cannot say anything about a subject it
+#: never saw.
+#:
+#: The keys are the context field names, and the values name the
+#: `data_quality` marker that means the field is missing.
+#:
+#: A role that can work with an empty list is not listed here. The
+#: discovery role reads macro observations and the technical role reads
+#: bars; an empty list is a subject in its own right, and the role
+#: reports it as missing data. Only the portfolio role needs a measured
+#: account, because it has to state an equity balance, a position count
+#: and a concentration, and none of those may be invented.
+#:
+#: A derived field is not listed either. `indicators` are computed from
+#: the bars, and a series whose venue cannot be named produces no
+#: indicator; that is already stated in `data_quality` and it does not
+#: stop the technical role from reading the history it does have.
+ROLE_REQUIREMENTS: dict[str, dict[str, str]] = {
+    'discovery': {},
+    'technical': {},
+    'portfolio': {'account': 'account_unavailable', 'limits': 'limits_unavailable'},
+}
+
+#: How many points of one indicator series a snapshot keeps.
+#:
+#: A snapshot is one bounded document, and the canonical indicator set
+#: over a long history is larger than the bound. The newest points are
+#: the ones a reader looks at, so the tail is kept; the latest value is
+#: kept in every case, because that is the number the report cites.
+MAX_INDICATOR_POINTS = 60
+
+# Bound model input and snapshot size while retaining the latest published
+# macro history. Apply only after the point-in-time filter.
+MAX_MACRO_POINTS = 60
 
 #: How long one unit of each timeframe lasts, when the length of the
 #: unit matters for deciding whether a bar has closed.
@@ -234,7 +283,8 @@ def fred_observations(source: Any, series_id: str) -> Callable[[datetime], list[
                 # freeze.
                 continue
             points.append(point)
-        known = released_by(tuple(points), moment.date())
+        known = sorted(released_by(tuple(points), moment.date()),
+                       key=lambda point: (point.observation_date, point.release_date))[-MAX_MACRO_POINTS:]
         return [
             {
                 'series_id': point.series_id,
@@ -280,12 +330,17 @@ class SnapshotCapture:
     # --- public -----------------------------------------------------------
 
     def capture(self, *, instrument_id: UUID, symbol: str, timeframe: Timeframe,
-                as_of: datetime) -> dict:
+                as_of: datetime, extra_quality: Sequence[str] = ()) -> dict:
         """Build and register one snapshot, and return it.
 
         The returned dictionary is the common research input shape: the
         snapshot id, the moment it was taken, its data quality, and the
         context the roles read.
+
+        `extra_quality` carries facts the builder cannot see, such as a
+        history refresh the caller attempted and could not complete.
+        They are stored with the snapshot, because a reader who sees the
+        frozen history has to be told that it may not be the newest one.
         """
         moment = _require_utc(as_of)
         if not isinstance(instrument_id, UUID):
@@ -295,8 +350,12 @@ class SnapshotCapture:
         if not isinstance(timeframe, Timeframe):
             raise CaptureError('timeframe must be a Timeframe')
 
-        quality: list[str] = []
+        quality: list[str] = [str(marker) for marker in extra_quality]
         context: dict[str, Any] = {'symbols': [symbol]}
+        # Freeze fast live sources before indicator work and macro I/O can
+        # advance the publisher beyond this capture's fixed cutoff.
+        quote, quote_quality = self._read_quote(moment)
+        account, account_quality = self._read_account(moment)
 
         rows = self._read_rows(instrument_id, timeframe)
         coverage = self._coverage_of(timeframe)
@@ -314,7 +373,6 @@ class SnapshotCapture:
         context['observations'] = observations
         quality.extend(observation_quality)
 
-        quote, quote_quality = self._read_quote()
         context['quote'] = quote
         quality.extend(quote_quality)
 
@@ -327,7 +385,6 @@ class SnapshotCapture:
         if quote is None:
             quality.append('massive_snapshot_unavailable')
 
-        account, account_quality = self._read_account()
         context['account'] = account
         quality.extend(account_quality)
 
@@ -336,7 +393,30 @@ class SnapshotCapture:
         if limits is None:
             quality.append('limits_unavailable')
 
+        # A role that cannot read the evidence it needs gets a gap. The
+        # gap names the missing source; it never becomes a number, and
+        # it never stops the roles that do have their evidence.
+        gaps = self._role_gaps(context, quality)
+        context['gaps'] = gaps
+
         payload = canonical(context)
+        # Bars, macro data and indicators share one bounded document. The
+        # per-series cap alone does not ensure their combined size fits.
+        # Retain every latest indicator and all source bars; trim only older
+        # display points, after computation over the full frozen history.
+        from gabfin.research.store import ResearchStore, _count_items
+        item_limit = getattr(self._store, 'MAX_CONTEXT_ITEMS', ResearchStore.MAX_CONTEXT_ITEMS)
+        truncated = False
+        while _count_items(payload) > item_limit:
+            changed = False
+            for indicator in payload['indicators']:
+                if len(indicator.get('points', ())) > 1:
+                    indicator['points'].pop(0)
+                    changed = truncated = True
+            if not changed:
+                break  # The store still refuses oversized source evidence.
+        if truncated:
+            quality.append('indicator_history_truncated')
         evidence = _collect_evidence(payload)
         snapshot_id = self._store.create_snapshot(
             as_of=moment,
@@ -349,7 +429,26 @@ class SnapshotCapture:
             'as_of': moment,
             'data_quality': sorted(set(quality)),
             'context': payload,
+            'gaps': gaps,
         }
+
+    @staticmethod
+    def _role_gaps(context: Mapping[str, Any], quality: Sequence[str]) -> dict[str, list[str]]:
+        """Which roles cannot read their evidence, and why.
+
+        A role is in the gap list when one of the sources it needs is
+        absent from the snapshot. The reason is the `data_quality`
+        marker that says the source was not available, so the reader
+        sees the same words in the gap and in the quality list.
+        """
+        markers = set(quality)
+        gaps: dict[str, list[str]] = {}
+        for role, requirements in ROLE_REQUIREMENTS.items():
+            missing = [marker for field, marker in requirements.items()
+                       if marker in markers or context.get(field) is None]
+            if missing:
+                gaps[role] = sorted(set(missing))
+        return gaps
 
     # --- bars -------------------------------------------------------------
 
@@ -478,6 +577,14 @@ class SnapshotCapture:
         reproducible either. The stamp is therefore pinned to `as_of`,
         the moment the snapshot was taken, which is both bounded and
         the same on every run.
+
+        The points are bounded too. A snapshot is one document with a
+        size limit, and a long history over the whole canonical
+        indicator set would otherwise make the snapshot unwriteable
+        rather than informative. The newest points are the ones a
+        reader looks at, so the tail is kept and the rest is dropped;
+        the latest value is kept either way, because that is what the
+        report cites.
         """
         records: list[dict] = []
         for series in getattr(response, 'series', ()) or ():
@@ -503,7 +610,7 @@ class SnapshotCapture:
                 'params': dict(series.params),
                 'timeframe': series.timeframe.model_dump(mode='json'),
                 'source_coverage': series.source_coverage,
-                'points': points,
+                'points': points[-MAX_INDICATOR_POINTS:],
             })
         records.sort(key=lambda record: record['name'])
         return canonical(records)
@@ -548,7 +655,7 @@ class SnapshotCapture:
 
     # --- quote, account, limits -------------------------------------------
 
-    def _read_quote(self) -> tuple[dict | None, list[str]]:
+    def _read_quote(self, as_of: datetime) -> tuple[dict | None, list[str]]:
         """The quote at capture time, or an honest absence."""
         if self._quote is None:
             return None, ['quote_unavailable']
@@ -560,16 +667,28 @@ class SnapshotCapture:
             return None, ['quote_unavailable']
         if not isinstance(quote, Mapping):
             raise CaptureError('A quote must be a mapping')
+        from gabfin.research.store import _find_look_ahead
+        # An explicitly future-dated snapshot violates its own cutoff
+        # contract; retain the existing hard refusal for that case.
+        if _find_look_ahead(canonical({'as_of': quote.get('as_of')}), as_of):
+            raise CaptureError('The quote snapshot is after the research cutoff')
+        if _find_look_ahead(canonical(quote), as_of):
+            return None, ['quote_unavailable', 'quote_after_cutoff']
         record = {str(key): item for key, item in quote.items()}
         record.setdefault('evidence_id', _evidence())
         return canonical(record), []
 
-    def _read_account(self) -> tuple[dict | None, list[str]]:
+    def _read_account(self, as_of: datetime) -> tuple[dict | None, list[str]]:
         """The account at capture time, or an honest absence.
 
         An account with no equity balance is not an account. The
         portfolio role reads equity, so a snapshot without one must say
         so rather than carry a balance nobody measured.
+
+        An account the source cannot supply an equity for is an absent
+        account, not a broken capture. Refusing the whole snapshot would
+        throw away the market research that was already complete, and
+        the missing balance would still be missing either way.
         """
         if self._account is None:
             return None, ['account_unavailable']
@@ -581,12 +700,12 @@ class SnapshotCapture:
             return None, ['account_unavailable']
         if not isinstance(account, Mapping):
             raise CaptureError('An account must be a mapping')
+        from gabfin.research.store import _find_look_ahead
+        if _find_look_ahead(canonical(account), as_of):
+            return None, ['account_unavailable', 'account_after_cutoff']
         record = {str(key): item for key, item in account.items()}
         if record.get('equity') in (None, ''):
-            raise CaptureError(
-                'An account without an equity balance cannot be read by the '
-                'portfolio role'
-            )
+            return None, ['account_unavailable']
         record.setdefault('evidence_id', _evidence())
         return canonical(record), []
 

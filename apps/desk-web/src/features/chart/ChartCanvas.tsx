@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTheme } from '../../app/ThemeContext';
 import type { Bar } from '../../shared/contracts/generated';
 import { createChartPort } from './chart-port';
 import type { ChartPort } from './chart-port';
@@ -14,6 +15,8 @@ export default function ChartCanvas({
   scope: ChartScope;
   indicators?: IndicatorLine[];
 }) {
+  const { theme } = useTheme();
+  const initialTheme = useRef(theme);
   const container = useRef<HTMLDivElement>(null),
     port = useRef<ChartPort | null>(null);
   const [view, setView] = useState<Bar[]>([]),
@@ -25,7 +28,7 @@ export default function ChartCanvas({
     if (!node) return;
     let chart: ChartPort;
     try {
-      chart = createChartPort(node, scope, setHover);
+      chart = createChartPort(node, scope, setHover, initialTheme.current);
       port.current = chart;
     } catch {
       setError('圖表暫時無法建立');
@@ -42,6 +45,9 @@ export default function ChartCanvas({
       port.current = null;
     };
   }, []);
+  useEffect(() => {
+    port.current?.applyTheme(theme);
+  }, [theme]);
   useEffect(() => {
     try {
       if (port.current) setView(port.current.applyBars(bars));
@@ -100,15 +106,14 @@ export default function ChartCanvas({
       </div>
       {latest && (
         <p className="chart-values" aria-label="最新 K 線數值">
-          最新 O {latest.open} · H {latest.high} · L {latest.low} · C{' '}
-          <b data-testid="chart-last-close">{latest.close}</b> · V{' '}
+          開 {latest.open} · 高 {latest.high} · 低 {latest.low} · 收{' '}
+          <b data-testid="chart-last-close">{latest.close}</b> · 量{' '}
           <b data-testid="chart-last-volume">{latest.volume ?? '—'}</b> ·{' '}
           {latest.status === 'forming'
             ? '形成中'
             : latest.status === 'corrected'
               ? '已修訂'
-              : '已完成'}{' '}
-          · 版本 {latest.revision}
+              : '已完成'} · v{latest.revision}
         </p>
       )}
       <div className="candle-canvas" ref={container} />
@@ -119,19 +124,20 @@ export default function ChartCanvas({
       )}
       {selected && (
         <p className="tiny">
-          游標 {selected.start} · O {selected.open} H {selected.high} L{' '}
-          {selected.low} C {selected.close} V {selected.volume ?? '未知'}
+          {selected.start} · 開 {selected.open} · 高 {selected.high} · 低{' '}
+          {selected.low} · 收 {selected.close} · 量 {selected.volume ?? '—'}
         </p>
       )}
-      <p className="tiny">
-        最後區間：{latest?.start} → {latest?.end}
-        <br />
-        來源：{scope.source} · 調整基準：{latest?.corporate_action_policy} ·{' '}
-        {view.filter((bar) => bar.volume === null).length}{' '}
-        根未提供成交量，不推算。
-      </p>
+      {latest && (
+        <p className="tiny">
+          {latest.start} → {latest.end}
+          <br />
+          {scope.source} · 調整基準 {latest.corporate_action_policy} ·{' '}
+          {view.filter((bar) => bar.volume === null).length} 根缺成交量
+        </p>
+      )}
       <details className="chart-data">
-        <summary>檢視 K 線數值（最近 10 根）</summary>
+        <summary>檢視 K 線明細（最近 10 根）</summary>
         <div className="chart-table-scroll">
           <table>
             <thead>

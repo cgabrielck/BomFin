@@ -16,6 +16,105 @@ def launcher():
     return module
 
 
+def test_research_limits_preserve_draft_status_and_content_evidence():
+    desk=launcher()
+    result=desk.research_limits(ROOT/'config/paper-policy.json')()
+    assert result['per_trade_risk']=='0.0025'
+    assert result['daily_loss']=='0.01'
+    assert result['policy_status']=='draft'
+    assert result['execution_authorized'] is False
+    assert str(UUID(result['evidence_id'])) == result['evidence_id']
+    assert result['content_hash']
+
+
+def test_production_limits_can_be_frozen_in_real_research_store(tmp_path):
+    from datetime import datetime, timezone
+    from gabfin.research.capture import SnapshotCapture
+    from gabfin.contracts.market import Timeframe, TimeUnit
+    from gabfin.research.store import ResearchStore
+    desk = launcher()
+    policy = tmp_path / 'policy.json'
+    policy.write_bytes((ROOT / 'config/paper-policy.json').read_bytes())
+    source = desk.research_limits(policy)
+    first = source()
+    assert source()['evidence_id'] == first['evidence_id']
+    policy.write_bytes(policy.read_bytes() + b'\n')
+    assert source()['evidence_id'] != first['evidence_id']
+    store = ResearchStore(tmp_path / 'research.sqlite')
+    class Bars:
+        def bars(self, instrument_id, timeframe):
+            return ()
+    capture = SnapshotCapture(store, bars=Bars(), limits=source)
+    result = capture.capture(instrument_id=ID, symbol='AAPL',
+        timeframe=Timeframe(count=1, unit=TimeUnit.TRADING_DAY),
+        as_of=datetime.now(timezone.utc))
+    assert result['snapshot_id']
+
+
+def test_feed_factory_keeps_provider_config_when_server_config_changes(monkeypatch):
+    desk=launcher()
+    marker=object()
+    instrument=desk.read_instrument(None)
+    calls=[]
+    monkeypatch.setattr(desk,'build_feed',lambda item,**kwargs: calls.append(kwargs) or kwargs['config'])
+    factory=desk.feed_factory(instrument,[instrument],marker,None)
+    assert factory() is marker
+    assert calls[0]['config'] is marker
+
+
+def test_capability_log_preserves_measured_latency_and_failure_reason():
+    from types import SimpleNamespace
+    desk=launcher()
+    caps=SimpleNamespace(latency_label='realtime',max_subscriptions=30,permission_errors=(),checked_at='measured')
+    record=desk.capability_record(caps)
+    assert record['entitlement']=='realtime'
+    assert record['checked_at']=='measured'
+    assert desk.capability_record(None,reason='license_unreadable')['reason']=='license_unreadable'
+
+
+def test_research_account_source_uses_complete_fresh_broker_evidence():
+    desk=launcher()
+    class Bridge:
+        def snapshot(self, owner):
+            return {'broker_observation':{'quality':'fresh','observation':{
+                'capture_id':'capture-1','source':'alpaca_paper_readonly', 'as_of':'2026-12-04T12:00:00Z',
+                'received_at':'2026-12-04T12:00:01Z','complete':True,
+                'account':{'equity':'100'},'positions':[{'market_value':'150'}],'max_weight':'1.5'}}}
+    result=desk.research_account(Bridge(),'owner')()
+    assert result['equity']=='100'
+    assert result['position_count']==1
+    assert result['max_weight']=='1.5'
+    assert result['evidence_id']=='capture-1'
+    class Stale(Bridge):
+        def snapshot(self, owner):
+            view=super().snapshot(owner)
+            view['broker_observation']['quality']='stale'
+            return view
+    assert desk.research_account(Stale(),'owner')() is None
+
+
+def test_directory_wiring_preserves_injected_production_sources(tmp_path, monkeypatch):
+    from gabfin.universe.directory import InstrumentDirectory
+    from datetime import date
+    for name in ('LLM_API_KEY', 'LLM_BASE_URL', 'LLM_MODEL'):
+        monkeypatch.delenv(name, raising=False)
+    desk = launcher()
+    directory = InstrumentDirectory(tmp_path/'symbols.sqlite')
+    directory.seed('AAPL', ID)
+    account=lambda: {'equity':'100','position_count':0,'max_weight':'0'}
+    limits=lambda: {'per_trade_risk':'0.0025','daily_loss':'0.01'}
+    observations=lambda as_of: []
+    quote=lambda identity: None
+    capture=desk.build_research(desk.read_instrument(None),tmp_path,None,directory=directory,
+        account=account,limits=limits,observations=observations,quote=quote,
+        calendar=[date(2026,12,3)])['jobs'].capture
+    assert capture.account is account
+    assert capture.limits is limits
+    assert capture.observations is observations
+    assert capture.quote is quote
+    assert capture.calendar is not None
+
+
 def test_directory_wiring_accepts_resolved_non_seed_symbol(tmp_path, monkeypatch):
     from gabfin.universe.directory import InstrumentDirectory
     from uuid import uuid4
@@ -44,8 +143,8 @@ def test_model_configuration_wires_service_without_making_requests(tmp_path, mon
     monkeypatch.setenv('LLM_MODEL', 'fixture-model')
     desk = launcher()
     jobs = desk.build_research(desk.read_instrument(None), tmp_path, None)['jobs']
-    assert jobs.configured
-    assert jobs.service.model.config.model == 'fixture-model'
+    assert not jobs.configured
+    assert jobs.reason == 'budget_not_configured'
 
 
 def test_desk_capture_refuses_missing_tape_instead_of_making_history(tmp_path):

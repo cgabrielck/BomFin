@@ -7,6 +7,13 @@ export interface Candidate {
   symbol: string;
   name: string;
   id: string;
+  tag?: string;
+  why?: string;
+  horizon?: string;
+  missing?: string;
+  observedAt?: string;
+  expiresAt?: string;
+  evidenceCount?: number;
 }
 
 /**
@@ -21,13 +28,10 @@ export function useCandidatesList() {
 
   useEffect(() => {
     if (session.mode === 'demo') {
-      // In demo mode, use hardcoded candidates.
       setCandidates(
-        demoCandidates.map((item) => ({
-          symbol: item.symbol,
-          name: item.name,
-          id: item.id,
-        }))
+        demoCandidates.map(({ symbol, name, id, tag, why, horizon, missing }) => ({
+          symbol, name, id, tag, why, horizon, missing,
+        })),
       );
       setLoading(false);
       setError('');
@@ -50,13 +54,19 @@ export function useCandidatesList() {
       .then((entries) => {
         if (!controller.signal.aborted) {
           setCandidates(
-            entries
-              .filter((e) => e.instrument)
-              .map((e) => ({
-                symbol: e.instrument!.symbol,
-                name: e.instrument!.name,
-                id: e.instrument!.instrument_id,
-              }))
+            entries.flatMap(({ instrument, observation, evidence }) =>
+              instrument
+                ? [{
+                    symbol: instrument.symbol,
+                    name: instrument.name,
+                    id: instrument.instrument_id,
+                    why: observation.reason,
+                    observedAt: observation.observed_at,
+                    expiresAt: observation.expires_at,
+                    evidenceCount: evidence.length,
+                  }]
+                : [],
+            ),
           );
           setLoading(false);
         }

@@ -9,12 +9,15 @@ export function AccountSummary() {
     queryFn: ({ signal }) => fetchDemoAccount(signal),
     enabled: mode === 'demo',
   });
+
   return (
     <div className="aside-panel">
-      <h3>帳戶摘要</h3>
-      <span className="pill gray">
-        {mode === 'demo' && account.isPending ? '帳戶摘要載入中' : '帳戶未接入'}
-      </span>
+      <div className="section-heading">
+        <h3>帳戶摘要</h3>
+        <span className="pill gray">
+          {mode === 'demo' && account.isPending ? '帳戶摘要載入中' : '帳戶未接入'}
+        </span>
+      </div>
       <p className="tiny">
         沒有讀取券商帳戶；資金、持倉與損益保持未知。這個區塊不會阻塞選股或行情。
       </p>

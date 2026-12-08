@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "source_file": "massive_WebSocket_plug_in_guide.md",
+  "source_sha256": "74119bfd7081bdb871c89e31edf57ae00517a5c98f55e2e7eb4f752b2acb9a9b",
+  "products": ["stocks", "options"],
+  "ws_parameters": {
+    "stocks": ["Q.{ticker}", "T.{ticker}", "A.{ticker}", "AM.{ticker}"],
+    "options": ["Q.O:{contract}", "T.O:{contract}"]
+  },
+  "rest_concurrency_per_product": 10,
+  "rest_paths": [
+    "/my-license",
+    "/v2/aggs/ticker/{ticker}/range/{multiplier}/{timespan}/{from}/{to}",
+    "/v2/snapshot/locale/us/markets/stocks/tickers",
+    "/v2/snapshot/locale/us/markets/stocks/tickers/{ticker}",
+    "/v2/aggs/grouped/locale/us/market/stocks/{date}",
+    "/v3/snapshot",
+    "/v3/snapshot/options/{underlying}",
+    "/v3/snapshot/options/{underlying}/{contract}",
+    "/v3/reference/tickers",
+    "/vX/reference/ipos",
+    "/vX/reference/tickers/{id}/events"
+  ],
+  "source_sections": {
+    "authentication": [34, 48],
+    "websocket": [60, 104],
+    "license": [195, 283],
+    "rest_limits": [295, 358],
+    "snapshots": [360, 379],
+    "pagination": [564, 619],
+    "errors": [635, 709]
+  },
+  "constraints": [
+    "Catalog describes documentation, not current key entitlement or observed events.",
+    "Use one shared websocket owner for stocks and options; obtain actual max_connections from license.",
+    "Each contract and channel costs one parameter; wildcard subscriptions forbidden.",
+    "Option A and AM channels require separate validation; no historical Greeks inferred.",
+    "Preserve proxy origin on pagination and remove upstream credentials.",
+    "Plans advance_ws_200 and advance_ws_300 allow 1000 REST QPM; advance_ws_600 allows 1500.",
+    "REST and websocket share traffic cycle; snapshot completeness and field presence are not guaranteed."
+  ]
+}

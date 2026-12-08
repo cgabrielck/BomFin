@@ -91,7 +91,7 @@ async function paired(
   await expect(page.getByRole('button', { name: '登出', exact: true })).toBeVisible();
 }
 
-/** Route the three research reads the panel makes on open. */
+/** Route the research and registered candidate reads the panel makes on open. */
 async function routeReads(
   page: Page,
   overrides: {
@@ -101,6 +101,21 @@ async function routeReads(
     jobsCode?: number;
   } = {},
 ) {
+  const candidates = [
+    { symbol: 'AAPL', name: 'Apple', instrument_id: INSTRUMENT },
+    { symbol: 'MSFT', name: 'Microsoft', instrument_id: '22222222-2222-4222-8222-222222222222' },
+  ].map((instrument) => ({
+    instrument,
+    observation: {
+      observation_id: instrument.instrument_id,
+      instrument: instrument.instrument_id,
+      reason: 'Synthetic candidate',
+      observed_at: '2026-11-27T00:00:00Z',
+      expires_at: '2026-12-01T00:00:00Z',
+    },
+    evidence: [],
+  }));
+  await page.route('**/v1/universe', (route) => route.fulfill({ json: { candidates } }));
   await page.route('**/v1/research/status', (route) =>
     route.fulfill({
       status: overrides.statusCode ?? 200,
@@ -120,6 +135,78 @@ async function openCentre(page: Page) {
   await page.getByTestId('nav-research').click();
   await expect(page.getByRole('region', { name: '研究中心' })).toBeVisible();
 }
+
+test('registered stocks open without being automatic candidates', async ({ page, market }) => {
+  await routeReads(page);
+  await page.route('**/v1/universe', route => route.fulfill({json:{candidates:[]}}));
+  await paired(page, market);
+  await expect(page.getByRole('region', {name:'個股行情'})).toBeVisible();
+  await expect(page.getByTestId('selected-symbol')).toHaveText('AAPL');
+  await expect(page.getByRole('heading', { name: /^找不到股票 / })).toHaveCount(0);
+  await expect(page.getByText('示範資料工作台 · 研究與行情服務尚未接入')).toHaveCount(0);
+  await openCentre(page);
+  await expect(page.getByTestId('research-start')).toBeEnabled();
+});
+
+test('unknown symbols and provider failures never fall back to a demo stock', async ({ page, market }) => {
+  test.setTimeout(30_000);
+  await routeReads(page);
+  await page.route('**/v1/universe', route => route.fulfill({json:{candidates:[]}}));
+  await paired(page, market);
+  await page.route('**/v1/universe/resolve', route => {
+    const symbol = route.request().postDataJSON().symbols;
+    return symbol === 'ZZZZ' ? route.fulfill({json:{results:[{symbol, status:'unknown',instrument_id:null}]}})
+      : route.fulfill({status:503,json:{detail:'unavailable'}});
+  });
+  await page.getByRole('searchbox', {name:'搜尋股票代號'}).fill('ZZZZ');
+  await page.getByRole('searchbox', {name:'搜尋股票代號'}).press('Enter');
+  await expect(page.getByRole('heading', {name:'找不到股票 ZZZZ'})).toBeVisible();
+  await expect(page.getByTestId('last-price')).toHaveCount(0);
+  await page.getByRole('searchbox', {name:'搜尋股票代號'}).fill('MSFT');
+  await page.getByRole('searchbox', {name:'搜尋股票代號'}).press('Enter');
+  await expect(page.getByRole('heading', {name:'股票資料暫時無法取得'})).toBeVisible();
+  await expect(page.getByTestId('last-price')).toHaveCount(0);
+});
+
+test('a successful retry displays the report while preserving the earlier rejected audit', async ({ page, market }) => {
+  const retry = {...completedJob('retry-success'), checks:[
+    {role:'discovery',execution_result:'snapshot_reference_broken',reasons:['fixture rejected attempt']},
+    {role:'discovery',execution_result:'success',reasons:[]},
+  ]};
+  await routeReads(page,{jobs:{jobs:[retry]}});
+  await page.route('**/v1/research/jobs/retry-success', route => route.fulfill({json:retry}));
+  await paired(page, market);
+  await openCentre(page);
+  await expect(page.getByTestId('research-role-discovery')).toContainText('需求變化');
+  await expect(page.getByTestId('research-rejected')).toHaveCount(0);
+  await page.getByTestId('research-checks').locator('summary').click();
+  await expect(page.getByTestId('research-check-snapshot_reference_broken')).toBeVisible();
+  await expect(page.getByTestId('research-check-success')).toBeVisible();
+});
+
+test('latest report opens automatically with readable gaps and folded failure history', async ({ page, market }) => {
+  const latest = {...completedJob('latest-report'), created_at:'2026-12-06T10:17:00Z',
+    snapshot:{snapshot_id:SNAPSHOT, as_of:'2026-12-06T10:16:00Z',
+      data_quality:['quote_unavailable','indicator_history_truncated','indicator_band_order_invalid']}};
+  const failed = {...queuedJob('old-failure'), status:'failed', role:'technical',
+    reason:'HarnessRejected', created_at:'2026-12-06T09:00:00Z'};
+  await routeReads(page,{jobs:{jobs:[latest,failed]}});
+  await page.route('**/v1/research/jobs/latest-report', route => route.fulfill({json:latest}));
+  await page.route('**/v1/research/jobs/old-failure', route => route.fulfill({json:{...failed,
+    checks:[{role:'technical', execution_result:'budget_exceeded', reasons:['input tokens 24708 > 20000']}]}}));
+  await paired(page, market);
+  await openCentre(page);
+  await expect(page.getByTestId('research-report')).toBeVisible();
+  await expect(page.getByTestId('research-summary')).toContainText('需求變化');
+  await expect(page.getByTestId('research-data-quality')).toContainText('缺少報價');
+  await expect(page.getByTestId('research-data-quality')).not.toContainText('quote_unavailable');
+  await expect(page.getByTestId('research-data-quality')).toContainText('布林通道上下緣不一致');
+  await expect(page.getByTestId('research-failure-history')).not.toHaveAttribute('open','');
+  await page.getByTestId('research-failure-history').locator('summary').click();
+  await page.getByTestId('research-job-old-failure').click();
+  await expect(page.getByTestId('research-failed')).toContainText('超過本次模型讀取上限');
+  await expect(page.getByTestId('research-failed')).not.toContainText('HarnessRejected');
+});
 
 test('the research centre opens from the navigation and shows the no-ordering note', async ({
   page,
@@ -202,12 +289,47 @@ test('an unconfigured research plane says so and refuses to start a job', async 
   await expect(page.getByTestId('research-unconfigured')).toContainText(
     'LLM_API_KEY 未設定',
   );
-  await expect(page.getByTestId('research-unconfigured')).toContainText('明天可連接');
+  await expect(page.getByTestId('research-unconfigured')).toContainText('研究服務尚未就緒');
   // The button is disabled, so no job is ever sent.
   await expect(page.getByTestId('research-start')).toBeDisabled();
   expect(posted).toBe(0);
   // The panel is still readable while the model is not connected.
   await expect(page.getByTestId('research-configured')).toContainText('AI 未配置');
+});
+
+/**
+ * A budget refusal is not a missing model.
+ *
+ * The server reports `budget_not_configured` when the model *is*
+ * configured and the spend approval is what is absent. Labelling that
+ * "AI 未配置" blames the model for a decision an owner has not made,
+ * and showing the raw token tells the reader nothing they can act on.
+ */
+test('a plane with a configured model but an unapproved budget says exactly that', async ({
+  page,
+  market,
+}) => {
+  await routeReads(page, {
+    status: { configured: false, reason: 'budget_not_configured' },
+  });
+  await paired(page, market);
+  await openCentre(page);
+
+  const badge = page.getByTestId('research-configured');
+  // The model is set; the budget is not. The badge must say which.
+  await expect(badge).toContainText('預算未批准');
+  await expect(badge).not.toContainText('AI 未配置');
+
+  const panel = page.getByTestId('research-unconfigured');
+  // The reader is told what is actually missing, in words.
+  await expect(panel).toContainText('研究模型已設定');
+  await expect(panel).toContainText('預算');
+  // A stable internal token is not an explanation.
+  await expect(panel).not.toContainText('budget_not_configured');
+
+  // Nothing is sent, and nothing is invented.
+  await expect(page.getByTestId('research-start')).toBeDisabled();
+  await expect(page.getByTestId('research-report')).toHaveCount(0);
 });
 
 test('a failed job states that there is no conclusion', async ({ page, market }) => {
@@ -234,9 +356,9 @@ test('a failed job states that there is no conclusion', async ({ page, market })
   await openCentre(page);
   await page.getByTestId('research-start').click();
   await expect(page.getByTestId('research-failed')).toBeVisible();
-  await expect(page.getByTestId('research-failed')).toContainText(
-    'model provider unavailable',
-  );
+  await expect(page.getByTestId('research-failed')).toContainText('研究未能完成');
+  await page.getByText('工作編號與技術紀錄', {exact:true}).click();
+  await expect(page.getByText('伺服器原因：model provider unavailable', {exact:true})).toBeVisible();
   // A failed job shows no conclusion.
   await expect(page.getByTestId('research-role-discovery')).toHaveCount(0);
 });
@@ -270,9 +392,9 @@ test('a refused audit is not shown as a conclusion', async ({ page, market }) =>
   await openCentre(page);
   await page.getByTestId('research-start').click();
   await expect(page.getByTestId('research-rejected')).toBeVisible();
-  await expect(page.getByTestId('research-rejected')).toContainText(
-    'snapshot_reference_broken',
-  );
+  await page.getByTestId('research-checks').locator('summary').click();
+  await expect(page.getByTestId('research-check-snapshot_reference_broken')).toBeVisible();
+  await expect(page.getByTestId('research-role-discovery')).toHaveCount(0);
 });
 
 test('a job with no snapshot says that there is no citable evidence', async ({
@@ -361,10 +483,45 @@ test('the stock detail offers a real research entry for that instrument', async 
   const entry = page.getByTestId('research-entry');
   await expect(entry).toBeVisible();
   await expect(entry).toContainText('AAPL');
-  await entry.locator('summary').click();
+  if (await entry.getAttribute('open') === null) await entry.locator(':scope > summary').click();
   // The same shared panel appears, with the instrument in scope.
   await expect(page.getByTestId('research-instrument')).toContainText('AAPL');
   await expect(page.getByTestId('research-start')).toBeEnabled();
+});
+
+test('a chat-started research job says where it came from', async ({
+  page,
+  market,
+}) => {
+  await routeReads(page);
+  await page.route('**/v1/research/jobs', (route) => {
+    if (route.request().method() === 'POST') {
+      return route.fulfill({ status: 202, json: queuedJob() });
+    }
+    return route.fulfill({
+      json: {
+        jobs: [
+          {
+            ...queuedJob('job-chat-1'),
+            origin: 'chat',
+          },
+          {
+            ...queuedJob('job-manual-1'),
+            origin: 'manual',
+          },
+        ],
+      },
+    });
+  });
+  await paired(page, market);
+  await openCentre(page);
+  // The chat-started job carries the badge; the manual one does not.
+  await expect(
+    page.getByTestId('research-job-origin-job-chat-1'),
+  ).toContainText('由聊天發起');
+  await expect(
+    page.getByTestId('research-job-origin-job-manual-1'),
+  ).toHaveCount(0);
 });
 
 test('changing the instrument clears the report that belonged to the old one', async ({
@@ -386,7 +543,10 @@ test('changing the instrument clears the report that belonged to the old one', a
   await expect(page.getByTestId('research-report')).toBeVisible();
   // A different instrument must not keep showing the old conclusion.
   await page.getByTestId('nav-stock').click();
-  await page.locator('.stock-pick', { hasText: 'MSFT' }).click();
+  await page.getByRole('navigation', { name: '股票清單' })
+    .getByRole('button', { name: /^MSFT / }).click();
+  await expect(page.getByTestId('selected-symbol')).toHaveText('MSFT');
   await page.getByTestId('nav-research').click();
+  await expect(page.getByTestId('research-instrument')).toContainText('MSFT');
   await expect(page.getByTestId('research-report')).toHaveCount(0);
 });

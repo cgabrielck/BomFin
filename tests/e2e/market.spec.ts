@@ -5,7 +5,7 @@ test('shell remains usable while account request is pending', async ({ page }) =
   await page.route('**/demo/account.json', () => {});
   const accountRequested = page.waitForRequest('**/demo/account.json');
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: '值得留意的下一步。' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '市場總覽' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'AAPL ↗', exact: true })).toBeVisible();
   await expect(page.getByRole('searchbox', { name: '搜尋示範股票' })).toBeEditable();
   await accountRequested;
@@ -92,9 +92,9 @@ test('unsupported symbols remain usable on desktop', async ({ page }) => {
   await page.getByRole('button', { name: 'NVDA ↗', exact: true }).click();
   await expect(page.getByTestId('last-price')).toHaveText('140.00');
   await page.goto('/#stock/UNKNOWN');
-  await expect(page.getByRole('heading', { name: '不在示範股票清單' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '找不到股票 UNKNOWN', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '返回首頁', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '值得留意的下一步。' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '市場總覽' })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

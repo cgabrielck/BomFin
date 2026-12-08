@@ -30,6 +30,8 @@ def _add(
 
 
 # Rates.
+# https://fred.stlouisfed.org/series/FEDFUNDS (research composition source).
+_add('FEDFUNDS', 'Federal Funds Effective Rate', 'rates', 'monthly', 'Percent', 'Not Seasonally Adjusted')
 _add('DGS2', '2-Year Treasury Constant Maturity Rate', 'rates', 'daily', 'Percent')
 _add('DGS10', '10-Year Treasury Constant Maturity Rate', 'rates', 'daily', 'Percent')
 _add('T10Y2Y', '10-Year Treasury Minus 2-Year Treasury Yield', 'rates', 'daily', 'Percent')

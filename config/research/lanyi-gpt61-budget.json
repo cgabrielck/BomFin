@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "status": "approved",
+  "currency": "HKD",
+  "monthly_cap": "100.00",
+  "diagnostic_allowance": "0",
+  "prices": {
+    "schema_version": "1.0",
+    "price_version": "lanyi-public-a42d372ccf0b5dd13ecf71203521f9d2-upper-2026-12-06",
+    "currency": "HKD",
+    "models": {
+      "gpt-6.1-sol": {
+        "input_per_million": "40.00",
+        "output_per_million": "120.00"
+      }
+    }
+  },
+  "notes": [
+    "Owner requested research to be fixed and usable on 2026-12-06. Start with HKD 100 per calendar month for model research and chat, within the existing HKD 400 total envelope. This does not approve a new subscription or an automatic top-up.",
+    "Primary source: https://lanyiapi.cc/api/pricing; public pricing version a42d372ccf0b5dd13ecf71203521f9d2, retrieved 2026-12-06. The selected model is token billed with billing_mode=tiered_expr. Legacy model_ratio fields are not used as the effective tiered price.",
+    "The standard expression is p*2+c*10+cr*0.1+cc*2.5 through 272000 context tokens; the upper tier is p*4+c*15+cr*0.2+cc*5. Reserve conservatively at USD 5 per million total input tokens (including cache creation) and USD 15 per million output tokens, with the maximum published enabled-group factor 1. No discounted group or cache-hit savings are assumed.",
+    "Convert the reservation estimate at HKD 8 per USD as a conservative budget factor. HKMA reference: https://www.hkma.gov.hk/eng/key-functions/money/linked-exchange-rate-system/how-does-the-lers-work/ ; this is an estimate, not a reconciled provider invoice or a bank conversion quote.",
+    "Keep the existing durable ledger and unknown reservations. Recheck pricing if the provider model, enabled group or public pricing version changes. No model without a listed price may run."
+  ]
+}

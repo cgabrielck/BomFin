@@ -32,6 +32,19 @@ def test_operator_factory_and_analysis_resolve_massive_symbols(monkeypatch, tmp_
     assert 'indicators' in planes
 
 
+def test_desk_factory_accepts_explicit_mixed_instruments(monkeypatch):
+    from gabfin.providers.massive.adapter import MassiveMarketAdapter
+    monkeypatch.setenv('MASSIVE_BASE_URL', 'https://proxy.example.test')
+    monkeypatch.setenv('MASSIVE_API_KEY', 'fixture')
+    desk = desk_module()
+    stock = desk.read_instrument(None)
+    other = stock.model_copy(update={'instrument_id': uuid4(),
+                                    'vendor_symbols': {'massive': 'SPY'}})
+    adapter = desk.build_feed(stock, instruments=[stock, other])
+    assert isinstance(adapter, MassiveMarketAdapter)
+    assert set(adapter._symbols.values()) == {'AAPL', 'SPY'}
+
+
 def test_adapter_rejects_cleartext_wire_before_connecting():
     import pytest
     with pytest.raises(ValueError):

@@ -12,6 +12,25 @@ ORIGIN = 'https://desk.test'
 ID = str(uuid4())
 
 
+def test_universe_reports_active_discovery_status(tmp_path):
+    sessions = SessionStore(tmp_path / 'sessions.sqlite', owner_id=uuid4(), session_seconds=60,
+                            pairing_seconds=30, max_failures=5)
+    gateway = MarketGateway(lambda ids: None, registered_keys=[SubscriptionKey(
+        instrument_id=ID, channel='quote', timeframe=None)], source='fixture')
+    class Discovery:
+        def status(self):
+            return {'reason': 'not_configured', 'schedulable': False, 'discovered': 2}
+    app = create_market_app(sessions, allowed_origin=ORIGIN, gateway=gateway,
+        universe={'candidates': CandidateStore(tmp_path / 'u.sqlite'), 'lookup': lambda _: None,
+                  'discovery': Discovery()})
+    with TestClient(app, base_url=ORIGIN) as client:
+        client.post('/pair', json={'code': sessions.create_pairing()}, headers={'Origin': ORIGIN})
+        body = client.get('/v1/universe').json()
+        assert body['source_mode'] == 'automatic'
+        assert body['discovery']['reason'] == 'not_configured'
+        assert body['discovery']['schedulable'] is False
+
+
 def test_universe_routes_are_authenticated_and_resolution_is_bounded(tmp_path):
     sessions = SessionStore(tmp_path / 'sessions.sqlite', owner_id=uuid4(), session_seconds=60, pairing_seconds=30, max_failures=5)
     gateway = MarketGateway(lambda ids: None, registered_keys=[SubscriptionKey(instrument_id=ID, channel='quote', timeframe=None)], source='fixture')

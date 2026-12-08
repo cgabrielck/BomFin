@@ -11,6 +11,13 @@ from test_market_coordinator import coordinator
 from test_quote_stream import ID
 
 
+def test_host_label_is_derived_from_measured_capability():
+    from gabfin.market.host import capability_label
+    from types import SimpleNamespace
+    assert capability_label(SimpleNamespace(latency_label='realtime')) == 'realtime'
+    assert capability_label(None) == 'unknown'
+
+
 def test_market_host_owns_listener_and_feed_until_context_closes(tmp_path):
     async def scenario():
         store = sessions(tmp_path)

@@ -3,7 +3,8 @@ import { test, expect } from './fixtures/secure-market';
 test.use({ ignoreHTTPSErrors: true, trace: 'off' });
 
 test('server overview resolves each list entry and opens registered research', async ({ page, market }) => {
-  await page.route('**/v1/universe', route => route.fulfill({ json: { candidates: [] } }));
+  await page.route('**/v1/universe', route => route.fulfill({ json: { candidates: [], source_mode: 'automatic',
+    discovery: { reason: 'not_configured', schedulable: false, discovered: 0, scheduled: 0, deferred: 0 } } }));
   await page.route('**/v1/universe/resolve', async route => {
     expect(route.request().postDataJSON()).toEqual({ symbols: 'AAPL MSFT !bad DENIED' });
     await route.fulfill({ json: { results: [
@@ -21,6 +22,7 @@ test('server overview resolves each list entry and opens registered research', a
   await page.getByLabel('配對碼', { exact: true }).fill(String(code));
   await page.getByRole('button', { name: '配對登入', exact: true }).click();
   await expect(page.getByText('目前沒有有效候選')).toBeVisible();
+  await expect(page.getByText('自動候選來源已接通；研究預算或模型尚未就緒，未自動啟動研究。')).toBeVisible();
   await page.getByLabel('美股代號', { exact: false }).fill('AAPL MSFT !bad DENIED');
   await page.getByRole('button', { name: '解析清單', exact: true }).click();
   await expect(page.getByText('Apple fixture', { exact: false })).toBeVisible();
