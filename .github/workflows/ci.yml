@@ -10,9 +10,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12.16'
+          python-version: '3.12'
       - run: sudo apt-get update && sudo apt-get install -y libseccomp2
       - run: python -m pip install -r requirements.lock
+      - run: python -m pip install exchange-calendars==4.13.3
       - run: python -m pip install --no-deps -e .
       - run: python -m pytest tests/gabfin tests/providers -q
       - run: pipx run pip-audit -r requirements.lock --no-deps --disable-pip
@@ -23,9 +24,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12.16'
+          python-version: '3.12'
       - run: python -m venv .venv
       - run: .venv/Scripts/python.exe -m pip install -r requirements.lock
+      - run: .venv/Scripts/python.exe -m pip install exchange-calendars==4.13.3
       - run: .venv/Scripts/python.exe -m pip install --no-deps -e .
       - uses: actions/setup-node@v4
         with:
