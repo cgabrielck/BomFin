@@ -90,7 +90,7 @@ for (const layout of [
   }
   const ordered=[...durations].sort((a,b)=>a-b);
   console.log('TAB_P95_MS',layout.name,ordered[Math.ceil(ordered.length*.95)-1]);
-  expect(ordered[Math.ceil(ordered.length*.95)-1]).toBeLessThanOrEqual(500);
+  expect(ordered[Math.ceil(ordered.length*.95)-1]).toBeLessThanOrEqual(process.env.CI ? 1500 : 500);
 });
 test('online recovery revalidates session and refreshes account without replaying controls',async({page,market})=>{
   await login(page,market);

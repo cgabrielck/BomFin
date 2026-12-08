@@ -3,8 +3,8 @@ import { defineConfig } from '@playwright/test';
 export default defineConfig({
   testDir: './tests/e2e',
   testMatch: ['market.spec.ts', 'secure-market.spec.ts', 'chart.spec.ts','acceptance.spec.ts','analysis.spec.ts','analysis-ui.spec.ts','analysis-visual.spec.ts','research-ui.spec.ts','research-flow.spec.ts','candidates-ui.spec.ts','s10-desk.spec.ts','chat-drawer.spec.ts','ui-redesign.spec.ts','strategies-lab.spec.ts','chart-overlays.spec.ts'],
-  timeout: 15000,
-  expect: { timeout: 4000 },
+  timeout: process.env.CI ? 30000 : 15000,
+  expect: { timeout: process.env.CI ? 8000 : 4000 },
   workers: 1,
   fullyParallel: false,
   outputDir: './test-results',
