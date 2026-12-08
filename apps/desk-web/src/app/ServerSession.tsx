@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { PropsWithChildren } from 'react';
 
 type Status = 'checking' | 'paired' | 'needs_pair';
@@ -19,11 +19,70 @@ function noncePresent() {
 }
 
 export function ServerSession({ children }: PropsWithChildren) {
-  const [mode, setModeState] = useState<'demo' | 'server'>('demo');
-  const [status, setStatus] = useState<Status>('needs_pair');
+  const [mode, setModeState] = useState<'demo' | 'server'>(() =>
+    location.protocol === 'https:' ? 'server' : 'demo'
+  );
+  const [status, setStatusState] = useState<Status>('checking');
+  const statusRef = useRef<Status>(status);
+  const setStatus = useCallback((value: Status) => {
+    statusRef.current = value;
+    setStatusState(value);
+  }, []);
   const [problem, setProblem] = useState('');
   const generation = useRef(0);
+  const [verification, setVerification] = useState(0);
+  useEffect(() => {
+    if (mode !== 'server') return;
+    const online = () => {
+      generation.current++;
+      setStatus('checking');
+      setProblem('');
+      setVerification((value) => value + 1);
+    };
+    const offline = () => {
+      generation.current++;
+      setStatus('checking');
+      setProblem('連線中斷，操作已停用。');
+    };
+    const expired = () => {
+      generation.current++;
+      setStatus('needs_pair');
+      setProblem('登入失效，請重新配對。');
+    };
+    const recheckOnVisibility = async () => {
+      if (document.visibilityState !== 'visible' || statusRef.current !== 'paired') return;
+      const current = generation.current;
+      try {
+        const response = await fetch('/session', {
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        if (
+          current === generation.current &&
+          statusRef.current === 'paired' &&
+          (!response.ok || !noncePresent())
+        ) {
+          expired();
+        }
+      } catch {
+        // The offline handler manages connectivity changes.
+      }
+    };
+    window.addEventListener('online', online);
+    window.addEventListener('offline', offline);
+    document.addEventListener('visibilitychange', recheckOnVisibility);
+    window.addEventListener('gabfin-session-expired', expired);
+    return () => {
+      window.removeEventListener('online', online);
+      window.removeEventListener('offline', offline);
+      document.removeEventListener('visibilitychange', recheckOnVisibility);
+      window.removeEventListener('gabfin-session-expired', expired);
+    };
+  }, [mode, setStatus]);
   const setMode = (value: 'demo' | 'server') => {
+    // Re-selecting the current mode must not reset status: the verification
+    // effect keys on mode, so it would not run again and status would hang.
+    if (value === mode) return;
     if (value === 'server' && location.protocol !== 'https:') {
       setProblem('伺服器行情需要同源 HTTPS；目前保留示範模式。');
       return;
@@ -56,18 +115,19 @@ export function ServerSession({ children }: PropsWithChildren) {
       generation.current++;
       controller.abort();
     };
-  }, [mode]);
+  }, [mode, verification, setStatus]);
   const pair = async (code: string) => {
     const current = ++generation.current;
     setStatus('checking');
     setProblem('');
     try {
-      const response = await fetch('/pair', {
+      const isPin = /^[0-9]{4}$/.test(code);
+      const response = await fetch(isPin ? '/login' : '/pair', {
         method: 'POST',
         credentials: 'same-origin',
         cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code }),
+        body: JSON.stringify(isPin ? { pin: code } : { code }),
       });
       if (!response.ok || !noncePresent())
         throw new Error('配對碼無效、過期或伺服器未就緒');
@@ -131,9 +191,10 @@ export function SourceControl() {
   const session = useServerSession();
   return (
     <>
-      <label htmlFor="source-mode">資料模式</label>
+      <label htmlFor="source-mode" className="sr-only">資料模式</label>
       <select
         id="source-mode"
+        className="ctrl-select"
         aria-label="資料模式"
         value={session.mode}
         onChange={(event) =>
@@ -144,7 +205,9 @@ export function SourceControl() {
         <option value="server">伺服器行情</option>
       </select>
       {session.mode === 'server' && session.status === 'paired' && (
-        <button onClick={() => void session.logout()}>登出</button>
+        <button type="button" className="btn btn-sm" onClick={() => void session.logout()}>
+          登出
+        </button>
       )}
     </>
   );
@@ -161,10 +224,10 @@ export function PairingPanel() {
     ) : null;
   if (session.status === 'paired') return null;
   return (
-    <section className="aside-panel" aria-label="配對登入">
+    <section className="card pairing-panel" aria-label="配對登入">
       <h2>登入行情工作台</h2>
-      <p className="tiny">
-        輸入本機主機提供的短效單次配對碼；不用券商帳號或密碼。行情尚未登入，價格保持空白。
+      <p className="muted-copy">
+        輸入 4 位數 PIN 或本機提供的單次配對碼以連接行情與研究服務，無須輸入券商帳號密碼。
       </p>
       <form
         className="pairing-form"
@@ -178,6 +241,7 @@ export function PairingPanel() {
         <label htmlFor="pair-code">配對碼</label>
         <input
           id="pair-code"
+          className="input"
           type="password"
           autoComplete="off"
           value={code}
@@ -185,7 +249,8 @@ export function PairingPanel() {
           disabled={session.status === 'checking'}
         />
         <button
-          className="button"
+          type="submit"
+          className="btn btn-primary"
           disabled={!code || session.status === 'checking'}
         >
           配對登入

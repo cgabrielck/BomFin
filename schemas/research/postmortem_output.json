@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object", "additionalProperties": false,
+  "required": ["role", "snapshot_id", "findings", "missing_data", "metrics"],
+  "properties": {
+    "role": {"const": "postmortem"},
+    "snapshot_id": {"type":"string", "format":"uuid"},
+    "findings": {"type":"array", "maxItems":100, "items":{"$ref":"#/$defs/finding"}},
+    "counter_evidence": {"type":"array", "maxItems":100, "items":{"$ref":"#/$defs/finding"}},
+    "missing_data": {"type":"array", "maxItems":100, "items":{"type":"string", "minLength":1, "maxLength":1000}},
+    "metrics": {"type":"array", "maxItems":100, "items":{
+      "type":"object", "additionalProperties":false, "required":["evidence_id"],
+      "properties":{
+        "evidence_id":{"type":"string", "format":"uuid"},
+        "gross_realized_pnl":{"type":["string","null"]},
+        "net_realized_pnl":{"type":["string","null"]},
+        "open_quantity":{"type":"string"}
+      }
+    }}
+  },
+  "$defs":{"finding":{"type":"object","additionalProperties":false,
+    "required":["text","evidence_id"],"properties":{
+      "text":{"type":"string","minLength":1,"maxLength":2000},
+      "evidence_id":{"type":"string","format":"uuid"}
+    }}},
+  "anyOf":[{"properties":{"findings":{"minItems":1}}},{"properties":{"missing_data":{"minItems":1}}}]
+}

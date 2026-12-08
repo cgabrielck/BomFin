@@ -17,7 +17,7 @@ ROLE_NAME = Annotated[str, StringConstraints(strict=True, pattern=r"^[a-z][a-z_]
 READ_ONLY_TOOLS = frozenset({
     "resolve_symbols", "read_observations", "read_massive_snapshot",
     "read_bars", "compute_indicators", "read_quote_snapshot",
-    "read_account", "read_risk_limits",
+    "read_account", "read_risk_limits", "read_outcomes", "read_wiki",
 })
 
 

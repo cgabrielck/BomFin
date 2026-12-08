@@ -7,7 +7,6 @@ from uuid import uuid4
 import pytest
 
 from gabfin.analysis.sources import TapeBarSource
-from gabfin.analysis.plane import IndicatorPlane, AnalysisUnavailable
 from gabfin.contracts.market import Timeframe
 from gabfin.providers.massive.config import MassiveConfig
 from gabfin.providers.massive.history import MassiveHistory
@@ -19,7 +18,14 @@ NOW = datetime(2026, 11, 27, tzinfo=timezone.utc)
 TF = Timeframe(count=1, unit='trading_day')
 
 
-def test_recorded_massive_history_roundtrip_keeps_unknown_coverage(tmp_path):
+def test_recorded_massive_history_roundtrip_keeps_the_vendor_provenance(tmp_path):
+    """The tape names the vendor, and never a venue it cannot support.
+
+    Massive history is consolidated vendor data with no single venue
+    behind it. The stored series therefore says `massive`, which is a
+    provenance rather than a venue, and the indicator plane can compute
+    over it while still refusing to call it SIP or IEX.
+    """
     fixture = json.loads((Path(__file__).parents[1] / 'fixtures/massive/recorded_rest_2026_11_27.json').read_text())
     client = MassiveRestClient(MassiveConfig(base_url='https://proxy.example.test', api_key='fixture'),
         transport=lambda request: Response(200, fixture['history']))
@@ -28,18 +34,76 @@ def test_recorded_massive_history_roundtrip_keeps_unknown_coverage(tmp_path):
         start=date(2026, 11, 23), end=date(2026, 11, 25), now=NOW)
     assert manifest.series.source == 'massive'
     assert manifest.series.adjustment == 'adjusted'
-    assert manifest.series.venue_coverage == 'unknown'
+    assert manifest.series.venue_coverage == 'massive'
+    assert manifest.series.venue_coverage not in ('sip', 'iex')
     assert manifest.series.row_count == 3
     source = TapeBarSource(tmp_path, symbol='AAPL', source='massive')
     bars = source.bars(uuid4(), TF)
     assert len(bars) == 3
     assert str(bars[-1].close) == '355.58'
-    assert source.coverage_of(TF) == 'unknown'
-    with pytest.raises(AnalysisUnavailable, match='unknown'):
-        IndicatorPlane(source, coverage_resolver=lambda i, t: source.coverage_of(t)).series(uuid4(), TF)
+    assert source.coverage_of(TF) == 'massive'
     again = history.store(tmp_path, 'AAPL', timeframe=TF,
         start=date(2026, 11, 23), end=date(2026, 11, 25), now=NOW)
     assert again.series.row_count == 3
+    assert again.series.venue_coverage == 'massive'
+
+
+def test_the_indicator_plane_computes_over_a_vendor_series(tmp_path):
+    """A Massive series can carry indicators, labelled with the vendor.
+
+    This is the point of the vendor provenance: the desk's only real
+    provider has no named venue, and a research snapshot over its
+    history must still be able to say something about the indicators.
+    The label stays `massive`, so nobody reads it as SIP.
+    """
+    from gabfin.analysis.plane import IndicatorPlane
+
+    fixture = json.loads((Path(__file__).parents[1] / 'fixtures/massive/recorded_rest_2026_11_27.json').read_text())
+    client = MassiveRestClient(MassiveConfig(base_url='https://proxy.example.test', api_key='fixture'),
+        transport=lambda request: Response(200, fixture['history']))
+    history = MassiveHistory(client)
+    history.store(tmp_path, 'AAPL', timeframe=TF,
+        start=date(2026, 11, 23), end=date(2026, 11, 25), now=NOW)
+
+    source = TapeBarSource(tmp_path, symbol='AAPL', source='massive')
+    plane = IndicatorPlane(source, coverage_resolver=lambda i, t: source.coverage_of(t))
+    response = plane.series(uuid4(), TF)
+    assert response.source_coverage == 'massive'
+    for series in response.series:
+        assert series.source_coverage == 'massive'
+        for point in series.points:
+            assert point.source_coverage == 'massive'
+            assert point.source_coverage not in ('sip', 'iex')
+
+
+def test_a_massive_series_may_not_claim_a_named_venue(tmp_path):
+    """A vendor provenance is not a licence to say SIP.
+
+    The series may name the vendor and nothing else; a series that
+    claims a venue the provider cannot support is refused.
+    """
+    fixture = json.loads((Path(__file__).parents[1] / 'fixtures/massive/recorded_rest_2026_11_27.json').read_text())
+    client = MassiveRestClient(MassiveConfig(base_url='https://proxy.example.test', api_key='fixture'),
+        transport=lambda request: Response(200, fixture['history']))
+    history = MassiveHistory(client)
+    manifest = history.store(tmp_path, 'AAPL', timeframe=TF,
+        start=date(2026, 11, 23), end=date(2026, 11, 25), now=NOW)
+
+    # Rewrite the stored manifest so it claims SIP, then read it back.
+    from gabfin.storage.manifest import read_manifest
+    from gabfin.storage.tape import manifest_path
+    path = manifest_path(tmp_path, manifest.series)
+    stored = read_manifest(path)
+    path.write_text(stored.model_copy(update={'series': stored.series.model_copy(
+        update={'venue_coverage': 'sip'})}).model_dump_json(), encoding='utf-8')
+
+    source = TapeBarSource(tmp_path, symbol='AAPL', source='massive')
+    # The reader refuses to pass the venue on: the coverage it reports is
+    # never the venue the stored series claims.
+    assert source.coverage_of(TF) != 'sip'
+    assert source.coverage_of(TF) == 'unknown'
+    with pytest.raises(ValueError, match='may not claim the venue'):
+        source.bars(uuid4(), TF)
 
 
 @pytest.mark.parametrize('changes', [

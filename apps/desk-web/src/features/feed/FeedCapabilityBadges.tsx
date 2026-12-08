@@ -64,34 +64,37 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
       view.state.phase === 'ready' ? view.state.data.sources : [],
     [view.state],
   );
+
   if (demo || session.mode !== 'server')
     return (
-      <section className="feed-capabilities" aria-label="行情來源能力">
-        <h3>行情來源能力</h3>
-        <p className="tiny" data-testid="capabilities-demo">
-          示範資料工作台 · 未接入來源能力服務
+      <section className="feed-capabilities" aria-label="行情來源與權限狀態">
+        <h3>行情來源與權限狀態</h3>
+        <p className="tiny muted-copy" data-testid="capabilities-demo">
+          示範模式 · 尚未接入行情來源權限偵測。
         </p>
       </section>
     );
+
   if (session.status !== 'paired')
     return (
-      <section className="feed-capabilities" aria-label="行情來源能力">
-        <h3>行情來源能力</h3>
-        <p className="tiny" data-testid="capabilities-unauthorized">
-          來源能力需要登入；登入後才會顯示。
+      <section className="feed-capabilities" aria-label="行情來源與權限狀態">
+        <h3>行情來源與權限狀態</h3>
+        <p className="tiny muted-copy" data-testid="capabilities-unauthorized">
+          登入後即可查看各行情來源的即時性與交易權限。
         </p>
       </section>
     );
+
   return (
-    <section className="feed-capabilities" aria-label="行情來源能力">
-      <h3>行情來源能力</h3>
+    <section className="feed-capabilities" aria-label="行情來源與權限狀態">
+      <h3>行情來源與權限狀態</h3>
       {view.loading && (
         <p role="status" className="tiny">
-          載入來源能力…
+          正在讀取行情來源權限…
         </p>
       )}
       {view.state.phase === 'missing' && (
-        <p className="tiny" data-testid="capabilities-missing">
+        <p className="tiny muted-copy" data-testid="capabilities-missing">
           {view.state.message}
         </p>
       )}
@@ -109,8 +112,8 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
         // A refusal is a standing condition, not an alarm. It must not
         // take the alert role, which would compete with the alerts that
         // do need a reader's attention.
-        <p className="tiny" data-testid="capabilities-refused">
-          {view.state.message}；行情與 K 線不受影響。
+        <p className="tiny muted-copy" data-testid="capabilities-refused">
+          {view.state.message}；行情與走勢圖不受影響。
         </p>
       )}
       {sources.length > 0 && (
@@ -128,7 +131,7 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
                   <strong>{source.source}</strong>
                   <span className="pill gray">口徑 {coverage}</span>
                   <span
-                    className={`pill ${source.realtime ? '' : 'amber'}`}
+                    className={`pill ${source.realtime ? 'up' : 'amber'}`}
                     data-testid={`capability-latency-${source.source}`}
                   >
                     {delayText(source.realtime, source.delay_minutes)}
@@ -143,7 +146,7 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
                     role="alert"
                     data-testid={`capability-warning-${source.source}`}
                   >
-                    不可作為入場依據：這個來源只能供觀察，進場決策不能建立在它的報價上。
+                    不可作為入場依據：僅供觀察，不適用進場決策。
                   </p>
                 )}
                 {source.unavailable_reason !== undefined &&
@@ -152,18 +155,18 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
                       className="capability-unavailable"
                       data-testid={`capability-reason-${source.source}`}
                     >
-                      不可用原因：{source.unavailable_reason}
+                      權限限制：{source.unavailable_reason}
                     </p>
                   )}
                 {source.depth_levels !== undefined &&
                   source.depth_levels !== null && (
-                    <p className="tiny">
-                      深度檔數：{source.depth_levels}
+                    <p className="tiny muted-copy">
+                      盤口深度：{source.depth_levels} 檔
                       {source.latency_label ? ` · ${source.latency_label}` : ''}
                     </p>
                   )}
                 {source.checked_at && (
-                  <p className="tiny">量測時間：{source.checked_at}</p>
+                  <p className="tiny muted-copy">核對時間：{source.checked_at}</p>
                 )}
               </li>
             );
@@ -171,12 +174,12 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
         </ul>
       )}
       {sources.length === 0 && view.state.phase === 'ready' && (
-        <p className="tiny" data-testid="capabilities-empty">
-          尚未量測任何行情來源；未被探測過的來源不會出現在這裡。
+        <p className="tiny muted-copy" data-testid="capabilities-empty">
+          尚未量測任何行情來源；僅顯示已實際探測的來源。
         </p>
       )}
-      <p className="tiny">
-        口徑不同的來源，其量能指標（OBV／MFI／成交量均線）不可並列比較。
+      <p className="tiny muted-copy">
+        不同口徑來源的量能指標（OBV／MFI／成交量均線）不可並列比較。
       </p>
     </section>
   );

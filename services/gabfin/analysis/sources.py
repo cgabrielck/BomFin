@@ -21,9 +21,12 @@ from gabfin.contracts.market import Timeframe
 from gabfin.contracts.subscriptions import FeedCapabilities
 from gabfin.indicators.inputs import PriceBar
 
-#: The coverages the indicator contract accepts. A tape series written
+#: The venues the indicator contract accepts. A tape series written
 #: with anything else cannot be used to compute an indicator, because an
 #: indicator that does not name its venue is not comparable with anything.
+#:
+#: `massive` is deliberately absent: it is a vendor provenance rather
+#: than a venue, and a Massive series is not tied to any one of these.
 KNOWN_COVERAGES: frozenset[str] = frozenset({
     'iex', 'sip', 'futu_nasdaq_totalview', 'futu_arca',
 })
@@ -35,6 +38,13 @@ KNOWN_COVERAGES: frozenset[str] = frozenset({
 #: label the result with that venue. A Massive series may say `unknown`,
 #: or any other label that names no venue.
 UNVENUED_SOURCES: frozenset[str] = frozenset({'massive'})
+
+#: Every coverage the canonical contract accepts. The contract is the
+#: authority on what a computed indicator may be labelled with, so the
+#: reader uses it rather than a local list that could drift away from
+#: the contract. A vendor provenance counts: it names where the bars
+#: came from, which is what the indicator needs to say.
+ACCEPTED_COVERAGES: frozenset[str] = frozenset(SourceCoverage.__args__)
 
 
 class TapeBarSource(BarSource):
@@ -125,7 +135,7 @@ class TapeBarSource(BarSource):
         )
 
     def coverage_of(self, timeframe: Timeframe) -> SourceCoverage:
-        """The venue coverage the stored series was written with.
+        """The coverage the stored series was written with.
 
         A series written with a coverage the contract does not accept
         yields `unknown`, and the indicator plane then refuses to
@@ -137,7 +147,7 @@ class TapeBarSource(BarSource):
         except (FileNotFoundError, ValueError):
             return 'unknown'
         recorded = manifest.series.venue_coverage
-        return recorded if recorded in KNOWN_COVERAGES else 'unknown'
+        return recorded if recorded in ACCEPTED_COVERAGES else 'unknown'
 
 
 class FredMacroSource(MacroSource):

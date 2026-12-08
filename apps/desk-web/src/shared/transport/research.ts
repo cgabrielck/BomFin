@@ -40,6 +40,16 @@ export interface ResearchStatus {
   reason: string | null;
 }
 
+/**
+ * Where a research job was asked for.
+ *
+ * `manual` is the research centre: a person pressed the button.
+ * `chat` is the application assistant: the owner asked it a question
+ * and it started the research. The server decides which, so the
+ * browser only reads it.
+ */
+export type ResearchJobOrigin = 'manual' | 'chat';
+
 /** One research job, as the list and the create response describe it. */
 export interface ResearchJob {
   job_id: string;
@@ -51,6 +61,13 @@ export interface ResearchJob {
   instrument_id?: string;
   /** The reason a failed job failed, when the backend gives one. */
   reason?: string | null;
+  /**
+   * Where the job came from. A job with no origin on the wire reads
+   * as manual: that is the only surface that existed before the
+   * assistant could start one.
+   */
+  origin?: ResearchJobOrigin;
+  created_at?: string;
 }
 
 /** One finding of a role report, with the evidence it cites. */
@@ -261,6 +278,17 @@ function parseStatus(value: unknown): ResearchJobStatus {
     : 'queued';
 }
 
+/**
+ * Read the origin the server recorded.
+ *
+ * An origin outside the known set is read as manual, because an
+ * unknown label is not something the browser may act on. The server
+ * never writes one, so this is a tolerance rather than a decision.
+ */
+function parseOrigin(value: unknown): ResearchJobOrigin {
+  return value === 'chat' ? 'chat' : 'manual';
+}
+
 function parseJob(value: Record<string, unknown>): ResearchJob {
   return {
     job_id: textOf(value.job_id) ?? '',
@@ -269,6 +297,8 @@ function parseJob(value: Record<string, unknown>): ResearchJob {
     role: parseRole(value.role),
     instrument_id: textOf(value.instrument_id) ?? undefined,
     reason: textOf(value.reason),
+    origin: parseOrigin(value.origin),
+    created_at: textOf(value.created_at) ?? undefined,
   };
 }
 

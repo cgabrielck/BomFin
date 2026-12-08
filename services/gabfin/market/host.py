@@ -44,6 +44,60 @@ async def serve_market(market, sessions, factory, keys, *, heartbeat_timeout, re
             await watcher
 
 
+def capability_label(capabilities):
+    return capabilities.latency_label if capabilities is not None else 'unknown'
+
+
+@asynccontextmanager
+async def serve_dynamic_market(market, sessions, factory, keys, *, heartbeat_timeout, retry_delay,
+                               backfill_timeout, host='127.0.0.1', port=0, backfill=None,
+                               finished=None, event_sink=None, owner=None):
+    """Own the listener and one replaceable feed generation.
+
+    The listener outlives a generation. When the key set changes, the
+    old generation releases and a new one takes its place, but the
+    loopback stream keeps serving. A reader that was connected across
+    the change sees the epoch change and is told to take a fresh
+    snapshot, which is the only honest thing to do after a feed
+    replacement.
+
+    `owner` is an existing `GenerationOwner`. When it is given, this
+    host does not build a second one: there is exactly one owner of the
+    feed, and the host is only the listener around it.
+    """
+    from gabfin.market.generations import GenerationOwner
+
+    server = InternalMarketServer(market, sessions, host=host, port=port)
+    if owner is None:
+        owner = GenerationOwner(market=market, factory=factory,
+                                 heartbeat_timeout=heartbeat_timeout, retry_delay=retry_delay,
+                                 backfill_timeout=backfill_timeout, event_sink=event_sink)
+    stop = asyncio.Event()
+    await server.start()
+    try:
+        await owner.start(keys)
+    except Exception:
+        await server.close()
+        raise
+    async def observe():
+        try:
+            await stop.wait()
+        finally:
+            if finished is not None:
+                finished.set()
+    watcher = asyncio.create_task(observe())
+    try:
+        yield server.address, owner
+    finally:
+        stop.set()
+        market.disconnected('host_stopping')
+        await owner.shutdown()
+        try:
+            await server.close()
+        finally:
+            await watcher
+
+
 async def _run(args):
     from gabfin.api.sessions import SessionStore
     from gabfin.contracts.market import Instrument
@@ -66,7 +120,7 @@ async def _run(args):
         return MassiveQuoteAdapter(instrument_id=instrument.instrument_id, symbol=symbol)
     probe = factory()
     try:
-        await probe.capabilities()
+        capabilities = await probe.capabilities()
         # Configuration capability is not evidence of live market entitlement.
     finally:
         await probe.close()
@@ -78,7 +132,7 @@ async def _run(args):
                             max_attempts=None if args.serve else 1, finished=finished,
                             event_sink=ledger.append) as address:
         print(json.dumps(dict(status='listening', host=address[0], port=address[1], source='massive',
-                              entitlement='unverified')), flush=True)
+                              entitlement=capability_label(capabilities))), flush=True)
         # No implicit history proof: an unavailable backfill leaves gaps open.
         if args.serve:
             await finished.wait()

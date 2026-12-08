@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { PropsWithChildren } from 'react';
 import { ServerSession } from './ServerSession';
+import { ThemeProvider } from './ThemeContext';
 
 const client = new QueryClient({
   defaultOptions: {
@@ -16,7 +17,9 @@ const client = new QueryClient({
 export function Providers({ children }: PropsWithChildren) {
   return (
     <QueryClientProvider client={client}>
-      <ServerSession>{children}</ServerSession>
+      <ThemeProvider>
+        <ServerSession>{children}</ServerSession>
+      </ThemeProvider>
     </QueryClientProvider>
   );
 }

@@ -12,7 +12,7 @@ from gabfin.protocols import ManagedFeedAdapter
 
 class FeedSupervisor:
     def __init__(self, market, factory, keys, *, heartbeat_timeout, retry_delay, backfill_timeout,
-                 cleanup_timeout=130, event_sink=None):
+                 cleanup_timeout=130, event_sink=None, epoch=None):
         for value in (heartbeat_timeout, retry_delay, backfill_timeout, cleanup_timeout):
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 raise ValueError('Finite positive lifecycle limits required')
@@ -22,6 +22,10 @@ class FeedSupervisor:
         if not self._keys:
             raise ValueError('Explicit subscriptions required')
         self._source = market.snapshot().health.source
+        # Bind to the epoch this supervisor belongs to. If the market
+        # takes a new epoch while this supervisor is still collecting,
+        # the events it carries describe a feed that has been replaced.
+        self._epoch = epoch if epoch is not None else getattr(market, 'epoch', None)
         self._heartbeat_timeout = timedelta(seconds=heartbeat_timeout)
         self._retry_delay, self._backfill_timeout = retry_delay, backfill_timeout
         self._cleanup_timeout = cleanup_timeout
@@ -35,7 +39,7 @@ class FeedSupervisor:
         async for event in feed.events():
             if self._event_sink is not None:
                 await asyncio.to_thread(self._event_sink, event)
-            self.market.apply(event)
+            self.market.apply(event, epoch=self._epoch)
             if event.kind == 'quote':
                 self._cycle_quotes[event.instrument_id] = event.model_copy(deep=True)
 

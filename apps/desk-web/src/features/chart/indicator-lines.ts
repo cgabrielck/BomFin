@@ -1,4 +1,8 @@
 import type { IndicatorSeries } from '../../shared/contracts/generated';
+import type {
+  SwingIndicatorsResponse,
+  SwingSeriesKey,
+} from '../../shared/transport/strategies';
 
 /**
  * The indicator lines one chart draws.
@@ -13,10 +17,44 @@ import type { IndicatorSeries } from '../../shared/contracts/generated';
  * The panes an indicator line can live in.
  *
  * `price` shares the candle scale. `rsi` gets a pane locked to 0-100.
- * `macd` gets its own pane so a MACD reading is never stretched against
- * a price axis it has nothing to do with.
+ * `macd` is centred on zero, and `atr` has a separate volatility scale.
  */
-export type IndicatorPane = 'price' | 'rsi' | 'macd';
+export type IndicatorPane = 'price' | 'rsi' | 'macd' | 'atr' | 'rs';
+
+export type IndicatorPresetId =
+  | 'standard'
+  | 'jlaw_vcp'
+  | 'classic_trend'
+  | 'mean_reversion';
+
+export interface IndicatorPreset {
+  id: IndicatorPresetId;
+  label: string;
+  standardGroups: string[];
+  swingKeys: SwingSeriesKey[];
+}
+
+export const INDICATOR_PRESETS: readonly IndicatorPreset[] = [
+  { id: 'standard', label: '標準', standardGroups: [], swingKeys: [] },
+  {
+    id: 'jlaw_vcp',
+    label: 'JLaw 波段組',
+    standardGroups: [],
+    swingKeys: ['ema10', 'ema21', 'sma50', 'sma150', 'sma200', 'rs_vs_spy'],
+  },
+  {
+    id: 'classic_trend',
+    label: '經典趨勢組',
+    standardGroups: ['ATR14'],
+    swingKeys: ['sma200'],
+  },
+  {
+    id: 'mean_reversion',
+    label: '均值回歸組',
+    standardGroups: ['BOLL', 'RSI14'],
+    swingKeys: ['sma200'],
+  },
+] as const;
 
 /**
  * The indicator groups a chart can toggle.
@@ -42,26 +80,21 @@ export const INDICATOR_GROUPS: IndicatorGroup[] = [
   { label: 'VWAP', names: ['vwap'], pane: 'price' },
   { label: 'RSI14', names: ['rsi'], pane: 'rsi' },
   { label: 'MACD', names: ['macd', 'macd_signal', 'macd_histogram'], pane: 'macd' },
-  { label: 'ATR14', names: ['atr'], pane: 'price' },
+  { label: 'ATR14', names: ['atr'], pane: 'atr' },
 ];
 
-/**
- * The indicators that belong on their own scale rather than on the
- * price scale.
- *
- * RSI is bounded, MACD is centred on zero, and both are meaningless
- * drawn against a price. Putting them on the price pane would make the
- * chart wrong rather than merely crowded.
- */
+/** Indicators that use a scale separate from the price axis. */
 const PANE_BY_INDICATOR: Record<string, IndicatorPane> = {
   rsi: 'rsi',
   macd: 'macd',
   macd_signal: 'macd',
   macd_histogram: 'macd',
+  atr: 'atr',
   stochastic_k: 'macd',
   stochastic_d: 'macd',
   stochastic_j: 'macd',
   mfi: 'macd',
+  rs_vs_spy: 'rs',
 };
 
 /**
@@ -141,6 +174,41 @@ export function toLines(
     });
   }
   return lines;
+}
+
+export function swingToLines(
+  response: SwingIndicatorsResponse,
+  keys: readonly SwingSeriesKey[],
+): IndicatorLine[] {
+  if (!keys.length) return [];
+  const lines: IndicatorLine[] = [];
+  for (const key of keys) {
+    const rawSeries = response.series[key];
+    if (!Array.isArray(rawSeries) || rawSeries.length === 0) continue;
+    const byTime = new Map<number, { time: number; value: number; raw: string }>();
+    for (const point of rawSeries) {
+      if (point.value === null) continue;
+      const time = Date.parse(point.time) / 1000;
+      const value = Number(point.value);
+      if (!Number.isFinite(time) || !Number.isFinite(value)) continue;
+      byTime.set(time, { time, value, raw: point.value });
+    }
+    const points = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+    if (!points.length) continue;
+    lines.push({
+      indicator: key,
+      params: {},
+      pane: PANE_BY_INDICATOR[key] ?? 'price',
+      style: 'line',
+      points,
+      sourceCoverage: response.price_scale || response.timeframe || '1day',
+    });
+  }
+  return lines;
+}
+
+export function lineKey(line: IndicatorLine): string {
+  return `${line.indicator}:${JSON.stringify(line.params)}`;
 }
 
 /**

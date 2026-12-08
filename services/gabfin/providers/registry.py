@@ -56,6 +56,7 @@ class SourceProfile:
     #: Pools whose capacity is also bounded by the capability's
     #: `max_subscriptions`.
     maximum_pools: tuple[str, ...] = ()
+    option_cost_per_contract: bool = False
 
     def __post_init__(self):
         if not self.source or not self.namespace:
@@ -67,8 +68,6 @@ class SourceProfile:
         for asset_class, pool in self.pools.items():
             if not isinstance(asset_class, AssetClass) or not pool:
                 raise ValueError('Quota pools are named per asset class')
-        if len(set(self.pools.values())) != len(self.pools):
-            raise ValueError('Each asset class needs its own quota pool')
         for pool in self.maximum_pools:
             if pool not in self.pools.values():
                 raise ValueError('A maximum pool must be a used pool')
@@ -187,7 +186,9 @@ MASSIVE_PROFILE = SourceProfile(
     symbol_carries_market=False,
     accepts_equity=lambda symbol: bool(_MASSIVE_EQUITY.fullmatch(symbol)),
     accepts_option=lambda symbol: bool(re.fullmatch(r'O:[A-Z0-9]+[0-9]{6}[CP][0-9]{8}', symbol)),
-    pools={AssetClass.EQUITY: 'equity'},
+    pools={AssetClass.EQUITY: 'shared', AssetClass.OPTION: 'shared'},
+    maximum_pools=('shared',),
+    option_cost_per_contract=True,
 )
 
 

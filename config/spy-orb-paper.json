@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "strategy_version": "spy-orb-paper-v1",
+  "broker_environment": "alpaca_paper",
+  "symbol": "SPY",
+  "side": "long",
+  "session": "regular",
+  "timezone": "America/New_York",
+  "full_session_only": true,
+  "opening_range_start": "09:30",
+  "opening_range_end": "09:45",
+  "entry_end_exclusive": "11:00",
+  "exit_attempt_time": "15:50",
+  "bar_minutes": 1,
+  "max_quote_age_seconds": 2,
+  "max_spread_ratio": "0.0005",
+  "min_stop_distance_ratio": "0.002",
+  "max_stop_distance_ratio": "0.01",
+  "take_profit_r_multiple": "2",
+  "max_daily_entries": 1,
+  "whole_shares_only": true,
+  "add_to_position": false
+}

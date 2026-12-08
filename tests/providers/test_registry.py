@@ -102,11 +102,11 @@ def test_a_profile_needs_a_market_a_pool_and_a_distinct_pool_per_asset_class():
         SourceProfile(source='', namespace='x', markets=('US',), known_market_prefixes=('US.',),
                       symbol_carries_market=True, accepts_equity=lambda s: True,
                       accepts_option=lambda s: True, pools={AssetClass.EQUITY: 'one'})
-    with pytest.raises(ValueError):
-        SourceProfile(source='x', namespace='x', markets=('US',), known_market_prefixes=('US.',),
-                      symbol_carries_market=True, accepts_equity=lambda s: True,
-                      accepts_option=lambda s: True,
-                      pools={AssetClass.EQUITY: 'one', AssetClass.OPTION: 'one'})
+    profile = SourceProfile(source='x', namespace='x', markets=('US',), known_market_prefixes=('US.',),
+                            symbol_carries_market=True, accepts_equity=lambda s: True,
+                            accepts_option=lambda s: True,
+                            pools={AssetClass.EQUITY: 'one', AssetClass.OPTION: 'one'})
+    assert profile.pool_of(AssetClass.EQUITY) == profile.pool_of(AssetClass.OPTION) == 'one'
 
 
 def test_a_maximum_pool_must_be_a_pool_the_source_uses():
@@ -151,7 +151,7 @@ def test_the_planner_routes_an_massive_capability_to_an_massive_named_instrument
     result = plan_subscriptions(
         [demand], capability, InstrumentCatalog([record]), registry=default_registry(),
         as_of=NOW, session='regular', max_snapshot_age=timedelta(minutes=3),
-        budget=QuotaBudget({'equity': 1}, NOW),
+        budget=QuotaBudget({'shared': 1}, NOW),
         supported=[ChannelSupport('quote', asset_class='equity', session='regular')])
     assert result.apply_allowed and result.plan.accepted == (demand.key,)
 

@@ -67,6 +67,7 @@ class MarketCoordinator:
         self._position = MarketCursor(epoch=uuid4(), sequence=0)
         self._history = deque(maxlen=self._capacity)
         self._changed = asyncio.Event()
+        self._bound_epoch = None
         self._seen = OrderedDict()
         self._sequence_rules = {}
         self._sequences = SequenceTracker(self._capacity)
@@ -80,6 +81,76 @@ class MarketCoordinator:
 
     def now(self):
         return TypeAdapter(UtcTimestamp).validate_python(self._clock())
+
+    @property
+    def epoch(self):
+        """The epoch a producer must be bound to for its events to count.
+
+        A producer that captured an older epoch is describing a feed
+        that this coordinator has already replaced. Its observations
+        are history, not evidence about the current coverage.
+        """
+        return self._position.epoch
+
+    def bind_producer(self, epoch):
+        """Require every later admission to name this epoch.
+
+        A generation owner binds the coordinator to the epoch it is
+        opening. Once bound, an event that arrives without naming the
+        open epoch cannot be attributed to any producer, so it is
+        refused: an unbound event is not evidence about the feed that
+        is currently running.
+        """
+        if epoch != self._position.epoch:
+            raise ValueError('Producer bound to a stale epoch')
+        self._bound_epoch = epoch
+
+    def reconfigure(self, required_keys, *, instrument_ids=None):
+        """Adopt a new key set and start a new epoch.
+
+        A generation replacement changes what this coordinator is
+        responsible for. The old epoch's cursor cannot describe the new
+        coverage, so the epoch resets and every reader has to take a
+        fresh snapshot. Reusing the epoch would let a reader resume
+        across a change in what the feed is watching, which is exactly
+        the kind of quiet mismatch this coordinator exists to prevent.
+
+        The state that described the old coverage is dropped rather than
+        carried over: a quote for an instrument this coordinator no
+        longer owns is not evidence about the ones it does.
+        """
+        keys = tuple(SubscriptionKey.model_validate(key.model_dump(mode='python'))
+                     for key in required_keys)
+        if not keys or len({key.identity for key in keys}) != len(keys):
+            raise ValueError('A finite, unique key set is required')
+        ids = tuple(dict.fromkeys(key.instrument_id for key in keys))
+        if instrument_ids is not None:
+            declared = tuple(TypeAdapter(UUID).validate_python(value)
+                             for value in instrument_ids)
+            if not set(ids) <= set(declared):
+                raise ValueError('A required key names an undeclared instrument')
+            ids = declared
+        if len(ids) > 1000:
+            raise ValueError('A finite instrument set is required')
+        self._streams = {identifier: QuoteStream(identifier) for identifier in ids}
+        self._required_keys = {key.identity: key for key in keys}
+        self._required_channels = frozenset(key.channel for key in keys)
+        self._bars = {}
+        self._seen.clear()
+        self._sequences = SequenceTracker(self._capacity)
+        self._sequence_fault = False
+        self._position = MarketCursor(epoch=uuid4(), sequence=0)
+        self._history.clear()
+        self._changed = asyncio.Event()
+        # The previous producer's binding named the epoch that just
+        # closed. It cannot carry over: the new epoch needs its own.
+        self._bound_epoch = None
+        self._health = FeedHealth(schema_version='1.0', source=self._source, connected=False,
+                                  heartbeat_at=None, gap_pending=True)
+        self._gap = RecoveryGap(schema_version='1.0', gap_id=uuid4(), source=self._source,
+                                start=self.now(), reason='bootstrap_unverified')
+        self._publish()
+        return self._position.epoch
 
     def declare_sequence_rules(self, rules):
         declarations = tuple(SequenceRule.model_validate(rule.model_dump()) for rule in rules)
@@ -100,7 +171,24 @@ class MarketCoordinator:
         self._changed.set()
         return update.model_copy(deep=True)
 
-    def apply(self, event) -> list[MarketUpdate]:
+    def apply(self, event, *, epoch=None) -> list[MarketUpdate]:
+        """Admit an observation, unless its producer belongs to a past epoch.
+
+        The epoch is the fence between generations. When the coordinator
+        takes a new epoch it has replaced whatever was feeding it, and
+        an event that a replaced producer captured describes the old
+        coverage. Admitting it would put a stale quote into a snapshot
+        that claims to describe the new one, so it is refused without
+        touching dedup, sequence or stream state.
+
+        A bound coordinator refuses an event that names no epoch at
+        all: such an event cannot be attributed to the producer that
+        is currently running, so it is not evidence about it.
+        """
+        if self._bound_epoch is not None and epoch is None:
+            return []
+        if epoch is not None and epoch != self._position.epoch:
+            return []
         event = TypeAdapter(MarketEvent).validate_python(event.model_dump(mode='python'))
         if event.instrument_id not in self._streams or event.source != self._source:
             raise ValueError('Unregistered source/instrument')
@@ -246,7 +334,9 @@ class MarketCoordinator:
         if batch.mode == 'history' and not self._valid_history_rows(batch.events):
             return False
         for event in sorted(batch.events, key=lambda value: value.available_at):
-            self.apply(event)
+            # Recovery fills the current gap under the epoch that is
+            # open now, so it is admitted against that epoch.
+            self.apply(event, epoch=self._position.epoch)
         if batch.mode == 'quote_snapshot' and self._validated_quote_resync(batch.events, gap) is None:
             return False
         if batch.mode == 'history' and not self._verified_history(batch, gap):

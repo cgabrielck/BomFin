@@ -69,6 +69,7 @@ ROLE_TOOLS: Mapping[str, tuple[str, ...]] = {
     'discovery': ('resolve_symbols', 'read_observations', 'read_massive_snapshot'),
     'technical': ('read_bars', 'compute_indicators', 'read_quote_snapshot'),
     'portfolio': ('read_account', 'read_risk_limits'),
+    'postmortem': ('read_outcomes', 'read_wiki'),
 }
 
 # The provider may only ask for an empty argument object. Tool inputs are
@@ -207,7 +208,20 @@ class OpenAICompatibleModel:
     async def __call__(self, request: ModelRequest,
                        dispatch: Callable[[str, dict], Awaitable[Any]]) -> ModelReply:
         """Run one research turn, including any bounded tool round trips."""
-        tool_names = ROLE_TOOLS.get(request.role, ())
+        return await self.call_with_tools(request, dispatch,
+                                          ROLE_TOOLS.get(request.role, ()))
+
+    async def call_with_tools(self, request: ModelRequest,
+                              dispatch: Callable[[str, dict], Awaitable[Any]],
+                              tool_names: tuple[str, ...]) -> ModelReply:
+        """Run one turn offering exactly `tool_names` to the provider.
+
+        The research roles use `ROLE_TOOLS`; the chat surface has its own
+        tool set, which is why the surface is a parameter here rather
+        than only a role lookup. The caller still owns the dispatch
+        callback, and that callback remains the permission boundary: this
+        method decides only what the provider is told it may ask for.
+        """
         messages: list[dict[str, Any]] = [
             {'role': 'system', 'content': request.system},
             {'role': 'user', 'content': request.user},

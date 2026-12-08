@@ -86,17 +86,61 @@ class ScopedMarketConnection:
 
 
 class MarketGateway:
-    def __init__(self, connect, *, registered_keys, source, max_clients=8):
+    def __init__(self, connect, *, registered_keys, source, max_clients=8,
+                 max_registered_keys=64):
         keys = tuple(SubscriptionKey.model_validate(key.model_dump()) for key in registered_keys)
-        if not keys or len(keys) > 64 or len({key.identity for key in keys}) != len(keys):
+        if len(keys) > 64 or len({key.identity for key in keys}) != len(keys):
             raise ValueError('Finite unique registered market keys required')
         self.registered = {key.identity: key for key in keys}
         self._connect = connect
         self._capacity = TypeAdapter(PositiveCounter).validate_python(max_clients)
         if self._capacity > 64:
             raise ValueError('Market client capacity is bounded at 64')
+        self._max_registered = TypeAdapter(PositiveCounter).validate_python(max_registered_keys)
+        if self._max_registered > 256:
+            raise ValueError('Registered market keys are bounded at 256')
         self._source = TypeAdapter(OpaqueKey).validate_python(source)
         self._active, self._healthy = 0, True
+
+    @property
+    def registered_count(self) -> int:
+        return len(self.registered)
+
+    def register_keys(self, keys) -> tuple[SubscriptionKey, ...]:
+        """Accept keys the owner actually holds.
+
+        A browser cannot reach this. Only the owner's plan names the
+        keys it is prepared to serve, so this is where that plan meets
+        the read surface. The table is bounded so a broken owner cannot
+        grow it without limit.
+        """
+        values = tuple(SubscriptionKey.model_validate(key.model_dump()
+                                                       if isinstance(key, SubscriptionKey) else key)
+                       for key in keys)
+        if len({key.identity for key in values}) != len(values):
+            raise MarketUnavailable('Duplicate market key')
+        added = [key for key in values if key.identity not in self.registered]
+        if len(self.registered) + len(added) > self._max_registered:
+            raise MarketUnavailable('Registered market key capacity reached')
+        for key in added:
+            self.registered[key.identity] = key
+        return tuple(values)
+
+    def unregister_keys(self, keys) -> tuple[SubscriptionKey, ...]:
+        """Withdraw keys the owner released.
+
+        A key that was never registered is refused rather than ignored:
+        the owner's release and the owner's plan have to agree.
+        """
+        values = tuple(SubscriptionKey.model_validate(key.model_dump()
+                                                       if isinstance(key, SubscriptionKey) else key)
+                       for key in keys)
+        missing = [key for key in values if key.identity not in self.registered]
+        if missing:
+            raise MarketUnavailable('Unregistered market key')
+        for key in values:
+            self.registered.pop(key.identity, None)
+        return tuple(values)
 
     @classmethod
     def from_internal(cls, *, host, port, token, registered_keys, source, max_clients=8):

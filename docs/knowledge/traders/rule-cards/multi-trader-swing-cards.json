@@ -1,0 +1,429 @@
+[
+  {
+    "card_id": "jlaw.meta.multiple-edge-strong-trend",
+    "youtuber": "jlaw",
+    "category": "03-entry-exit-execution",
+    "title": "M.E.T.A. 多重優勢區：強勁趨勢＋至少三項共振",
+    "summary": "只在強勁趨勢中、至少三項獨立優勢重疊的價格區間進場，止損放在區間外側，並預先寫好洗盤後的重進計劃。",
+    "body": "強勁趨勢判定：放量大陽燭或裂口啟動、K 線實體少重疊、上漲量遠高於 50 日均量而回檔量縮至均量以下，拉回只到 10MA、最深 20MA，不觸及 50MA。一般趨勢反覆穿插均線、耗時較長，降低優先級。進場須至少三項獨立優勢落在同一區間，例如強勁趨勢背景、前高 Flip 成支撐的 Zone、10／20／50MA、量縮回測或假跌破後吞沒收回。支撐阻力視為區間，硬止損設於區間外側，初始風險理想 2–5%，上限 7–8%。單一理由（只見大陽燭、只碰均線、只破前高）不構成買點。首筆被掃損後，若跌破時量極低且數日內帶量收回支撐與 10／20MA，按預先寫好的重進計劃評估再入場。槓桿 ETF 的進出與止損以原指數 ETF 圖表為準。",
+    "trigger_tags": [
+      "jlaw_meta",
+      "multiple_edge",
+      "strong_trend",
+      "support_resistance_zone",
+      "role_reversal",
+      "shakeout_reentry"
+    ],
+    "red_flags": [
+      "共振優勢少於三項",
+      "回檔觸及 50MA 或回檔放量",
+      "止損設在支撐區內而非外側",
+      "結構止損距離超過 7–8% 上限"
+    ],
+    "source_video_ids": [
+      "vpKJoVtic_Y"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.meta.trendline-danger-point",
+    "youtuber": "jlaw",
+    "category": "02-chart-patterns-vcp",
+    "title": "兩點趨勢線、Danger Point 與 0–3 根 K 線假突破",
+    "summary": "兩個明確波段點即可畫線；觸線直入止損窄但失敗率高，優先等支撐確認後的回測，並以 0–3 根 K 線內收回判斷假突破。",
+    "body": "上升趨勢以兩個 Swing Low 畫 UTL、兩個 Swing High 畫 TRL；下降趨勢以兩個 Swing High 畫 DTL、兩個 Swing Low 畫 TSL。斜率越陡越脆弱，被測試到第 4–5 次效力明顯衰減，需按最新擺盪點微調並視為區間。模式 A（Danger Point）在低量觸及高週期趨勢線時進場，止損於線外 2–4%，報酬比佳但屬單一理由、逆小勢。模式 B（優先）等觸線反彈並升穿前一個短期 Lower High，再於低量回測 Breakout Level＋10／20MA＋UTL 重疊區進場。價格低量微穿趨勢線，並在 0–3 根 K 線內帶量收回，視為洗盤陷阱。多單到達 TRL 可趁強賣出大部分，餘倉以 Backstop 移動止賺。",
+    "trigger_tags": [
+      "jlaw_meta",
+      "trendline",
+      "danger_point",
+      "false_breakout",
+      "shakeout",
+      "sell_into_strength"
+    ],
+    "red_flags": [
+      "趨勢線已被測試四次以上仍當作強支撐",
+      "觸線當日放量長黑，或反彈首日大陽直衝",
+      "穿線後超過 3 根 K 線仍未收回",
+      "只憑單一趨勢線進場而無其他優勢"
+    ],
+    "source_video_ids": [
+      "zbb09zSKYts"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.meta.channel-2plus1-target",
+    "youtuber": "jlaw",
+    "category": "03-entry-exit-execution",
+    "title": "2+1 平行通道與 Short Edge 止盈區",
+    "summary": "趨勢成立後以 2+1 端點畫通道；通道頂與週線橫向阻力重疊時視為多單止盈區，前兩次預測觸點最可靠。",
+    "body": "上升通道須已出現 Higher High 且 Higher Low（下降通道則需 Lower High 且 Lower Low），否則不畫。以兩個 Swing Low 連成 UTL，平行推至中間一個 Swing High 得通道頂；下降通道反之。2+1 後預測的第 1、2 個觸點最準，第 3 次起遞減。通道頂須與左側橫向支撐阻力吻合，若要求價格先穿越多個未消化的套牢區才到達即屬不合理畫法。多單上漲至「通道頂＋TRL＋週線前浪底 Flip 阻力」重疊區時視為 Short Edge，分批或全數止盈，尤其微幅刺穿後即日掉頭。以收盤是否收回通道內判斷盤中 Overshoot。分析量能時剔除 3、6、9、12 月第三個星期五的異常巨量。",
+    "trigger_tags": [
+      "jlaw_meta",
+      "parallel_channel",
+      "profit_target",
+      "short_edge",
+      "sell_into_strength"
+    ],
+    "red_flags": [
+      "趨勢高低點尚未成立便畫通道",
+      "通道頂要求先穿越多個套牢區",
+      "第三次以上觸點仍當作精準目標",
+      "到達重疊阻力仍加倉追價"
+    ],
+    "source_video_ids": [
+      "BM3jm780w4Q"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.meta.ma-zone-layered-stop",
+    "youtuber": "jlaw",
+    "category": "03-entry-exit-execution",
+    "title": "SMA＋EMA 均線區間與雙層支撐止損",
+    "summary": "同週期 SMA 與 EMA 構成緩衝帶，止損放在整個多層支撐區外側；跨財報前利潤墊不足 8–10% 時先減倉。",
+    "body": "核心均線為 10／20／50／200MA，同時開啟同週期 SMA 與 EMA（例如 20SMA＋20EMA），把均線視為區間；必要時再看 63MA（季線）、150MA（30 週）、250MA（50 週）。均線不單獨構成買點，須疊加前日放量大陽後次日縮量拉回、DTL／UTL 支撐及前浪頂 Flip 等優勢。第一層 10MA M.E.T.A. 短暫失守、下探緊鄰的第二層 20EMA／20MA 屬常見現象，止損不可設在第二層之上，須放在整個支撐區外側。持倉跨財報前應有 8–10% 利潤墊，不足時先減倉。暴漲後橫盤 5–6 個月、未跌破 200MA 且區間波幅約 20–30%，按 Stage 2 再累積評估，而非直接判定 Stage 3。大盤遠高於 200MA 時才跌到 200MA 的弱勢股不買。",
+    "trigger_tags": [
+      "jlaw_meta",
+      "moving_average_zone",
+      "layered_stop",
+      "earnings_cushion",
+      "stage2_reset"
+    ],
+    "red_flags": [
+      "止損緊貼第二層支撐而被正常洗盤",
+      "利潤墊不足 8% 仍重倉跨財報",
+      "個股跌到 200MA 而大盤仍遠高於 200MA",
+      "只因觸碰均線便進場"
+    ],
+    "source_video_ids": [
+      "Q4Ersajf9qg"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.meta.profit-financed-risk",
+    "youtuber": "jlaw",
+    "category": "04-risk-position-sizing",
+    "title": "以已實現利潤融資風險與順逆手調注",
+    "summary": "每輪由零利潤保守起步，累積約 3% 組合回報後才以利潤墊承擔新倉總風險；轉為拉鋸市時即時縮注。",
+    "body": "年初或新週期假設尚無利潤，以標準小注碼試單。組合取得約 +3% 總回報後，以該利潤墊作為下一批新倉的最大總風險，目標是最壞情況只回吐利潤。累積較大領先後，才在頂級龍頭回測多重 M.E.T.A. 時考慮不超過 4% 帳戶風險的集中部位，止損仍放在結構外側。只有順手時加大注碼，連續失敗或轉為拉鋸立即 Cut Size。強單邊牛市偏向 Position Trading，拉鋸或跌市改以較短週期波段。指數遇前高阻力時，可研究「做多抗跌領頭羊＋沽空低量反抽的弱勢股」對沖。機械版本以統一倉位公式、每週只調整一次止損止賺，跌破止賺位或 10MA 才離場。本卡僅供研究，不構成下單授權。",
+    "trigger_tags": [
+      "jlaw_meta",
+      "profit_cushion",
+      "profit_financed_risk",
+      "cut_size",
+      "position_sizing",
+      "hedge"
+    ],
+    "red_flags": [
+      "未有已實現利潤便以本金承擔集中風險",
+      "單筆集中部位帳戶風險超過 4%",
+      "連續止損或拉鋸市仍維持大注碼",
+      "每日隨波動移動止損而非按計劃調整"
+    ],
+    "source_video_ids": [
+      "Q4Ersajf9qg"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "minervini.vcp.failure-reset-dryup",
+    "youtuber": "mark-minervini",
+    "category": "02-chart-patterns-vcp",
+    "title": "失敗重置 VCP 與右側極致量縮",
+    "summary": "大盤修正中樞軸失敗但結構未壞的強勢股保留觀察，待右側收緊且量縮至均量約一成時，以分批樞軸進場。",
+    "body": "強勢股或近期 IPO 在大盤修正期間構築首個 5–6 週基底，若被拖累出現樞軸失敗，但未破底且回檔逐次收斂，保留於核心觀察清單，不因先前停損而刪除。右側未出現窄幅橫盤與量縮前，禁止在基底中段猜底。量能檢驗：收緊日成交量降至 50 日均量約 10–15%，視為供給枯竭。右側小樞軸接近前高時可一次突破買入；若明顯低於前高，研究按 1/2（或 1/3）於小樞軸、1/4 於次高點、1/4 於基底高點分批建倉。正確突破應快速脫離成本；突破後未見推進並跌回基底，按停損處理。",
+    "trigger_tags": [
+      "minervini_sepa",
+      "vcp",
+      "failure_reset",
+      "volume_dry_up_ratio",
+      "staggered_entry",
+      "ipo_base"
+    ],
+    "red_flags": [
+      "右側尚未收緊便在基底中段提前買入",
+      "收緊日量能未明顯萎縮",
+      "回檔深度未逐次收斂或已破基底低點",
+      "突破後迅速跌回基底內"
+    ],
+    "source_video_ids": [
+      "YoI2frjWhxI"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "minervini.entry.turn-up-pyramid",
+    "youtuber": "mark-minervini",
+    "category": "03-entry-exit-execution",
+    "title": "拉回轉強才買與三段金字塔加碼",
+    "summary": "Stage 2 股拉回時等價格升穿前一日高點才進場，以週線量能標記確認賣壓真空，再沿 Low Cheat、Cheat、20MA 順勢加碼。",
+    "body": "前提：股價站穩上升中的 SMA200 並符合 SEPA Stage 2 趨勢樣板，熊市底部首波反彈不急追。拉回途中仍下跌時不掛限價接刀，待日線升穿前一日高點才建倉。賣壓真空檢驗：基底內下跌日量普遍低於均量；週線若出現帶量收跌週，計算收盤位置 (C − L) ÷ (H − L)，高於 0.5 視為承接週而非派發週。加碼順序：首倉於突破 Low Cheat 後縮量回測轉強；二倉於回測 Cheat 樞軸並出現內包轉強；三倉於回測上升 20MA 掉頭向上。波段常經 1–3 次自然拉回後成熟，第 2–3 次拉回後若加速上漲，研究趁強分批賣出。右側楔形上衝且未充分整理時不追。",
+    "trigger_tags": [
+      "minervini_sepa",
+      "pullback_turn_up",
+      "pyramiding",
+      "selling_vacuum",
+      "close_location_value",
+      "natural_reactions"
+    ],
+    "red_flags": [
+      "拉回仍在下跌便預先接刀",
+      "基底內出現高於均量的長黑下跌日",
+      "股價低於下降中的 SMA200",
+      "在虧損部位而非獲利部位上加碼"
+    ],
+    "source_video_ids": [
+      "VXM0QbEgziE"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "minervini.risk.expectancy-turnover",
+    "youtuber": "mark-minervini",
+    "category": "04-risk-position-sizing",
+    "title": "3:1 不對稱盈虧比與優勢周轉率",
+    "summary": "以平均盈利約三倍於平均虧損建立正期望值，偏好可重複的 15–20% 波段複利，而非等待單筆翻倍。",
+    "body": "來源描述長期勝率約 45–50%，基準為平均獲利約 +15%、平均停損約 −5%（3:1）。勝率 40% 時，每百筆總獲利 600% 對總虧損 300%，盈虧因子仍約 2.0。停損須同時鎖定最大下行，又避免過窄而被正常噪音洗出。複利比較：4 次 +20% 約為 +107%，高於 1 次 +100%，且等待時間與回吐風險較低。獲利到達約 3R–4R 且動能放緩時，研究鎖利並把資金輪動至剛完成收緊突破的標的。來源數字為講者自述，須以 GabFin 自身成交、費用及滑價重算後才可作為假設。",
+    "trigger_tags": [
+      "minervini_sepa",
+      "risk_reward",
+      "expectancy",
+      "edge_turnover",
+      "optimum_gain"
+    ],
+    "red_flags": [
+      "平均虧損接近或大於平均獲利",
+      "停損過窄導致頻繁被噪音洗出",
+      "以單筆翻倍為目標而長期鎖死資金",
+      "未扣除費用與滑價便計算期望值"
+    ],
+    "source_video_ids": [
+      "JcFbWRs1myU"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "minervini.regime.crash-cash-oversold-trap",
+    "youtuber": "mark-minervini",
+    "category": "05-market-regime-breadth",
+    "title": "放量出貨、三均線破位與超賣不恐慌陷阱",
+    "summary": "指數放量下跌、連破 50／150／200 日線並出現整輪牛市最大週跌幅時，讓停損把組合帶回現金；超賣但無恐慌時不抄底。",
+    "body": "警報一：前 1–2 週主要指數出現成交量膨脹的下跌日，持倉陸續觸發緊密停損，順勢退回高現金，不等指數跌破 200MA 才處理。警報二：NYSE Composite、Russell 2000 等廣泛指數依序跌破 SMA50、SMA150、SMA200。警報三：週線出現本輪牛市以來最大單週跌幅，領導股普遍破位。警報四：McClellan Oscillator 或 NYSE TICK 落入極端超賣，但市場情緒仍期待反彈而非恐慌投降，此時禁止超賣抄底策略。結構受損後，多頭策略暫停至市場重新築底；無量反彈不視為做多買點。來源核心是停損紀律，而非預測崩盤時點。",
+    "trigger_tags": [
+      "minervini_sepa",
+      "crash_warning",
+      "distribution_day",
+      "oversold_trap",
+      "cash_position",
+      "market_breadth"
+    ],
+    "red_flags": [
+      "指數連破三條均線仍逢低加倉",
+      "以超賣讀數作為唯一買入理由",
+      "持倉已觸停損仍等待反彈",
+      "最大週跌幅後把無量反彈當新升浪"
+    ],
+    "source_video_ids": [
+      "VWQVG4lAIN0"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "qullamaggie.ep.catalyst-gap",
+    "youtuber": "qullamaggie",
+    "category": "01-stock-selection",
+    "title": "Episodic Pivot 催化劑跳空篩選",
+    "summary": "以重大催化劑帶動的 +7.5% 以上強勢跳空、今日高點高於昨日高點與足夠流動性篩出 EP，再以日線條件確認。",
+    "body": "來源 EP 掃描：當日漲幅 ≥ +7.5%、High > High[1]（排除前日重挫後的內包反抽），並按資金規模設成交額門檻；常駐掃描器控制在 3–4 組以內。母池可用股價 ≥ US$1、平均量 ≥ 40,000 股、成交額 ≥ US$1.5M、ADR%(20) ≥ 2.2%；大資金版本提高至成交額 ≥ US$60M、ADR ≥ 2.4%。優質催化為財報營收與 EPS 超預期並上調指引，跳空突破 6–12 個月以上橫盤大基底或 IPO 首個基底。來源以開盤 5–10 分鐘量追平全日均量確認；GabFin 日線研究改用全日相對量與收盤位置近似，不可假設盤中成交。沒有重大催化的旗形不算 EP；連續第三次財報跳空延續機率較低。",
+    "trigger_tags": [
+      "qullamaggie",
+      "episodic_pivot",
+      "earnings_gap",
+      "catalyst",
+      "adr_filter",
+      "gap_up"
+    ],
+    "red_flags": [
+      "無重大催化劑的普通跳空",
+      "ADR% 低於約 1.4% 的慢股",
+      "連續第三次財報跳空",
+      "成交額不足以承受滑價",
+      "只有日線資料卻以盤中量能條件回測"
+    ],
+    "source_video_ids": [
+      "yn2pIMXdFg8",
+      "KciAjkEFA6s",
+      "nm8iNDjHRoE"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "qullamaggie.flag.20ma-tight-breakout",
+    "youtuber": "qullamaggie",
+    "category": "02-chart-patterns-vcp",
+    "title": "沿上升 20MA 的緊縮旗形突破與分批鎖利",
+    "summary": "強勢成長股沿上升 20MA 走高後窄幅整理、低點墊高，放量突破才研究進場；停損守結構低點，急漲分批鎖利，餘倉移動停損。",
+    "body": "結構：強勢板塊成長股沿上升 20MA 推進，之後數週至數月窄幅橫盤、低點逐步墊高，或形成高窄旗形。否決：連漲約 6 日未收緊，或旗形仍遠離 20MA，等待 20MA 追上；ADR 過低的慢股剔除；買入落後股前先檢查產業 ETF 與龍頭是否已過度延伸。停損設在最近有效 Higher Low 下方，避免突破後短暫縮回便以成本附近的心理微停損出場。多單在急漲時趁強分批減倉，剩餘核心部位以移動停損持有數週至數月。大盤經 10–28% 修正後，若領導股開始從緊縮旗形突破，研究逐步提高曝險；連續 4–5 個交易日突破失敗與停損集中時，研究將多頭曝險減半。",
+    "trigger_tags": [
+      "qullamaggie",
+      "flag_breakout",
+      "high_tight_flag",
+      "20ma_trend",
+      "partial_profit",
+      "trailing_stop"
+    ],
+    "red_flags": [
+      "旗形遠離 20MA 尚未收斂",
+      "連續上漲多日而無整理",
+      "產業 ETF 已過度延伸時買落後股",
+      "突破失敗集中出現仍維持曝險",
+      "停損放在無結構意義的成本價附近"
+    ],
+    "source_video_ids": [
+      "KciAjkEFA6s",
+      "yn2pIMXdFg8",
+      "wjqH-payJz0",
+      "pNWdgezy2VA"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "traderlion.leadership.rs-line-accumulation",
+    "youtuber": "traderlion",
+    "category": "01-stock-selection",
+    "title": "RS 線領先創高與機構吸籌足跡",
+    "summary": "修正期優先追蹤回檔最淺、RS 線先於股價創新高、大盤見底後最快重返新高的股票，並以放量突破與連續上漲日確認吸籌。",
+    "body": "修正期篩選：股價距 52 週高點 ≤25%；大盤跌破 200MA 時個股橫盤抗跌、守住 50MA／200MA；RS 線在股價突破前先創新高（部分軟體以藍點標示，此名稱非來源原文）；大盤見底後約 10–18 個交易日內重返新高；近期 IPO 首個基底優先。吸籌足跡：過去 15 個交易日中至少 12 日收漲（David Ryan Ants）；Stage 2 突破量 ≥ 過去 30 日均量 2 倍，3 倍更佳，且所屬板塊同步領漲。乾淨基底須先完成 Stage 1 築底，且 200MA 已靠近箱頂。觀察名單分 Predictive、Off the Lows、Confirming 三批；Follow-Through Day 必須配合已收緊的 VCP 突破才進場。來源未提及 Pocket Pivot，日線量能代理見 uspa.orderflow.daily-proxy。",
+    "trigger_tags": [
+      "traderlion",
+      "relative_strength",
+      "rs_line_new_high",
+      "rs_blue_dot",
+      "accumulation",
+      "breakout_volume",
+      "follow_through_day"
+    ],
+    "red_flags": [
+      "距高點逾 25% 的深跌股",
+      "RS 線未創新高或落後股價",
+      "突破量低於 30 日均量兩倍",
+      "200MA 仍遠高於箱頂便提前抄底",
+      "只有 Follow-Through Day 而無收緊基底突破"
+    ],
+    "source_video_ids": [
+      "M_tD6X0CSOI",
+      "xRUVtA5lWVM"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "traderlion.exit.21ema-two-close",
+    "youtuber": "traderlion",
+    "category": "03-entry-exit-execution",
+    "title": "21 EMA 波段導航與兩次收盤跌破出場",
+    "summary": "以上升 21 EMA 定義多頭，在貼近 21 EMA 的縮量平台或破底翻進場；均線高於成本後改以兩次決定性收盤跌破出場。",
+    "body": "體制：價格位於上升 21 EMA 之上為多頭；位於下降 21 EMA 之下不做多；反覆穿越走平的 21 EMA 視為震盪，等待帶量重新站穩。三種進場：基底右側貼近 21 EMA 的量縮窄幅平台向上突破；上升途中縮量回靠 21 EMA，盤中微穿後收回（Undercut & Reclaim）或內包週向上突破；下跌結束後首次帶量躍過 21 EMA 並縮量回測守穩（Wedge Pop）。初始停損設於緊縮區低點下方；21 EMA 升至成本之上後改由 21 EMA 保護，出現 2 次決定性收盤跌破才清倉。另監控 (Close − EMA21) ÷ EMA21，達該股歷史乖離極值（大型股約 +20%，高 ADR 股約 +30–50%）時研究減倉 1/3–1/2，並拒絕在該區追高。",
+    "trigger_tags": [
+      "traderlion",
+      "21ema",
+      "undercut_and_rally",
+      "trailing_stop",
+      "extension_from_ma",
+      "sell_into_strength"
+    ],
+    "red_flags": [
+      "價格位於下降中的 21 EMA 之下仍做多",
+      "單日盤中刺穿即恐慌出場",
+      "乖離 21 EMA 已達歷史極值仍追價",
+      "股票明顯更尊重 50 SMA 卻硬套 21 EMA"
+    ],
+    "source_video_ids": [
+      "NOJSInh0mNA"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "traderlion.sizing.staircase-edge-stacking",
+    "youtuber": "traderlion",
+    "category": "04-risk-position-sizing",
+    "title": "階梯式注碼、優勢疊加與二換一換馬",
+    "summary": "淨值曲線向下時不加大倉位；連勝才升階，連敗或回撤即砍半再砍半，並按獨立優勢數量與已實現利潤決定注碼。",
+    "body": "倉位上限按交易者階段：新手 8–10%、過渡期 12–15%、成熟期 20–30%，持股少於 10 檔。升階：連續 2–3 筆獲利或淨值重返前高，才把下一筆上調一級。降階：淨值自高點回撤逾 5–10%，或連續 3–4 筆停損，單筆試倉降至標準的 1/2、1/4，嚴重時 1/8 至 1/16。優勢疊加：大盤順風、RS 線領先創高、巨量突破、板塊領漲；只有一項用基礎倉，三項以上才可用階段上限。新增部位前計算「所有持倉同時打到停損」的最壞回撤；已實現利潤可承擔新風險，未實現浮盈在系統性回檔時可能同步回吐。二換一：兩檔未觸停損但滯漲的持倉各賣一半，換入一檔新突破的完整部位，總曝險不增加。",
+    "trigger_tags": [
+      "traderlion",
+      "staircase_sizing",
+      "edge_stacking",
+      "two_for_one",
+      "worst_case_risk",
+      "position_sizing"
+    ],
+    "red_flags": [
+      "淨值曲線向下仍加大單筆倉位",
+      "連續 3–4 筆停損後維持標準注碼",
+      "以未實現浮盈支撐新倉風險",
+      "只有單一優勢卻使用最高倉位"
+    ],
+    "source_video_ids": [
+      "RGpQXvvULFI",
+      "C9Pvd9UD0jM"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "quant.meanrev.rsi2-sma200-gate",
+    "youtuber": "quant-swing-balance",
+    "category": "03-entry-exit-execution",
+    "title": "SMA200 體制閘門下的 RSI(2) 短線拉回",
+    "summary": "只在 SPY 收盤高於 SMA200 時承接極短線超賣，反彈過前日高點或 RSI 回升即出場，並配合時間止損與單一策略限制。",
+    "body": "共通閘門：日線 Close > SMA(200)。R3：RSI(2) 連續 3 日下降且當日 < 20（來源：94 筆、勝率 88%、平均 +1.16%、曝險約 4.57%）。Double 5：收盤創 5 日新低進場、創 5 日新高出場。%B(5, 2) 連續 3 日 < 0.2 僅 55 筆，樣本偏少。RSI(5) < 30 進、> 50 出。常見出場為 Close > High[1]，或持有滿 5 日時間出場。六套同質策略疊加未改善分散，只選一套與趨勢突破策略共享閒置現金。來源回測標的為 SPY 等指數 ETF；單一個股可能因財報永久破底，不可沿用無硬停損的做法。本卡與 Stage 2 波段卡屬不同機制，結論待 GabFin 訓練窗獨立驗證，不得動用最終保留集調參。",
+    "trigger_tags": [
+      "quant_strategies",
+      "rsi2_pullback",
+      "mean_reversion",
+      "sma200_regime",
+      "time_stop"
+    ],
+    "red_flags": [
+      "SPY 收盤低於 SMA200 仍執行抄底",
+      "把指數 ETF 規則套到無停損的單一個股",
+      "同時疊加多套高度相關的均值回歸策略",
+      "超過時間止損仍未反彈卻繼續持有"
+    ],
+    "source_video_ids": [
+      "gX8FjjKR7ec",
+      "UkoTdKV65yk"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "quant.validation.sealed-holdout-haircut",
+    "youtuber": "quant-swing-balance",
+    "category": "04-risk-position-sizing",
+    "title": "封存樣本外驗證與期望值打折",
+    "summary": "驗證期排名第一不代表可用；先凍結機制多樣的候選再開啟封存樣本，並按樣本外打折後的期望值設定風險預算。",
+    "body": "來源審計 510 個獨立指標，184 個通過驗證期；開啟 2019/12–2026/09 封存區間前凍結 5 個不同機制的候選。驗證期 Profit Factor 5.75 的 Keltner Channel 在 3／5／10／20 日持有期轉負；Fisher Transform 中位 PF 由逾 4.0 降至約 1.24；只有 +DI 在 1–20 日五個持有期維持正報酬。治理規則：同一指標的參數變體不算獨立策略；同時檢驗多個不重疊持有期並扣除成本；樣本外失效即不配置資金。風險預算按樣本外打折後的期望值計算，不用排行榜數字。動能輪動參數應在 1–12 個月內穩健，只在單一回顧期有效視為過擬合；歷史最大回撤不是未來上限。外部規則一律標記 extracted_unverified，主觀形態卡同樣需要樣本數與回撤檢驗。",
+    "trigger_tags": [
+      "quant_strategies",
+      "out_of_sample",
+      "sealed_holdout",
+      "overfitting",
+      "sample_size",
+      "drawdown_realism"
+    ],
+    "red_flags": [
+      "以回測排行榜第一名直接配置資金",
+      "把同一指標的參數變體當作獨立驗證",
+      "開啟最終封存區間後再更換候選",
+      "只在單一持有期或回顧期有效",
+      "樣本數過少卻宣稱高勝率"
+    ],
+    "source_video_ids": [
+      "3Q9Be3jMArM",
+      "_QN7zq1-elU",
+      "gX8FjjKR7ec"
+    ],
+    "verification_status": "extracted_unverified"
+  }
+]

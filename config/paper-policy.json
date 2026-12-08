@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "version": "paper-risk-2026-11-30-v1",
+  "allowed_strategies": [],
+  "allowed_sessions": [],
+  "allowed_assets": ["equity"],
+  "risk_bounds": {
+    "per_trade_risk": "0.0025",
+    "daily_loss": "0.01",
+    "runtime_drawdown": "0.05",
+    "gross_exposure_leverage": "1",
+    "missing_data_policy": "halt_entries"
+  },
+  "approval_hash": null,
+  "approved_at": null,
+  "status": "draft"
+}

@@ -108,6 +108,7 @@ test('a technical research run shows a report bound to a real snapshot and a rea
 
   // The snapshot metadata travels with the conclusion, so a reader can
   // see what the conclusion was allowed to see.
+  await page.getByTestId('research-snapshot').getByText('查看資料快照編號', {exact:true}).click();
   const snapshotId = await page.getByTestId('research-snapshot-id').innerText();
   expect(snapshotId).toMatch(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
@@ -124,6 +125,7 @@ test('a technical research run shows a report bound to a real snapshot and a rea
   const evidence = page.getByTestId('research-role-technical').locator(
     '[data-testid^="research-evidence-"]',
   );
+  await page.getByTestId('research-role-technical').locator('.research-evidence > summary').first().click();
   await expect(evidence.first()).toBeVisible();
   const evidenceText = await evidence.first().innerText();
   expect(evidenceText).toMatch(
@@ -228,6 +230,7 @@ test('a whole-graph run renders all three roles and their durable audit verdicts
   for (const role of ['discovery', 'technical', 'portfolio']) {
     await expect(page.getByTestId(`research-role-${role}`)).toBeVisible();
   }
+  await page.getByTestId('research-snapshot').getByText('查看資料快照編號', {exact:true}).click();
   const snapshotId = await page.getByTestId('research-snapshot-id').innerText();
   const { checks } = await research.command('checks', { snapshot_id: snapshotId });
   const records = checks as Array<{ role: string; execution_result: string }>;
@@ -249,6 +252,7 @@ test('the audit trail in the durable store agrees with what the browser shows', 
     timeout: 30_000,
   });
 
+  await page.getByTestId('research-snapshot').getByText('查看資料快照編號', {exact:true}).click();
   const snapshotId = await page.getByTestId('research-snapshot-id').innerText();
   const { checks } = await research.command('checks', { snapshot_id: snapshotId });
   const records = checks as Array<{

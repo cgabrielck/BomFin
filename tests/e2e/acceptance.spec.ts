@@ -7,7 +7,7 @@ async function save(name:string,value:unknown){await mkdir(folder,{recursive:tru
 
 test('keyboard dialog escape restores focus and search remains usable',async({page})=>{
   await page.goto('/');
-  const research=page.getByRole('button',{name:/期權研究/});await research.focus();await page.keyboard.press('Enter');
+  const research=page.getByRole('button',{name:'＋ 分析清單',exact:true});await research.focus();await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog')).toBeVisible();await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).not.toBeVisible();await expect(research).toBeFocused();
   await page.getByRole('searchbox').focus();await page.keyboard.type('MSFT');
@@ -67,7 +67,7 @@ test('desktop cached navigation and initial content timing are recorded',async({
   test.setTimeout(60000);await page.setViewportSize({width:1440,height:1000});
   const initial:number[]=[],navigation:number[]=[];
   for(let index=0;index<20;index++){
-    await page.goto('/');await expect(page.getByRole('heading',{name:'值得留意的下一步。'})).toBeVisible();
+    await page.goto('/');await expect(page.getByRole('heading',{name:'市場總覽'})).toBeVisible();
     initial.push(await page.evaluate(()=>performance.now()));
   }
   for(const symbol of ['MSFT','NVDA']){await page.goto('/#stock/'+symbol);await expect(page.getByTestId('last-price')).not.toHaveText('—');}

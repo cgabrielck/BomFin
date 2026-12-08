@@ -155,6 +155,10 @@ export function useResearchView(
                   ...job,
                   status: detail.status,
                   snapshot_id: detail.snapshot_id,
+                  // The origin travels with the job. The server owns
+                  // it, and the detail read is as authoritative as the
+                  // list read.
+                  origin: detail.origin ?? job.origin,
                 }
               : job,
           ),
@@ -238,10 +242,19 @@ export function useResearchView(
     setProblem(null);
   }, []);
 
+  // Open the newest successful report for this instrument without starting
+  // another paid job. A manual selection remains selected until reset.
+  useEffect(() => {
+    if (!enabled || !instrumentId || watched || active) return;
+    const latest = jobs.find(job => job.status === 'completed'
+      && (!instrumentId || !job.instrument_id || job.instrument_id === instrumentId));
+    if (latest) setWatched(latest.job_id);
+  }, [enabled, instrumentId, jobs, watched, active]);
+
   return {
     phase,
     loading: phase.phase === 'loading',
-    jobs,
+    jobs: jobs.filter(job => !instrumentId || !job.instrument_id || job.instrument_id === instrumentId),
     active,
     submitting,
     problem,
@@ -300,5 +313,62 @@ export function roleLabel(role: ResearchRole | null): string {
       return '投資組合';
     default:
       return '全流程';
+  }
+}
+
+/**
+ * Why the research plane cannot run, in the reader's words.
+ *
+ * The server sends a stable reason token. A token is not an
+ * explanation: `budget_not_configured` tells a reader nothing they can
+ * act on, and it says nothing about whether the model itself is set.
+ * Each token therefore maps to a sentence that names the piece that is
+ * actually missing.
+ *
+ * The distinction that matters most: a budget refusal means the model
+ * *is* configured and an owner has not approved a spend cap. Reporting
+ * that as "the AI is not configured" blames the wrong thing and hides
+ * the one action that would fix it. An unknown token is shown as
+ * itself rather than guessed at.
+ */
+export function unconfiguredReasonText(reason: string | null): string {
+  switch (reason) {
+    case 'budget_not_configured':
+      return '研究模型已設定，但尚未設定模型預算授權，因此不會呼叫模型。';
+    case 'cap_not_configured':
+      return '研究模型已設定，但尚未批准每月預算上限，因此不會呼叫模型。';
+    case 'price_unknown':
+      return '研究模型已設定，但價格表未涵蓋這個模型，因此不會呼叫模型。';
+    case 'model_not_configured':
+      return '尚未設定研究模型的供應商，現在無法執行研究。';
+    case 'capture_not_configured':
+      return '研究模型已設定，但缺少行情與歷史資料來源，因此無法產生快照。';
+    case 'no_instruments':
+      return '目前沒有可研究的標的，先選一檔股票才能發起研究。';
+    default:
+      return reason
+        ? `研究服務尚未就緒（原因：${reason}）。`
+        : '伺服器沒有設定研究模型，現在無法執行研究。';
+  }
+}
+
+/**
+ * The short label the readiness badge shows.
+ *
+ * A budget refusal is deliberately *not* reported as "AI 未配置": the
+ * model is set, and the badge would be describing the wrong thing.
+ */
+export function unconfiguredBadgeText(reason: string | null): string {
+  switch (reason) {
+    case 'budget_not_configured':
+    case 'cap_not_configured':
+    case 'price_unknown':
+      return '預算未批准';
+    case 'capture_not_configured':
+      return '資料來源未接通';
+    case 'no_instruments':
+      return '沒有可研究標的';
+    default:
+      return 'AI 未配置';
   }
 }

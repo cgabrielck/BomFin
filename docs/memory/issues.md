@@ -1,5 +1,22 @@
 # Known issues
 
+- 2026-12-05 **`/v1/account` 在 publisher 持寫鎖時回 500**（已修，RED→GREEN）。根因：`DeskBridge.snapshot` 每次 GET 都開 `BEGIN IMMEDIATE`、在 GET 內重建 `AccountObservationStore` DDL、再用 `BEGIN IMMEDIATE` 讀 observation，共搶三次寫鎖；publisher 持寫交易時讀取等 `timeout=5` 後拋 `database is locked` → 500。修法與證據見 [execution](execution.md) 與 [D016](decisions.md#d016--共享桌面庫的讀路徑不得取寫鎖)。實測：修前 5.48s 失敗、修後 0.03s 成功；端對端 20 次真實 GET 全部 200。
+
+- 2026-12-06 研究中心預算啟用、production 快照及模型重複讀取超限已修；正式 AAPL 三角色完成，驗證與限制由 [execution](execution.md) 最新條目擁有。未配置部署仍保留拒絕消費及明確預算提示。
+
+- 2026-12-04 統一 loader／bootstrap、唯讀 account publisher 與控制連線／期限已實作；現場 paper 設定可載入，`broker_observation.quality=fresh`，executor quality 仍 unavailable，控制不可因此獲授權。驗證進度見 execution。
+
+- 2026-12-04 研究 production composition 兩項缺陷已修並有 RED→GREEN 證據：capture 注入可信來源、日曆增量刷新、portfolio 缺證據改為 gap 而不抹掉其他角色、指標改用 Massive vendor provenance（canonical `SourceCoverage` 新增 `massive`）。`scripts/desk-server.py` 已注入 calendar／account／limits／quote／observations；真實模型全流程已於 2026-12-06 驗證，見 execution。
+
+- 2026-12-04 Task3 接線後再修兩項 production 缺陷（皆有 RED→GREEN 證據，範圍限 `services/gabfin/research/directory_capture.py`）：
+  - **quote 來源簽章不符**：主代理的 `research_quote(identity)` 吃 instrument id，但 `SnapshotCapture._read_quote()` 以**零參數**呼叫 `self._quote()`，故直接 `TypeError` → `CaptureError('The quote source could not be read')`，整個 capture 失敗。已加 `_bind_quote(source, instrument_id)`：以 `inspect.signature` 判斷，剛好一個 positional 參數就綁成 `lambda: source(instrument_id)`，零參數原樣使用，其餘（多參數／keyword-only／非 callable）不猜。已驗邊界：1-arg、0-arg、default-arg、bound method（`self` 已綁）、2-arg、kwonly、None、非 callable。
+  - **交易日曆在生產被整個丟掉**：`_calendar_from` 對 `sessions_in_range` 請求 `today ± 730 天`，但 `exchange_calendars` 的 XNYS 最後 session 是 **2027-12-03**，故 `end=2028-12-03` 觸發 `DateOutOfBounds`；被 `except Exception` 吞掉 → 回傳 `None` → 生產永遠報 `history_calendar_unavailable`、finalized-session 增量刷新從未執行。已修：優先讀日曆**自己發布**的 `sessions` 清單（XNYS 實測 5282 sessions／2006-12-04→2027-12-03／34.2ms）；沒有則改以 `first_session`／`last_session` 夾住視窗，視窗被拒則逐步收窄再逐步放寬以逼近日曆真實邊界（1 天步幅，避免跨過最後 session）。實測 2026-12-05(六)→2026-12-04、2026-12-07(一)→2026-12-07、2026-11-26(感恩節)→2026-11-25。
+  - **注意**：`exchange_calendars` 的 `sessions_in_range` 回傳 pandas `DatetimeIndex`，其 truth value 未定義，舊式 `labels or ()` 會拋 `ValueError`；已改以 `_labels_of()` 轉 list。
+
+- 2026-12-04 `tests/gabfin/test_chat_u13.py`、`test_research_budget_service.py`、`execution/test_desk_api.py` 曾有 flaky：同一份未變程式碼連跑三次失敗數為 2→1→1，且失敗的測試名稱每次不同（`/v1/controls` 回 503 而非 403、budget `budget_exhausted`、chat 回 `report='not-read'`）。症狀在 controls／executor／chat 範圍。2026-12-04 Task8 收尾時以 `-p no:randomly` 確定性順序跑完整 `tests/` 得 **2480 passed／0 失敗**；其後再跑完整套件則見 `test_massive_tape.py`（另一代理改 `analysis/sources.py`／`storage/tape.py`）、`research/test_directory_capture_production.py`（另一代理改 `research/capture.py`）、`execution/test_orb_setup.py` 與 `test_universe_composition.py`（另一代理新建的 `strategies/orb.py`／`universe/{composition,discovery,scheduler}.py`）失敗；**失敗數在 4→1 間漂移、且各檔單獨重跑即通過**；當時存在並行改檔，但這些症狀本身不足以證實所有失敗都由並行修改造成，也不足以排除產品缺陷。定位到根因前不宣稱已修；判讀全庫結果時須先確認失敗檔不屬自己範圍，並以自己範圍單獨重跑為準。
+
+- 2026-11-29 完整回歸的 `test_feed_runner.py::test_timeout_kills_and_reaps` 曾於 Windows 清除 `gabfin-quote-*` temp 目錄拋 WinError 32。單獨重跑及最終完整 1953 項均通過；根因未確認，未改 runner，不視為已修復。證據數字由 execution 擁有。
+
 - Static code findings and evidence are owned by the canonical
   [design](../superpowers/specs/2026-11-25-gabfin-system-design.md), section 3.
   They include polling, execution coupling, backtest timing/cost problems

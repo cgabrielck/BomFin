@@ -1146,6 +1146,7 @@
             "sip",
             "futu_nasdaq_totalview",
             "futu_arca",
+            "massive",
             "unknown"
           ],
           "title": "Venue Coverage",
@@ -1693,6 +1694,7 @@
             "sip",
             "futu_nasdaq_totalview",
             "futu_arca",
+            "massive",
             "unknown"
           ],
           "title": "Source Coverage",
@@ -1765,6 +1767,7 @@
             "sip",
             "futu_nasdaq_totalview",
             "futu_arca",
+            "massive",
             "unknown"
           ],
           "title": "Source Coverage",
@@ -1855,6 +1858,7 @@
             "sip",
             "futu_nasdaq_totalview",
             "futu_arca",
+            "massive",
             "unknown"
           ],
           "title": "Source Coverage",
@@ -2599,6 +2603,40 @@
         "keys"
       ],
       "title": "MarketStreamRequest",
+      "type": "object"
+    },
+    "MarketSubscriptionRequest": {
+      "additionalProperties": false,
+      "description": "A request to keep a key live, and for how long.\n\nThe request names keys; it does not decide whether the feed will\nserve them. The planner decides that against measured capability\nand quota, and the owner applies the result.",
+      "properties": {
+        "expires_in_seconds": {
+          "default": 900,
+          "maximum": 86400,
+          "minimum": 30,
+          "title": "Expires In Seconds",
+          "type": "integer"
+        },
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/SubscriptionKey"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Keys",
+          "type": "array"
+        },
+        "version": {
+          "maximum": 1,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "keys"
+      ],
+      "title": "MarketSubscriptionRequest",
       "type": "object"
     },
     "MarketUpdate": {
@@ -6002,6 +6040,9 @@
     },
     {
       "$ref": "#/$defs/MarketStreamRequest"
+    },
+    {
+      "$ref": "#/$defs/MarketSubscriptionRequest"
     }
   ],
   "x-gabfin-schema-version": "1.0"

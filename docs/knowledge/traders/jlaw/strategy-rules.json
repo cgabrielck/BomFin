@@ -1,0 +1,332 @@
+{
+  "schema_version": "1.0",
+  "strategy_id": "stage2_vcp_breakout",
+  "execution_authority": "none",
+  "verification_status": "extracted_unverified",
+  "v1_baseline": {
+    "version": "stage2_vcp_breakout-v1",
+    "implementation_status": "implemented",
+    "execution_authority": "none",
+    "implementation_paths": [
+      "services/gabfin/strategies/swing_strategies.py",
+      "services/gabfin/strategies/swing_replay.py"
+    ],
+    "signal_time": "daily_close",
+    "entry_time": "next_session_open",
+    "entry": {
+      "stage2_all": [
+        "close_above_sma50",
+        "sma50_above_sma150",
+        "sma150_above_sma200",
+        "sma50_above_sma200",
+        "sma200_slope_positive",
+        "at_least_30pct_above_52w_low",
+        "at_most_25pct_below_52w_high",
+        "relative_strength_positive"
+      ],
+      "breakout": {
+        "prior_high_sessions": 10,
+        "comparison": "close_gt_prior_high",
+        "min_volume_ratio_50": 1.4
+      },
+      "vcp_any": [
+        {
+          "min_confirmed_contracting_legs": 2
+        },
+        {
+          "max_prior_range_ratio": 0.4,
+          "dry_volume_ratio_strictly_below": 0.75
+        }
+      ]
+    },
+    "allocation": {
+      "same_session_cash_priority": "symbol_ascending",
+      "default_position_value_cap_fraction": 0.2,
+      "default_risk_budget_fraction": 0.01
+    },
+    "risk": {
+      "initial_stop": {
+        "formula": "max(structural_floor, entry_fill * 0.93)",
+        "structural_floor": "last_confirmed_vcp_leg_low_or_prior_10_session_channel_low"
+      },
+      "raise_stop_to_entry_at_close_r": 2
+    },
+    "exit": {
+      "close_below_ema": 21,
+      "max_holding_bars": 40,
+      "close_signal_execution": "next_session_open",
+      "active_protective_stop": "intraday_or_gap_open"
+    }
+  },
+  "v2_research_candidates": [
+    {
+      "rule_id": "rs_ranked_cash_allocation",
+      "kind": "allocation",
+      "v1_behavior": "同日開盤候選按 ticker 順序競爭現金。",
+      "proposal": {
+        "signal": "relative_strength_spy",
+        "rank_time": "signal_session_close",
+        "sort": "descending",
+        "tie_break": "symbol_ascending",
+        "missing_score": "skip",
+        "provenance": "以 JLaw 的 RS 及領導股優先原則推導 GabFin 現金排序方案。使用既有相對 SPY 分數作可回測代理。"
+      },
+      "required_data": [
+        "同交易日截至訊號收盤已對齊的個股與 SPY 價格",
+        "可用現金及所有同日候選"
+      ],
+      "validation": "在同一資金、部位上限和成本下，記錄現金不足跳過的候選、集中度及排序敏感度。",
+      "source_card_ids": [
+        "jlaw.selection.liquidity-sales-rs",
+        "jlaw.stage2.trend-template"
+      ],
+      "source_video_ids": [
+        "ZP2qAGDT1pU",
+        "lsuiElNaN5o",
+        "PbcJ7M9LX3k",
+        "2gN-aqv1jrg"
+      ],
+      "execution_authority": "none",
+      "verification_status": "extracted_unverified"
+    },
+    {
+      "rule_id": "anti_chase_cap",
+      "kind": "entry_filter",
+      "v1_behavior": "收盤確認突破後，下一交易日按開盤成交模型處理，沒有 Pivot 追價上限。",
+      "proposal": {
+        "pivot": "t_close_signal_prior_10_session_high",
+        "threshold_fraction_variants": [
+          0.02,
+          0.03
+        ],
+        "distance_formula": "estimated_entry_fill / pivot - 1",
+        "veto": "distance > selected_threshold",
+        "checks": [
+          "signal_close",
+          "estimated_next_open_fill"
+        ],
+        "missing_pivot": "skip"
+      },
+      "required_data": [
+        "訊號當時已知的 Pivot",
+        "訊號收盤及下一交易日開盤含成本估計"
+      ],
+      "validation": "分開登記 2% 和 3% 比較組，記錄跳空拒絕、交易數與成本後結果。",
+      "source_card_ids": [
+        "jlaw.entry.anti-chase-2pct"
+      ],
+      "source_video_ids": [
+        "1_QYg9V5xqc",
+        "k_xW3EQI8uw"
+      ],
+      "execution_authority": "none",
+      "verification_status": "extracted_unverified"
+    },
+    {
+      "rule_id": "dual_eight_percent_hard_stop",
+      "kind": "risk",
+      "v1_behavior": "v1 設個股價格上限 7%，未以組合 8% 回撤節制進場。",
+      "proposal": {
+        "max_entry_to_structural_stop_fraction": 0.08,
+        "position_stop_rule": "skip_if_structural_stop_exceeds_cap",
+        "portfolio_max_drawdown_fraction": 0.08,
+        "portfolio_drawdown_formula": "1 - marked_equity / equity_high_water_mark",
+        "portfolio_trip_action": "suspend_new_entries_and_test_de_risk",
+        "rearm_policy": "define_before_test"
+      },
+      "required_data": [
+        "含費用的實際模擬成交價",
+        "已確認結構停損",
+        "按時間標記的組合權益及高水位",
+        "停損跳空成交資料"
+      ],
+      "validation": "以 v1 的 7% 個股保護為對照，分別歸因拒絕超限買點與組合回撤關卡；報告最差跳空和實際損失。",
+      "source_card_ids": [
+        "jlaw.risk.8pct-hard-stop"
+      ],
+      "source_video_ids": [
+        "5LZ2hvTD5e4",
+        "qBAcdEshRX8"
+      ],
+      "execution_authority": "none",
+      "verification_status": "extracted_unverified"
+    },
+    {
+      "rule_id": "progressive_exposure_throttle",
+      "kind": "portfolio_allocation",
+      "v1_behavior": "v1 以單檔配置及單筆風險控制進場股數，沒有盤勢曝險分級。",
+      "proposal": {
+        "regimes": {
+          "bear": {
+            "target_gross_exposure_fraction": 0,
+            "action": "sit_out"
+          },
+          "choppy": {
+            "probe_gross_exposure_fraction_range": [
+              0.2,
+              0.3
+            ],
+            "max_gross_exposure_fraction": 0.5
+          },
+          "bull": {
+            "scale_in_condition": "established_profit_cushion_covers_incremental_initial_stop_risk",
+            "full_exposure_requires_profit_cushion": true
+          }
+        },
+        "unknown_regime_action": "withhold_scale_in",
+        "definition_to_register": [
+          "regime_classifier",
+          "profit_cushion_formula",
+          "exposure_steps",
+          "rearm_policy"
+        ]
+      },
+      "required_data": [
+        "截至決策時間的大盤趨勢與市寬",
+        "按市值計算的總曝險與組合權益",
+        "部位的可用利潤墊及新增 1R 風險"
+      ],
+      "validation": "主動比較 v1、各盤勢閘門及完整試倉分級，檢查牛熊震盪分組的換手、曝險、淨報酬與最大回撤。",
+      "source_card_ids": [
+        "jlaw.risk.progressive-exposure",
+        "jlaw.regime.bear-sit-out"
+      ],
+      "source_video_ids": [
+        "YEhOJaQqhZQ",
+        "34W10kFBC0U",
+        "5LZ2hvTD5e4",
+        "MoVU4tpLmIU",
+        "MVDdSmy7wd0"
+      ],
+      "execution_authority": "none",
+      "verification_status": "extracted_unverified"
+    },
+    {
+      "rule_id": "pullback_recovery",
+      "kind": "alternate_setup",
+      "v1_behavior": "v1 進場使用日線 VCP 突破。",
+      "proposal": {
+        "eligible_stage2_phases": [
+          "early",
+          "middle"
+        ],
+        "entry_timeframes_minutes": [
+          120,
+          240
+        ],
+        "structure_requirements": [
+          "higher_highs_and_lows",
+          "short_orderly_pullback",
+          "lower_down_volume",
+          "break_mini_range_high_and_descending_trendline"
+        ],
+        "veto_conditions": [
+          "distribution_gap_down",
+          "wide_high_volume_down_bar",
+          "loose_break_below_sma50",
+          "stop_distance_over_cap"
+        ],
+        "stop_reference": "below_confirmed_pullback_swing_low",
+        "max_initial_stop_fraction": 0.08,
+        "missing_intraday_data": "unavailable"
+      },
+      "required_data": [
+        "截至當時已收定的日線及 2H／4H OHLCV",
+        "回檔低點、局部下降線與整理上緣確認時間"
+      ],
+      "validation": "按可見時間回放獨立進場組；若僅有日線，不模擬盤中觸發或以事後確認的轉折回填。",
+      "source_card_ids": [
+        "jlaw.entry.pullback-recovery"
+      ],
+      "source_video_ids": [
+        "1_QYg9V5xqc",
+        "Myh-R2oald4",
+        "5LZ2hvTD5e4"
+      ],
+      "execution_authority": "none",
+      "verification_status": "extracted_unverified"
+    },
+    {
+      "rule_id": "pre_entry_2r_gate",
+      "kind": "entry_filter",
+      "v1_behavior": "v1 以收盤達 2R 上移至保本，沒有入場前目標距離檢核。",
+      "proposal": {
+        "min_potential_reward_r": 2,
+        "initial_risk": "estimated_entry_fill - planned_stop_price",
+        "reward": "point_in_time_target_price - estimated_entry_fill",
+        "target_policy": "define_before_test",
+        "unknown_target_action": "skip"
+      },
+      "required_data": [
+        "成本模型下的預估成交",
+        "已知停損位與事先定義的目標價"
+      ],
+      "validation": "比較門檻覆蓋率、成本後平均 R、盈利與虧損分布，並保留 v1 的達 2R 移停損對照。",
+      "source_card_ids": [
+        "jlaw.risk.expectancy-2r"
+      ],
+      "source_video_ids": [
+        "k_xW3EQI8uw",
+        "34W10kFBC0U"
+      ],
+      "execution_authority": "none",
+      "verification_status": "extracted_unverified"
+    },
+    {
+      "rule_id": "point_in_time_sales_screen",
+      "kind": "universe_filter",
+      "v1_behavior": "v1 Stage 2 取日線、均線、52 週位置與相對強度。",
+      "proposal": {
+        "min_latest_quarter_sales_growth_fraction": 0.05,
+        "requires_acceleration_vs_prior_quarter": true,
+        "min_price_usd": 12,
+        "min_average_daily_shares_50_exclusive": 25000,
+        "max_distance_from_52w_high_fraction": 0.15,
+        "excluded_instrument_types": [
+          "etf"
+        ],
+        "excluded_sectors": [
+          "utilities"
+        ],
+        "eps_growth_required": false,
+        "missing_filing_or_liquidity_action": "unavailable"
+      },
+      "required_data": [
+        "截至篩選日可取得的季度營收和發布時間",
+        "歷史價格、流動性、上市狀態、產業分類及標的類型"
+      ],
+      "validation": "對照歷史母體與實際公告時間，另查營收濾網及流動性濾網各自影響。",
+      "source_card_ids": [
+        "jlaw.selection.liquidity-sales-rs"
+      ],
+      "source_video_ids": [
+        "ZP2qAGDT1pU",
+        "lsuiElNaN5o",
+        "PbcJ7M9LX3k"
+      ],
+      "execution_authority": "none",
+      "verification_status": "extracted_unverified"
+    }
+  ],
+  "validation_gate": {
+    "required_before_execution_authority": [
+      "gabfin_backtest_pass",
+      "applicable_gabfin_approval_pass"
+    ],
+    "method": [
+      "freeze_v1_comparison_and_preregister_variants",
+      "use_point_in_time_inputs_and_signal_fill_separation",
+      "test_walk_forward_with_costs_and_spy_reference",
+      "respect_existing_holdout_access_policy"
+    ],
+    "metrics": [
+      "trade_count",
+      "net_return",
+      "max_drawdown",
+      "net_expectancy_r",
+      "concentration",
+      "turnover"
+    ],
+    "state": "pending_research"
+  }
+}

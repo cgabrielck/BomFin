@@ -595,9 +595,36 @@ async def run(args, folder: Path):
         configured=not args.unconfigured,
         history_symbol='NOT_TAPED' if args.no_history else None)
 
+    # Server-mode readers require sourced candidates, even in the TLS fixture.
+    from hashlib import sha256
+    from gabfin.contracts.research import EvidenceItem
+    from gabfin.contracts.support import CandidateObservation
+    from gabfin.universe.directory import InstrumentDirectory
+    from gabfin.universe.store import CandidateStore
+
+    candidates = CandidateStore(folder / 'candidates.sqlite')
+    directory = InstrumentDirectory(folder / 'instruments.sqlite')
+    observed = now() - timedelta(seconds=1)
+    for symbol, identity in IDS.items():
+        directory.seed(symbol, identity)
+        evidence = EvidenceItem(
+            schema_version='1.0', evidence_id=uuid4(), url=None, artifact_id=uuid4(),
+            publisher='TLS research fixture', original_firm=None, published_at=observed,
+            first_seen_at=observed, available_at=observed,
+            content_hash=sha256(f'fixture-candidate:{symbol}'.encode()).hexdigest(),
+            license_tag='synthetic-fixture')
+        candidates.ingest(evidence)
+        candidates.observe(CandidateObservation(
+            schema_version='1.0', observation_id=uuid4(), instrument=identity,
+            reason='Synthetic research acceptance candidate', evidence=(evidence.evidence_id,),
+            horizon={'kind':'unspecified','reason':'Fixture only'}, observed_at=observed,
+            expires_at=observed + timedelta(days=1), action='include'))
+
     app = create_market_app(store, allowed_origin=origin, gateway=gateway,
                              static_dir=args.dist, analysis=analysis_planes(now),
-                             research={'jobs': jobs})
+                             research={'jobs': jobs}, universe={
+                                 'candidates':candidates, 'lookup':directory.resolve,
+                                 'directory':directory})
 
     server = uvicorn.Server(uvicorn.Config(
         app, host='127.0.0.1', log_config=None, access_log=False,

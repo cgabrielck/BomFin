@@ -49,7 +49,7 @@ Task 22（REA／ECC／ORCA 工具比較）為可選支線，不阻塞第一版�
 | S07 | 修正手算案例；引擎 spike；資料 manifest；temporal splits；baseline 策略；成本／多空；scorecard。 |
 | S08 | policy validation；dynamic sizing；short／session；broker adapter；outbox／冪等；UNKNOWN／partial；數值批准。 |
 | S09 | 啟動對帳；獨立保護；多策略仲裁；實驗隔離；proposal hash；部署／回退。 |
-| S10 | 帳戶／研究／委託頁；聊天 allowlist；controls；期權資料／數學；期權頁；PWA；私人連線；iPhone 實機。 |
+| S10 | 帳戶／研究／委託頁；聊天 allowlist；controls；期權資料／數學；期權頁；Telegram 實時告警（每則附來源與時效）；私人連線；頁面結構依 [線框](../specs/2026-11-27-gabfin-page-wireframes.md)。PWA 與 iPhone 實機以 [系統設計 §10](../specs/2026-11-25-gabfin-system-design.md) 為準，目前不做。 |
 | S11 | security boundaries；dependency／secret／license checks；效能 replay；CI／supervisor；closed loop；跨 session 整合。 |
 | S12 | 故障演練；觀察證據；import dry-run；cutover／rollback；最終文件與追溯。 |
 

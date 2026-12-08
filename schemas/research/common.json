@@ -25,7 +25,15 @@
             "evidence_id": {"type": "string", "format": "uuid"}
           }
         }},
-        "missing_data": {"type": "array", "items": {"type": "string", "minLength": 1}}
+        "missing_data": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "counter_evidence": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["text", "evidence_id"],
+          "properties": {
+            "text": {"type": "string", "minLength": 1},
+            "evidence_id": {"type": "string", "format": "uuid"}
+          }
+        }}
       },
       "anyOf": [
         {"properties": {"findings": {"minItems": 1}}},

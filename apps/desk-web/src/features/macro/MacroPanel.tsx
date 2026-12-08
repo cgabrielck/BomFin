@@ -41,27 +41,30 @@ export default function MacroPanel({ demo = false }: MacroPanelProps) {
   );
   const response = view.state.phase === 'ready' ? view.state.data : undefined;
   const points = useMemo(() => response?.points ?? [], [response]);
+
   if (demo || session.mode !== 'server')
     return (
-      <section className="macro-panel" aria-label="宏觀面板">
-        <h3>宏觀面板</h3>
-        <p className="tiny" data-testid="macro-demo">
-          示範資料工作台 · 未接入宏觀服務
+      <section className="macro-panel" aria-label="宏觀經濟數據">
+        <h3>宏觀經濟數據</h3>
+        <p className="tiny muted-copy" data-testid="macro-demo">
+          示範模式 · 尚未接入宏觀經濟數據服務。
         </p>
       </section>
     );
+
   if (session.status !== 'paired')
     return (
-      <section className="macro-panel" aria-label="宏觀面板">
-        <h3>宏觀面板</h3>
-        <p className="tiny" data-testid="macro-unauthorized">
-          宏觀服務需要登入；登入後才會顯示。
+      <section className="macro-panel" aria-label="宏觀經濟數據">
+        <h3>宏觀經濟數據</h3>
+        <p className="tiny muted-copy" data-testid="macro-unauthorized">
+          登入後即可查看已發布的宏觀經濟數據。
         </p>
       </section>
     );
+
   return (
-    <section className="macro-panel" aria-label="宏觀面板">
-      <h3>宏觀面板</h3>
+    <section className="macro-panel" aria-label="宏觀經濟數據">
+      <h3>宏觀經濟數據</h3>
       <form
         className="macro-asof"
         onSubmit={(event) => {
@@ -74,16 +77,17 @@ export default function MacroPanel({ demo = false }: MacroPanelProps) {
         <label htmlFor="macro-as-of">截至日期 as_of</label>
         <input
           id="macro-as-of"
+          className="input"
           type="date"
           value={asOf}
           onChange={(event) => setAsOf(event.target.value)}
         />
-        <button className="text-button" type="submit">
+        <button className="btn btn-secondary btn-sm" type="submit">
           套用
         </button>
         {asOf && (
           <button
-            className="text-button"
+            className="btn btn-secondary btn-sm"
             type="button"
             onClick={() => setAsOf('')}
           >
@@ -92,17 +96,17 @@ export default function MacroPanel({ demo = false }: MacroPanelProps) {
         )}
       </form>
       {response && (
-        <p className="tiny" data-testid="macro-as-of">
-          只顯示 {response.as_of} 當時已發布的觀測值；發布日期晚於此日期的值不會出現。
+        <p className="tiny muted-copy" data-testid="macro-as-of">
+          僅顯示截至 {response.as_of} 已發布的觀測值；晚於此日期發布的數據不予列入。
         </p>
       )}
       {view.loading && (
         <p role="status" className="tiny">
-          載入宏觀資料…
+          正在讀取宏觀經濟數據…
         </p>
       )}
       {view.state.phase === 'missing' && (
-        <p className="tiny" data-testid="macro-missing">
+        <p className="tiny muted-copy" data-testid="macro-missing">
           {view.state.message}
         </p>
       )}
@@ -120,8 +124,8 @@ export default function MacroPanel({ demo = false }: MacroPanelProps) {
         // A refusal is a standing condition, not an alarm. It must not
         // take the alert role, which would compete with the alerts that
         // do need a reader's attention.
-        <p className="tiny" data-testid="macro-refused">
-          {view.state.message}；行情與 K 線不受影響。
+        <p className="tiny muted-copy" data-testid="macro-refused">
+          {view.state.message}；行情與走勢圖不受影響。
         </p>
       )}
       {points.length > 0 ? (
@@ -129,7 +133,7 @@ export default function MacroPanel({ demo = false }: MacroPanelProps) {
           <table className="macro-table">
             <thead>
               <tr>
-                <th>序列</th>
+                <th>指標代碼</th>
                 <th>觀測日期</th>
                 <th>發布日期</th>
                 <th>數值</th>
@@ -159,8 +163,8 @@ export default function MacroPanel({ demo = false }: MacroPanelProps) {
         </div>
       ) : (
         view.state.phase === 'ready' && (
-          <p className="tiny" data-testid="macro-empty">
-            沒有已發布的觀測值。
+          <p className="tiny muted-copy" data-testid="macro-empty">
+            截至此日期尚無已發布的觀測值。
           </p>
         )
       )}

@@ -1,0 +1,403 @@
+[
+  {
+    "card_id": "jlaw.stage2.trend-template",
+    "youtuber": "jlaw",
+    "category": "01-stock-selection",
+    "title": "Stage 2 趨勢樣板",
+    "summary": "週線確認趨勢轉升，日線檢查均線、52 週位置及相對強度。",
+    "body": "週線先看到底部縮幅縮量、帶量突破及 30 週均線轉升。日線核對收盤高於 SMA150／200、SMA150 高於 SMA200、SMA200 上升至少一個月、SMA50 高於 SMA150／200、收盤高於 SMA50、距 52 週低點至少高 30%、距高點在 25% 以內，以及 IBD RS Rating 至少 70。近期 RS 線走弱時降級，評級不可由單一對 SPY 報酬差直接代用。週線均線走平或下彎時暫停新多倉並檢視持倉。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "stage2_passed",
+      "stage2_failed",
+      "relative_strength"
+    ],
+    "red_flags": [
+      "30 週均線走平或下彎",
+      "SMA50／150／200 排列失效",
+      "RS 線走弱或必要欄位缺值"
+    ],
+    "source_video_ids": [
+      "ZP2qAGDT1pU",
+      "2gN-aqv1jrg"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.selection.liquidity-sales-rs",
+    "youtuber": "jlaw",
+    "category": "01-stock-selection",
+    "title": "營收加速、流動性與同業篩選",
+    "summary": "從流動性足夠、近期相對強勢的候選股找營收加速與同業群聚。",
+    "body": "Stage 2 初篩後，美股研究可測距 52 週高點 ≤15%、股價 ≥US$12、50 日均量 >25,000 股、排除公用事業與 ETF。最近一季營收增長 ≥5% 且增速較前季加快，保留 EPS 仍為負的搶市佔公司。免費篩選缺少的欄位需補證。港股可把 52 週新高清單按成交額排序，再核對價差及同業群聚。最後用近期 RS 方向與右側底部結構定優先次序。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "sales_acceleration",
+      "liquidity",
+      "relative_strength",
+      "sector_leadership"
+    ],
+    "red_flags": [
+      "買賣價差過闊或成交稀疏",
+      "營收未達門檻或增速放慢",
+      "缺少歷史時點財報"
+    ],
+    "source_video_ids": [
+      "ZP2qAGDT1pU",
+      "lsuiElNaN5o",
+      "PbcJ7M9LX3k"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.selection.lifecycle",
+    "youtuber": "jlaw",
+    "category": "01-stock-selection",
+    "title": "企業五時期與價格階段對齊",
+    "summary": "以成長期和價格反應交叉辨識領導股，並在復甦期等底部確認。",
+    "body": "新興及快速成長期優先研究 Stage 2 初段至主升段。成熟期若高檔橫行、亮麗業績仍引發價格下跌，按 Stage 3 風險檢查；衰落期避開 Stage 4 做多。復甦候選需完成築底並重返 Stage 2。比對當期財報和市場原先預期，觀察股價方向是否支持假設。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "business_lifecycle",
+      "sales_growth",
+      "expectations"
+    ],
+    "red_flags": [
+      "價格仍處於 Stage 4",
+      "財報強勁但價格破底",
+      "底部尚未突破就假定企業復甦"
+    ],
+    "source_video_ids": [
+      "efYTowQA414"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.vcp.contraction-pivot",
+    "youtuber": "jlaw",
+    "category": "02-chart-patterns-vcp",
+    "title": "VCP 逐次收縮與 Pivot 量價確認",
+    "summary": "右側價格逐次變窄且成交量枯竭，才用緊縮區上緣定義突破價。",
+    "body": "在上升趨勢找至少兩段逐次變淺的回檔，首段理想約 20–35%，末段約 10% 以內。深跌基底需更長時間消化供給。末段下跌日量低、上漲日量較大，緊縮區頂為 Pivot。標準 VCP 突破當日或確認日應放量，來源用 20 日均量比較。價格或量能未完成收斂時保留觀察。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "vcp_tight",
+      "vcp_loose",
+      "volume_dry_up",
+      "volume_not_dry",
+      "pivot",
+      "breakout_volume"
+    ],
+    "red_flags": [
+      "末段波幅仍擴張",
+      "回檔放量或無右側整理",
+      "突破量無法確認"
+    ],
+    "source_video_ids": [
+      "qBAcdEshRX8",
+      "lsuiElNaN5o",
+      "ZP2qAGDT1pU"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.pattern.resistance-fork",
+    "youtuber": "jlaw",
+    "category": "02-chart-patterns-vcp",
+    "title": "前高阻力的大底突破與 V 型反彈",
+    "summary": "到前高先看底部和突破日反應，再判斷續抱或減倉。",
+    "body": "Stage 2 候選若完成多月大底、VCP 末段縮幅量枯，首日放量強陽突破或裂口高開後守住開盤價，既有部位按原停損續抱。若從低位 V 型直上、沿途缺乏整理，至前高後出現連續高開低走、放大振幅或看跌吞沒，研究觸阻減倉。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "resistance",
+      "vcp",
+      "sell_into_strength"
+    ],
+    "red_flags": [
+      "急彈至前高且無橫向消化",
+      "觸阻後連續高開低走",
+      "突破失守原定停損"
+    ],
+    "source_video_ids": [
+      "_lUJIHcbZBc"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.entry.anti-chase-2pct",
+    "youtuber": "jlaw",
+    "category": "03-entry-exit-execution",
+    "title": "距 Pivot 2–3% 的禁追高檢核",
+    "summary": "離開原買點逾預先設定的 2–3% 上限時，等待新的拉回買點。",
+    "body": "以（預估成交價 ÷ 原 Pivot − 1）計算追價距離，盤中價格及跳空成交假設皆要重算。來源以逾 2–3% 作為停止追買的區間，回測應事先鎖定各版本門檻。錯過後留在觀察名單等下一個有效形態；剩餘空間不足 2R 時放棄該買點。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "extended_from_pivot",
+      "anti_chase",
+      "pivot",
+      "gap_up"
+    ],
+    "red_flags": [
+      "預估成交價超過已登記門檻",
+      "跳空後剩餘報酬不足 2R",
+      "原 Pivot 不明"
+    ],
+    "source_video_ids": [
+      "1_QYg9V5xqc",
+      "k_xW3EQI8uw"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.entry.pullback-recovery",
+    "youtuber": "jlaw",
+    "category": "03-entry-exit-execution",
+    "title": "2H／4H Pullback Recovery",
+    "summary": "在 Stage 2 早中期等短期縮量回檔，再查核小整理的反轉突破。",
+    "body": "用日線確認高低點上移及自然回檔，通常數日至兩週、陰燭小且量縮。用 2H 或 4H 圖辨認小整理，向上穿過區間上緣及局部下降趨勢線才形成候選；停損在回檔低點下方。若使用 8% 個股硬上限，結構停損超限便放棄。市場拖累時另核對抗跌程度與前浪底。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "pullback",
+      "pullback_recovery",
+      "swing_low",
+      "relative_strength"
+    ],
+    "red_flags": [
+      "放量長黑或向下跳空",
+      "失守 SMA50 且結構鬆散",
+      "無小整理突破，僅碰均線",
+      "結構停損距離超出風險上限"
+    ],
+    "source_video_ids": [
+      "1_QYg9V5xqc",
+      "Myh-R2oald4",
+      "5LZ2hvTD5e4"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.exit.climax-sell-into-strength",
+    "youtuber": "jlaw",
+    "category": "03-entry-exit-execution",
+    "title": "有序延伸、拋物線與破位出場",
+    "summary": "有序延伸按結構持有，拋物線分批減倉，破位則依停損離場。",
+    "body": "領導股沿 10／20 日線有序延伸且高低點仍上移時，依原計劃管理。長漲後若斜率突然變陡且日振幅擴大，研究趁強勢分批賣出。裂口長黑跌穿趨勢線且無法收復時減倉；跌破前一波段低點或停損則離場。深跌後長期留在 50／63 日線下方是重新評估中期趨勢的訊號。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "climax_exit",
+      "sell_into_strength",
+      "sell_into_weakness",
+      "trend_end"
+    ],
+    "red_flags": [
+      "拋物線加速仍擴大倉位",
+      "裂口長黑破趨勢線且未收復",
+      "已失守前浪底或硬停損"
+    ],
+    "source_video_ids": [
+      "yIZOvhDgKRg",
+      "4UJvLrOYAMg",
+      "YEqkRFxN1IU"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.risk.8pct-hard-stop",
+    "youtuber": "jlaw",
+    "category": "04-risk-position-sizing",
+    "title": "8% 個股與組合雙重硬停損",
+    "summary": "分別用入場價及權益高水位衡量 8% 硬停損。",
+    "body": "先以結構位設定個股停損，進場至停損的距離超過 8% 時放棄買點。另追蹤組合權益相對高水位的回撤，達 8% 觸發組合層降曝險或停止。停損為觸發價，跳空與滑價可能造成超額損失。回撤 d 後回本需上升 d / (1 − d)。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "stop_loss",
+      "hard_stop",
+      "portfolio_drawdown"
+    ],
+    "red_flags": [
+      "停損位未寫入交易計劃",
+      "結構停損距入場價超過 8%",
+      "組合回撤達 8% 仍新增風險"
+    ],
+    "source_video_ids": [
+      "5LZ2hvTD5e4",
+      "qBAcdEshRX8"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.risk.expectancy-2r",
+    "youtuber": "jlaw",
+    "category": "04-risk-position-sizing",
+    "title": "2R 入場門檻與平均期望值",
+    "summary": "先用 1R 核對剩餘潛在報酬，再從實際成交估計期望值。",
+    "body": "入場價至硬停損的距離定義每股 1R，合理目標至少應有 2R。用勝率 × 平均盈利R − 敗率 × 平均虧損R 計算；50% 勝率、平均 +2R／−1R 時為成本前 +0.5R。檢查費用、滑價與跳空下的淨期望值，並監控少數大虧對組合的影響。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "risk_reward",
+      "expectancy",
+      "position_sizing"
+    ],
+    "red_flags": [
+      "剩餘目標空間不足 2R",
+      "沒有可界定的入場與停損價",
+      "納入成本後期望值不為正"
+    ],
+    "source_video_ids": [
+      "k_xW3EQI8uw",
+      "34W10kFBC0U"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.risk.progressive-exposure",
+    "youtuber": "jlaw",
+    "category": "04-risk-position-sizing",
+    "title": "以利潤墊推進總曝險",
+    "summary": "調整期小倉試探，試倉獲利且市況允許時逐級提高曝險。",
+    "body": "調整或震盪時以 20–30% 總曝險試單，來源上限為 50%。僅在試倉運作順利並形成足以承擔新增風險的浮盈時分級加倉。順勢且有利潤墊才考慮滿倉；遇突兀急跌、連續失敗或熊市時削減曝險，必要時回到現金。30% 曝險與 8% 停損距離相乘為 2.4% 名義風險，跳空可令實際損失擴大。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "progressive_exposure",
+      "bear_market",
+      "bull_market",
+      "choppy",
+      "profit_cushion"
+    ],
+    "red_flags": [
+      "調整期曝險超過研究上限",
+      "試倉尚無利潤墊便擴倉",
+      "連續止損或市場結構轉弱仍加倉"
+    ],
+    "source_video_ids": [
+      "YEhOJaQqhZQ",
+      "34W10kFBC0U",
+      "5LZ2hvTD5e4"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.regime.four-topping-signals",
+    "youtuber": "jlaw",
+    "category": "05-market-regime-breadth",
+    "title": "大盤四類見頂訊號",
+    "summary": "並看出貨日、突兀長黑、市寬背馳及 Climax Run。",
+    "body": "出貨日須指數下跌或高開滯漲，且量同時高於前日與 50 日均量。排除 3、6、9、12 月第三個星期五的期貨結算日，10–20 交易日內達四次即警戒。再檢查約 3% 大陰燭或下跳空、指數創高時成分股站上 SMA50／SMA200 的比率背馳，以及斜率失控後的大陰燭。訊號共振時評估收緊風控及減倉。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "distribution_day",
+      "market_breadth",
+      "climax_run",
+      "gap_down"
+    ],
+    "red_flags": [
+      "把期貨結算異量算作出貨",
+      "突兀長黑且收近低位仍新增多倉",
+      "雙市寬背馳兼有出貨集中"
+    ],
+    "source_video_ids": [
+      "eayF-Xc9S2g",
+      "YEhOJaQqhZQ"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.regime.late-cycle-resistance",
+    "youtuber": "jlaw",
+    "category": "05-market-regime-breadth",
+    "title": "牛市後段的多週期阻力",
+    "summary": "比對兩大指數的長線阻力與市場預期，再檢視多頭剩餘空間。",
+    "body": "用納指與標普 500 交叉比對週線趨勢線、日線通道上軌、等幅升浪目標及浪段時間。多項重疊且氣氛亢奮時，評估降曝險並逐日追蹤個股形態是否消失。保留分析當日可見的價格與宏觀預期，禁止以事後高點判定共振。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "market_cycle",
+      "trendline_resistance",
+      "measured_move"
+    ],
+    "red_flags": [
+      "接近重疊阻力時因 FOMO 擴倉",
+      "只用單一日線阻力定位大盤頂部",
+      "用事後轉折替代當時的證據"
+    ],
+    "source_video_ids": [
+      "MoVU4tpLmIU"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.regime.bear-sit-out",
+    "youtuber": "jlaw",
+    "category": "05-market-regime-breadth",
+    "title": "熊市空手與觀察名單",
+    "summary": "熊市先保留購買力，等市場企穩後再核對新領導股買點。",
+    "body": "沒有成熟雙向系統時以現金觀望，停止搶消息反彈。觀察指數破底時最早形成更高低點的個股，核對同業是否同步抗跌。只有在市場企穩、候選股重建 Stage 2 或確認 VCP 突破後才評估恢復曝險。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "bear_market",
+      "sit_out",
+      "risk_off",
+      "relative_strength"
+    ],
+    "red_flags": [
+      "大盤持續破底而搶單日反彈",
+      "抗跌股尚未形成確認買點",
+      "為扳回虧損反覆試單"
+    ],
+    "source_video_ids": [
+      "MoVU4tpLmIU",
+      "5LZ2hvTD5e4",
+      "MVDdSmy7wd0"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.mindset.trapped-position",
+    "youtuber": "jlaw",
+    "category": "06-mindset-postmortem",
+    "title": "套牢處理與機會成本",
+    "summary": "用原始停損、剩餘購買力和持有理由檢查套牢部位。",
+    "body": "記錄原買入理由、風險上限與當前結構。若停損早已觸發或價格持續破底，優先保存餘下本金與購買力，避免向下加碼或只等回本。回顧決策時納入現金與新領導股的機會成本，以當時可見證據判斷是否遵守計劃。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "trapped_position",
+      "stop_loss",
+      "opportunity_cost",
+      "accountability"
+    ],
+    "red_flags": [
+      "下移硬停損來延後出場",
+      "加碼下跌中的虧損部位",
+      "唯一持有理由是等回本"
+    ],
+    "source_video_ids": [
+      "MVDdSmy7wd0"
+    ],
+    "verification_status": "extracted_unverified"
+  },
+  {
+    "card_id": "jlaw.mindset.four-fatal-mistakes",
+    "youtuber": "jlaw",
+    "category": "06-mindset-postmortem",
+    "title": "復盤四大致命傷",
+    "summary": "逐筆檢查聽貼士、過度盯盤、違反出場紀律與忽視結構。",
+    "body": "檢查是否只有股票貼士而無進出場與注碼計劃、是否被盤中正常波動帶離波段計劃、是否延誤硬停損或衝頂減倉，以及是否忽略個股底部或大盤 SMA50／SMA200 環境。用交易紀錄逐項歸因，指定一項下一筆可驗證的改善。",
+    "trigger_tags": [
+      "jlaw_vcp",
+      "postmortem",
+      "trading_discipline",
+      "accountability",
+      "climax_exit"
+    ],
+    "red_flags": [
+      "靠貼士開倉而無停損計劃",
+      "看到短週期波動即移動風控",
+      "衝頂無出場計劃或停損已破仍持倉",
+      "個股無底部且大盤均線轉阻力仍重倉"
+    ],
+    "source_video_ids": [
+      "W1dAj4VXgTE",
+      "MVDdSmy7wd0"
+    ],
+    "verification_status": "extracted_unverified"
+  }
+]

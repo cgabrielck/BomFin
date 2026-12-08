@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "version": "unapproved-template-v1",
+  "allowed_strategies": [],
+  "allowed_sessions": [],
+  "allowed_assets": ["equity"],
+  "risk_bounds": {
+    "per_trade_risk": null,
+    "daily_loss": null,
+    "runtime_drawdown": null,
+    "gross_exposure_leverage": null,
+    "missing_data_policy": null
+  },
+  "approval_hash": null,
+  "approved_at": null,
+  "status": "draft"
+}

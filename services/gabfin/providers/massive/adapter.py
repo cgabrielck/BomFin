@@ -1,4 +1,4 @@
-"""Massive WebSocket quote adapter (Stocks, quote channel only).
+"""Massive WebSocket adapters for managed single and mixed-asset sessions.
 
 Quote-only slice. Connects to the Massive WebSocket, subscribes to one
 equity symbol, and converts `Q.<symbol>` messages into typed quote events.
@@ -108,6 +108,199 @@ def _point(value, event_at: datetime, received_at: datetime) -> QuotePoint | Non
     age_ms = None if event_at > received_at else int((received_at - event_at) / timedelta(milliseconds=1))
     return QuotePoint(price=price, event_at=event_at, received_at=received_at,
                       available_at=received_at, age_ms=age_ms)
+
+
+class MassiveMarketAdapter:
+    """One bounded wire owner for explicit stock/option quote and print keys.
+
+    Queue overflow fails the session so the supervisor retains a market gap.
+    Option aggregates are deliberately unavailable until separately verified.
+    """
+
+    def __init__(self, *, symbols, config, _connect=None, license_observation=None):
+        import re
+        if not symbols or len(set(symbols.values())) != len(symbols):
+            raise ValueError('Unique explicit Massive symbols required')
+        pattern = r'(?:[A-Z0-9]+(?:\.[A-Z0-9]+)*|O:[A-Z0-9]+[0-9]{6}[CP][0-9]{8})'
+        if any(not isinstance(i, UUID) or not re.fullmatch(pattern, s) for i, s in symbols.items()):
+            raise ValueError('Invalid Massive instrument mapping')
+        self._symbols = dict(symbols)
+        self._reverse = {s: i for i, s in symbols.items()}
+        self._config, self._connect = config, _connect
+        self._license = license_observation
+        self._limit = config.max_subscriptions
+        if license_observation is not None:
+            limit, _ = license_observation.effective_limits(
+                local_subscriptions=self._limit, local_qpm=config.rest_qpm)
+            self._limit = limit if limit is not None else 0
+        self._requested = ()
+        self._parameters = set()
+        self._queue = asyncio.Queue(maxsize=1000)
+        self._ended = asyncio.Event()
+        self._task = None
+        self._ready = None
+        self._cleanup = None
+        self._session_closed = True
+        self._closed = self._started = False
+        self.failure = None
+        self._accepted = self._rejected = 0
+        self._health = FeedHealth(schema_version='1.0', source=SOURCE, connected=False,
+                                  heartbeat_at=None, gap_pending=True)
+
+    @property
+    def running(self):
+        return self._task is not None and not self._task.done()
+
+    @property
+    def health(self):
+        return self._health.model_copy(deep=True)
+
+    @property
+    def cleanup(self):
+        return self._cleanup.model_copy(deep=True) if self._cleanup else None
+
+    @property
+    def stats(self):
+        return {'accepted': self._accepted, 'rejected': self._rejected,
+                'pending': self._queue.qsize()}
+
+    async def capabilities(self):
+        if self._license is not None:
+            from gabfin.providers.massive.license import to_feed_capabilities
+            caps = to_feed_capabilities(self._license, at=datetime.now(timezone.utc))
+            return caps.model_copy(update={'max_subscriptions': self._limit})
+        return FeedCapabilities(schema_version='1.0', source=SOURCE,
+            asset_classes=tuple(sorted({'option' if s.startswith('O:') else 'equity'
+                                       for s in self._symbols.values()})),
+            sessions=(), latency_label='unknown', max_subscriptions=self._limit,
+            history_limits=(), checked_at=datetime.now(timezone.utc),
+            permission_errors=('entitlement_unverified',))
+
+    async def subscribe(self, keys):
+        if self._closed or self._started:
+            raise RuntimeError('Adapter is single-use')
+        parameters = set()
+        for key in keys:
+            symbol = self._symbols.get(key.instrument_id)
+            if symbol is None or key.channel not in ('quote', 'trade') or key.timeframe is not None:
+                raise ValueError('Unsupported Massive subscription key')
+            if self._license is not None:
+                product = 'options' if symbol.startswith('O:') else 'stocks'
+                if not self._license.product_realtime(product, datetime.now(timezone.utc)):
+                    raise ValueError('Massive product entitlement unavailable')
+            parameters.add(('Q.' if key.channel == 'quote' else 'T.') + symbol)
+        if not parameters or len(parameters) > self._limit:
+            raise ValueError('Massive subscription capacity exceeded')
+        self._requested, self._parameters = tuple(keys), parameters
+        self._started = True
+        self._ready = asyncio.get_running_loop().create_future()
+        self._task = asyncio.create_task(self._run())
+        try:
+            await asyncio.shield(self._ready)
+        except BaseException:
+            await self.close()
+            raise
+
+    async def unsubscribe(self, keys):
+        if any(k.identity not in {r.identity for r in self._requested} for k in keys):
+            raise ValueError('Unknown subscription key')
+        if keys:
+            await self.close()
+
+    async def close(self):
+        self._closed = True
+        if self.running:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+        self._ended.set()
+        self._health = self._health.model_copy(update={'connected': False})
+        self._cleanup = FeedCleanup(schema_version='1.0', source=SOURCE,
+            context_closed=self._session_closed, release_confirmed=self._session_closed,
+            requested_keys=self._requested,
+            reason_codes=('connection_closed',) if self._session_closed else ('cleanup_unverified',))
+
+    async def events(self):
+        try:
+            while True:
+                if self._ended.is_set() and self._queue.empty():
+                    break
+                take = asyncio.create_task(self._queue.get())
+                ended = asyncio.create_task(self._ended.wait())
+                try:
+                    await asyncio.wait((take, ended), return_when=asyncio.FIRST_COMPLETED)
+                    if take.done():
+                        yield take.result()
+                    elif self._queue.empty():
+                        break
+                finally:
+                    take.cancel()
+                    ended.cancel()
+                    await asyncio.gather(take, ended, return_exceptions=True)
+            if self.failure:
+                raise RuntimeError(self.failure)
+        finally:
+            await self.close()
+
+    def _event(self, item, received):
+        from gabfin.contracts.events import TradeMarketEvent
+        from gabfin.contracts.market import TradeTick
+        symbol = item.get('sym')
+        identifier = self._reverse.get(symbol)
+        channel = item.get('ev')
+        if identifier is None or f'{channel}.{symbol}' not in self._parameters:
+            return None
+        if channel == 'Q':
+            event = _quote_event(item, symbol=symbol, instrument_id=identifier, received_at=received)
+            if self._license is not None:
+                entitlement = self._license.entitlements(received,
+                    product='options' if symbol.startswith('O:') else 'stocks')
+                event = event.model_copy(update={'payload': event.payload.model_copy(
+                    update={'entitlements': entitlement})})
+            return event
+        if channel == 'T':
+            stamp = datetime.fromtimestamp(int(item['t']) / 1000, tz=timezone.utc)
+            trade_id = str(item['i']) if item.get('i') is not None else None
+            return TradeMarketEvent(schema_version='1.0', kind='trade', event_id=uuid4(),
+                instrument_id=identifier, event_at=stamp, received_at=received, available_at=received,
+                source=SOURCE, source_seq=str(item['t']),
+                dedup_key=f'{SOURCE}:{symbol}:T:{item["t"]}:{trade_id}:{item["p"]}:{item["s"]}',
+                payload=TradeTick(schema_version='1.0', instrument_id=identifier,
+                    price=Decimal(str(item['p'])), quantity=Decimal(str(item['s'])), trade_id=trade_id))
+        return None
+
+    async def _run(self):
+        from gabfin.providers.massive.ws import MassiveWebSocket
+        session = MassiveWebSocket(self._config, connect=self._connect)
+        try:
+            async with session:
+                self._session_closed = False
+                self._health = self._health.model_copy(update={'connection_started_at': datetime.now(timezone.utc)})
+                await session.subscribe(sorted(self._parameters))
+                self._health = self._health.model_copy(update={'connected': True,
+                    'heartbeat_at': datetime.now(timezone.utc)})
+                self._ready.set_result(True)
+                while True:
+                    for item in json.loads(await session.receive()):
+                        try:
+                            event = self._event(item, datetime.now(timezone.utc))
+                        except (KeyError, ValueError, TypeError, InvalidOperation, OverflowError):
+                            event = None
+                        if event is None:
+                            self._rejected += 1
+                            continue
+                        self._queue.put_nowait(event)
+                        self._accepted += 1
+                        self._health = self._health.model_copy(update={'heartbeat_at': datetime.now(timezone.utc)})
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.failure = 'market_session_failed'
+            if not self._ready.done():
+                self._ready.set_exception(RuntimeError(self.failure))
+        finally:
+            self._session_closed = session.closed
+            self._health = self._health.model_copy(update={'connected': False})
+            self._ended.set()
 
 
 class MassiveQuoteAdapter:
