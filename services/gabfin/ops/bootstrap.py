@@ -8,12 +8,39 @@ import os
 import threading
 from pathlib import Path
 import signal
+import tempfile
 import time
+import uuid
 
 from gabfin.ops.configuration import BROKER_NAMES, MARKET_NAMES, RESEARCH_NAMES, SUPPORTED, collect_environment
 
 
 _spawn_lock = threading.RLock()
+
+
+class _FileEvent:
+    """Picklable cross-process event without POSIX SemLock/resource_tracker."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+
+    def set(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.touch(exist_ok=True)
+
+    def is_set(self):
+        return self.path.exists()
+
+    def wait(self, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        while not self.is_set():
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+        return True
+
+    def clear(self):
+        self.path.unlink(missing_ok=True)
 
 
 def _broker_name(name):
@@ -180,15 +207,18 @@ def serve(args, *, api_target=None, account_target=None):
             account = spawn_service('account', account_target or account_process,
                 (args.runtime, expected, account_stop), environment=settings.for_component('account'),
                 context=context, stop_event=account_stop)
+        signal_dir = Path(tempfile.gettempdir()) / f'gabfin-bootstrap-{os.getpid()}-{uuid.uuid4().hex[:8]}'
         def start_executor():
             nonlocal executor, executor_stop
             if not args.executor_factory or shutdown.is_set():
                 return
             from gabfin.oms.alpaca import load_paper_config
             load_paper_config(settings.for_component('executor'))
-            executor_stop = context.Event()
+            tag = uuid.uuid4().hex[:8]
+            executor_stop = _FileEvent(signal_dir / f'executor-stop-{tag}')
+            executor_ready = _FileEvent(signal_dir / f'executor-ready-{tag}')
             executor = spawn_service('executor', executor_process,
-                (args.executor_factory, args.runtime, executor_stop, context.Event()),
+                (args.executor_factory, args.runtime, executor_stop, executor_ready),
                 environment=settings.for_component('executor'), context=context, stop_event=executor_stop)
         process = spawn_service('api', api_target or api_process, (api_args, api_stop, ready),
             environment=settings.for_component('api'), context=context, stop_event=api_stop)
@@ -226,6 +256,10 @@ def serve(args, *, api_target=None, account_target=None):
             if (executor is None or not executor.is_alive()) and (account is None or not account.is_alive()):
                 workers_stopped.set()
             api_stop.set()
+            if signal_dir.exists():
+                for item in signal_dir.iterdir():
+                    item.unlink(missing_ok=True)
+                signal_dir.rmdir()
     try:
         with _stop_signals(shutdown):
             asyncio.run(hosted())
