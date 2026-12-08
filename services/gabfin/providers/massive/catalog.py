@@ -33,4 +33,5 @@ def load_catalog(path: Path) -> MassiveCatalog:
 
 def check_source(catalog: MassiveCatalog, source: Path) -> bool:
     """Offline maintenance check; a new hash still requires human protocol review."""
-    return sha256(Path(source).read_bytes()).hexdigest() == catalog.source_sha256
+    canonical = Path(source).read_bytes().replace(b'\r\n', b'\n')
+    return sha256(canonical).hexdigest() == catalog.source_sha256

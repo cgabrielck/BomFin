@@ -1,7 +1,7 @@
 {
   "version": 1,
   "source_file": "massive_WebSocket_plug_in_guide.md",
-  "source_sha256": "74119bfd7081bdb871c89e31edf57ae00517a5c98f55e2e7eb4f752b2acb9a9b",
+  "source_sha256": "df7c688627259c629f8970eec49d1367830f88f709b6d1ca6b9d1cdbac54bcd0",
   "products": ["stocks", "options"],
   "ws_parameters": {
     "stocks": ["Q.{ticker}", "T.{ticker}", "A.{ticker}", "AM.{ticker}"],
