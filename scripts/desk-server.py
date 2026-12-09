@@ -202,14 +202,28 @@ def research_account(bridge, owner):
             return None
         if observation.get('max_weight') is None:
             return None
-        return dict(equity=observation['account']['equity'],
-            position_count=len(observation['positions']), max_weight=observation['max_weight'],
+        acct = observation['account']
+        positions = observation['positions']
+        return dict(equity=acct['equity'],
+            cash=acct.get('cash'),
+            buying_power=acct.get('buying_power'),
+            positions=positions,
+            position_count=len(positions), max_weight=observation['max_weight'],
+            quality=broker.get('quality'),
             evidence_id=observation['capture_id'], source=observation['source'],
             as_of=observation['as_of'], received_at=observation['received_at'])
     return read
 
 
-def build_chat(*, jobs=None, directory=None, desk=None, playbooks=None):
+def _vision_enabled(value: bool | None = None) -> bool:
+    if value is not None:
+        return bool(value)
+    import os
+    return os.environ.get('CHAT_VISION_ENABLED', '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def build_chat(*, jobs=None, directory=None, desk=None, playbooks=None,
+               budget=None, vision_enabled: bool | None = None):
     """Build the chat service from what this host already owns.
 
     The chat path is optional in exactly the same way research is: a
@@ -231,14 +245,15 @@ def build_chat(*, jobs=None, directory=None, desk=None, playbooks=None):
     from gabfin.research.chat import build_chat as build_chat_service
     from gabfin.research.model import load_model_config
 
-    budget = None
-    try:
-        # The ledger path comes from `LLM_BUDGET_LEDGER`; the config file
-        # comes from `LLM_BUDGET_CONFIG`. The research path opens the
-        # same two files, so both paths spend out of one allowance.
-        budget = budget_from_environment()
-    except BudgetConfigError:
-        budget = None
+    vision = _vision_enabled(vision_enabled)
+    if budget is None:
+        try:
+            # The ledger path comes from `LLM_BUDGET_LEDGER`; the config file
+            # comes from `LLM_BUDGET_CONFIG`. The research path opens the
+            # same two files, so both paths spend out of one allowance.
+            budget = budget_from_environment()
+        except BudgetConfigError:
+            budget = None
     model_config = None
     try:
         model_config = load_model_config()
@@ -256,12 +271,53 @@ def build_chat(*, jobs=None, directory=None, desk=None, playbooks=None):
         from gabfin.research.chat import ChatService
         reason = 'budget_not_configured' if budget is None else 'model_not_configured'
         return ChatService(model=None, budget=None, model_name=None,
-                           unconfigured_reason=reason)
+                           unconfigured_reason=reason, vision_enabled=vision)
     return build_chat_service(budget=budget, jobs=jobs, directory=directory,
-                              desk=desk, model_config=model_config, playbooks=playbooks)
+                              desk=desk, model_config=model_config,
+                              playbooks=playbooks, vision_enabled=vision)
 
 
-def build_strategy_lab(runtime: Path, resources: AsyncExitStack):
+def build_news(runtime: Path, *, budget=None, calendar=None, offline: bool = False):
+    """Build Finnhub news/earnings service with WAL cache and shared model budget."""
+    if offline:
+        return None
+    from sqlite3 import Error as SqliteError
+    from gabfin.providers.finnhub.cache import NewsCacheStore
+    from gabfin.providers.finnhub.service import NewsService
+
+    try:
+        cache = NewsCacheStore(runtime / 'news-cache.sqlite')
+        return NewsService(
+            cache, budget=budget, config_path=REPO / 'config/news.json', calendar=calendar,
+        )
+    except (OSError, ValueError, SqliteError):
+        emit({'kind': 'notice', 'message': 'News service unavailable'})
+        return None
+
+
+def multi_fred_observations(source, series_ids=('FEDFUNDS', 'DGS10', 'T10Y2Y', 'CPIAUCSL', 'UNRATE')):
+    """Merge finalized point-in-time FRED observations across multiple macro series."""
+    from gabfin.research.capture import fred_observations
+
+    readers = [fred_observations(source, series_id) for series_id in series_ids]
+
+    def read(as_of):
+        merged = []
+        for reader in readers:
+            try:
+                rows = reader(as_of)
+            except Exception:
+                continue
+            if rows:
+                merged.extend(rows[-12:])
+        merged.sort(key=lambda row: (row.get('release_date', ''), row.get('observation_date', ''),
+                                     row.get('series_id', '')))
+        return merged
+
+    return read
+
+
+def build_strategy_lab(runtime: Path, resources: AsyncExitStack, *, market_data=None, news_service=None):
     from sqlite3 import Error as SqliteError
     from gabfin.api.strategies import StrategyLab, StrategyPlaybooks
 
@@ -274,12 +330,44 @@ def build_strategy_lab(runtime: Path, resources: AsyncExitStack):
                 notes, cards if cards.is_dir() else None))
         except (OSError, ValueError, SqliteError):
             emit({'kind': 'notice', 'message': 'Trader playbook index unavailable'})
-    return StrategyLab(runtime / 'swing-dataset-v1', runtime / 'strategy-preferences.json', playbooks=playbooks)
+    return StrategyLab(runtime / 'swing-dataset-v1', runtime / 'strategy-preferences.json',
+                       playbooks=playbooks, market_data=market_data, news_service=news_service)
+
+
+def research_breadth_source(tape_roots, *, calendar=None):
+    """Build a strictly causal local-tape breadth reader for snapshot capture."""
+    roots = tuple(Path(root) for root in tape_roots if root is not None)
+    if not roots:
+        return None
+    from gabfin.analysis.chart_market_data import ChartMarketDataService
+    from gabfin.api.strategies import DATASET_SYMBOLS
+    from gabfin.strategies.breadth import BROAD_INDEX_SYMBOLS, SECTOR_ETF_SYMBOLS, compute_market_breadth
+
+    market_data = ChartMarketDataService(tape_roots=roots, massive_client=None, calendar=calendar)
+    universe = tuple(dict.fromkeys((*BROAD_INDEX_SYMBOLS, *SECTOR_ETF_SYMBOLS, *DATASET_SYMBOLS)))
+
+    def read(as_of):
+        loaded = {}
+        for symbol in universe:
+            try:
+                bars, _sessions = market_data.daily_bars(symbol, as_of)
+            except (OSError, ValueError, ImportError):
+                continue
+            if bars:
+                loaded[symbol] = bars
+        if not loaded:
+            return None
+        cutoff_day = max(bars[-1].day for bars in loaded.values())
+        return compute_market_breadth(loaded, cutoff_day=cutoff_day)
+
+    return read
 
 
 def build_research(instrument: Instrument, runtime: Path, tape_root: Path | None,
                    *, directory=None, history=None, learning_account=None, learning_oms=None,
-                   account=None, limits=None, quote=None, observations=None, calendar=None):
+                   account=None, limits=None, quote=None, observations=None, calendar=None,
+                   budget=None, playbooks=None, news_service=None, breadth=None,
+                   spy_tape_root: Path | None = None):
     """Always expose research readiness; only configured models can run jobs."""
     from pydantic import ValidationError
     from gabfin.research.jobs import ResearchJobs
@@ -293,11 +381,12 @@ def build_research(instrument: Instrument, runtime: Path, tape_root: Path | None
         from gabfin.research.model import load_model_config
         load_model_config()
         from gabfin.research.budget import budget_from_environment, BudgetConfigError
-        try:
-            budget = budget_from_environment()
-        except BudgetConfigError:
-            budget = None
-            disabled_reason = 'budget_not_configured'
+        if budget is None:
+            try:
+                budget = budget_from_environment()
+            except BudgetConfigError:
+                budget = None
+                disabled_reason = 'budget_not_configured'
         service = (configured_service(research_store, roles_dir=REPO / 'config/agents',
                                      schema_dir=REPO / 'schemas/research', budget=budget)
                    if budget is not None else None)
@@ -306,9 +395,11 @@ def build_research(instrument: Instrument, runtime: Path, tape_root: Path | None
     capture = build_capture(instrument, db, tape_root)
     if directory is not None:
         from gabfin.research.directory_capture import DirectoryCapture
+        earnings = getattr(news_service, 'earnings', None) if news_service is not None else None
         capture = DirectoryCapture(directory, research_store, tape_root or runtime / 'research-tape',
             history=history, calendar=calendar, account=account, limits=limits,
-            quote=quote, observations=observations)
+            quote=quote, observations=observations, spy_tape_root=spy_tape_root,
+            breadth=breadth, news=news_service, earnings=earnings, playbooks=playbooks)
     postmortem = None
     if learning_account is not None and learning_oms is not None:
         from gabfin.research.wiki import LearningBinding, WikiStore
@@ -738,36 +829,66 @@ async def serve(args) -> int:
         desk_bridge=DeskBridge(runtime/'desktop.sqlite',owner_id=runtime_owner(runtime),
                                clock=lambda:datetime.now(timezone.utc))
         calendar = session_clock.calendar if session_clock is not None else None
+        snapshot_client = None
+        if client is not None:
+            from gabfin.providers.massive.snapshot import MassiveSnapshotClient
+            snapshot_client = MassiveSnapshotClient(client)
         def research_quote(identity):
             try:
                 snapshot = market.snapshot([identity])
             except ValueError:
+                snapshot = None
+            quotes = snapshot.quotes if snapshot is not None else ()
+            if quotes:
+                event = quotes[0]
+                return event.payload.model_dump(mode='json') | {
+                    'evidence_id':str(event.event_id), 'event_at':event.event_at.isoformat(),
+                    'available_at':event.available_at.isoformat(), 'source':event.source}
+            if snapshot_client is None or directory is None:
                 return None
-            quotes = snapshot.quotes
-            if not quotes:
+            try:
+                entry = directory.by_id(identity)
+                symbol = entry.get('symbol') if isinstance(entry, dict) else None
+                return snapshot_client.latest_quote(symbol) if symbol else None
+            except Exception:
                 return None
-            event = quotes[0]
-            return event.payload.model_dump(mode='json') | {
-                'evidence_id':str(event.event_id), 'event_at':event.event_at.isoformat(),
-                'available_at':event.available_at.isoformat(), 'source':event.source}
         observations = None
         if not args.offline:
             try:
                 from gabfin.providers.fred.client import FredClient
                 from gabfin.analysis.sources import FredMacroSource
-                from gabfin.research.capture import fred_observations
                 fred = FredClient(transport=_fred_transport())
                 if fred.configured:
-                    observations = fred_observations(FredMacroSource(fred), 'FEDFUNDS')
+                    observations = multi_fred_observations(FredMacroSource(fred))
             except Exception:
                 emit({'kind':'notice','message':'Research macro source unavailable'})
+        try:
+            from gabfin.research.budget import BudgetConfigError, budget_from_environment
+            shared_budget = budget_from_environment()
+        except BudgetConfigError:
+            shared_budget = None
+        news_service = build_news(runtime, budget=shared_budget, calendar=calendar, offline=args.offline)
+        from gabfin.analysis.chart_market_data import ChartMarketDataService
+        swing_tape_root = runtime / 'swing-dataset-v1' / 'tape'
+        market_data = ChartMarketDataService(
+            tape_roots=(swing_tape_root, tape_root),
+            massive_client=client, calendar=calendar)
+        strategies = build_strategy_lab(runtime, strategy_resources, market_data=market_data,
+                                        news_service=news_service)
+        playbooks_index = strategies.playbooks.index if strategies.playbooks else None
+        breadth_reader = research_breadth_source((swing_tape_root, tape_root), calendar=calendar)
         research=build_research(instrument, runtime,Path(args.tape) if args.tape else None,
                                 directory=directory,history=history,calendar=calendar,
                                 account=research_account(desk_bridge,runtime_owner(runtime)),
                                 limits=research_limits(REPO/'config/paper-policy.json'),
                                 quote=research_quote,observations=observations,
                                 learning_account=getattr(args,'learning_account',None),
-                                learning_oms=getattr(args,'learning_oms',None))
+                                learning_oms=getattr(args,'learning_oms',None),
+                                budget=shared_budget,
+                                playbooks=playbooks_index,
+                                news_service=news_service,
+                                breadth=breadth_reader,
+                                spy_tape_root=swing_tape_root)
         discovery = None
         if client is not None:
             from gabfin.universe.composition import build_discovery_composition
@@ -780,12 +901,12 @@ async def serve(args) -> int:
                 model=getattr(getattr(getattr(service, 'model', None), 'config', None), 'model', None))
         universe['discovery'] = discovery
         # The chat path spends out of the same shared budget as research.
-        strategies = build_strategy_lab(runtime, strategy_resources)
         chat=build_chat(jobs=research['jobs'],directory=directory,desk=desk_bridge,
-                        playbooks=strategies.playbooks.index if strategies.playbooks else None)
+                        playbooks=playbooks_index,budget=shared_budget)
         app = create_market_app(store, allowed_origin=origin, gateway=gateway, desk=desk_bridge,
                                 static_dir=static_dir, analysis=planes, universe=universe, options=options,
-                                research=research, subscriptions=subscriptions, chat=chat, strategies=strategies)
+                                research=research, subscriptions=subscriptions, chat=chat, strategies=strategies,
+                                news=news_service, runtime_dir=runtime, repo_root=REPO)
 
         import uvicorn
 
@@ -801,9 +922,20 @@ async def serve(args) -> int:
                                  timeout_graceful_shutdown=5)
         server = uvicorn.Server(http_config)
 
+        from types import SimpleNamespace
         from gabfin.ops.launcher import report,probe_health
         from gabfin.ops.health import dependency_probes
-        probes=dependency_probes(market,research['jobs'],getattr(args,'health_authorities',None))
+        authorities=getattr(args,'health_authorities',None)
+        if authorities is None:
+            def _budget_ready():
+                if shared_budget is None:
+                    return None
+                try:
+                    return shared_budget.cap is not None and shared_budget.remaining() > 0
+                except Exception:
+                    return None
+            authorities=SimpleNamespace(policy=None,calendar=None,budget=_budget_ready)
+        probes=dependency_probes(market,research['jobs'],authorities)
         probes.update(getattr(args,'health_probes',{}))
         async def health_loop():
             while True:

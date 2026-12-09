@@ -4,16 +4,30 @@ import type { ChatInitialContext } from '../features/chat/ChatDrawer';
 import HomePage from '../features/market/HomePage';
 import { type Scenario } from '../features/market/demo-catalog';
 import { useResolvedInstrument } from '../features/market/useResolvedInstrument';
-import type { ChatPlaybookLens } from '../shared/transport/chat';
+import { useI18n } from '../shared/i18n/I18nContext';
+import type {
+  AiChartDrawing,
+  ChatChartAction,
+  ChatChartContext,
+  ChatPlaybookLens,
+} from '../shared/transport/chat';
 import {
   fetchStrategyTriage,
   saveStrategyTriage,
   type Lens,
+  type SessionMode,
   type TriageGrade,
 } from '../shared/transport/strategies';
+
+export interface PendingChartCommand {
+  nonce: number;
+  symbol: string;
+  action: ChatChartAction;
+}
 import {
   AccountIcon,
   ChatIcon,
+  GlobeIcon,
   MoonIcon,
   OptionsIcon,
   OverviewIcon,
@@ -36,26 +50,43 @@ const OptionsWorkspace = lazy(() => import('../features/options/OptionsWorkspace
 const StrategyLabWorkspace = lazy(() => import('../features/strategies/StrategyLabWorkspace'));
 const ChatDrawer = lazy(() => import('../features/chat/ChatDrawer'));
 
-const scenarioMessages: Record<Scenario, string> = {
-  sample: '',
-  offline: '離線情境：保留最後示範資料並標記為舊價；沒有新的市場資料。',
-  missing: '缺資料情境：沒有報價或 K 線，研究只能呈現資料缺口。',
-  empty: '空清單情境：沒有候選，仍可搜尋或重設。',
-};
+const VALID_TIMEFRAMES: readonly ChartTimeframeMode[] = [
+  '1m', '1day', '1week', '1min', '2min', '3min', '5min', '10min', '15min',
+  '20min', '30min', '45min', '60min', '1hour', '2hour', '3hour', '4hour',
+];
+
+function readInitialTimeframe(): ChartTimeframeMode {
+  try {
+    const raw = window.localStorage.getItem('gabfin-cockpit-prefs-v1');
+    if (!raw) return '1m';
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '1m';
+    const saved = (parsed as { savedTimeframe?: unknown }).savedTimeframe;
+    return VALID_TIMEFRAMES.includes(saved as ChartTimeframeMode)
+      ? (saved as ChartTimeframeMode)
+      : '1m';
+  } catch {
+    return '1m';
+  }
+}
 
 export default function App() {
   const session = useServerSession();
   const demo = session.mode === 'demo';
   const { tab, symbol, navigate, navigateTab } = useRoute();
   const { theme, toggleTheme } = useTheme();
+  const { toggleLang, t, msg } = useI18n();
   const [search, setSearch] = useState('');
   const [scenario, setScenario] = useState<Scenario>('sample');
   const [watch, setWatch] = useState<Set<string>>(() => new Set());
   const [planned, setPlanned] = useState<string | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatContext, setChatContext] = useState<ChatInitialContext | null>(null);
-  const [chartTimeframe, setChartTimeframe] = useState<ChartTimeframeMode>('1m');
+  const [chartTimeframe, setChartTimeframe] = useState<ChartTimeframeMode>(readInitialTimeframe);
   const [chartLens, setChartLens] = useState<Lens>('jlaw_vcp');
+  const [chartSessionMode, setChartSessionMode] = useState<SessionMode>('23h');
+  const [aiDrawingsBySymbol, setAiDrawingsBySymbol] = useState<Record<string, AiChartDrawing[]>>({});
+  const [chartCommands, setChartCommands] = useState<PendingChartCommand[]>([]);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [triageMap, setTriageMap] = useState<Record<string, TriageGrade>>({});
   const [triageError, setTriageError] = useState('');
@@ -69,8 +100,21 @@ export default function App() {
   const lastSymbolRef = useRef('AAPL');
   const searchRef = useRef<HTMLInputElement>(null);
   const triageSeqRef = useRef<Record<string, number>>({});
+  const commandNonceRef = useRef(0);
+  const screenshotGetterRef = useRef<(() => string | null) | null>(null);
+  const [hasScreenshotProvider, setHasScreenshotProvider] = useState(false);
   const triageMapRef = useRef<Record<string, TriageGrade>>(triageMap);
   triageMapRef.current = triageMap;
+
+  const registerScreenshot = useCallback((capture: (() => string | null) | null) => {
+    screenshotGetterRef.current = capture;
+    setHasScreenshotProvider(capture !== null);
+  }, []);
+
+  const captureChartScreenshot = useCallback(
+    () => screenshotGetterRef.current?.() ?? null,
+    [],
+  );
 
   useEffect(() => {
     if (symbol) lastSymbolRef.current = symbol;
@@ -80,16 +124,16 @@ export default function App() {
   }, [symbol, session.status]);
 
   const sessionKey = `${session.mode}-${session.status === 'paired' ? 'paired' : 'unpaired'}`;
-  const isSwingTimeframe = chartTimeframe === '1day' || chartTimeframe === '1week';
+  const isHistoricalTimeframe = chartTimeframe !== '1m';
 
-  // Hydrate persisted triage grades once per paired session when entering swing chart mode.
+  // Hydrate persisted triage grades once per paired session when entering historical chart mode.
   useEffect(() => {
     if (demo || session.status !== 'paired') {
       setTriageLoadedSession(null);
       setTriageError('');
       return;
     }
-    if (!isSwingTimeframe || triageLoadedSession === sessionKey) return;
+    if (!isHistoricalTimeframe || triageLoadedSession === sessionKey) return;
     const controller = new AbortController();
     fetchStrategyTriage(controller.signal)
       .then((response) => {
@@ -110,7 +154,7 @@ export default function App() {
         }
       });
     return () => controller.abort();
-  }, [demo, session.status, isSwingTimeframe, triageLoadedSession, sessionKey]);
+  }, [demo, session.status, isHistoricalTimeframe, triageLoadedSession, sessionKey]);
 
   const handleSetTriage = useCallback(
     (targetSymbol: string, grade: TriageGrade) => {
@@ -131,20 +175,81 @@ export default function App() {
         triageMapRef.current = reverted;
         setTriageMap(reverted);
         setTriageError(
-          failure instanceof Error ? failure.message : '儲存觀察分級失敗，已回復先前記錄。',
+          failure instanceof Error
+            ? failure.message
+            : msg('儲存觀察分級失敗，已回復先前記錄。', 'Failed to save triage grade; restored the previous value.'),
         );
       });
     },
-    [demo, session.status],
+    [demo, session.status, msg],
   );
 
   const handleAskAi = useCallback((targetSymbol: string, playbookLens: ChatPlaybookLens) => {
+    const lensLabel = playbookLens === 'jlaw_vcp' ? 'JLaw VCP' : playbookLens;
     setChatContext({
       nonce: Date.now(),
       lens: playbookLens,
-      message: `請以 ${playbookLens === 'jlaw_vcp' ? 'JLaw VCP' : playbookLens} 視角檢視 ${targetSymbol} 的趨勢結構、量價與風控重點。`,
+      message: msg(
+        `請以 ${lensLabel} 視角檢視 ${targetSymbol} 的趨勢結構、量價與風控重點。`,
+        `Review ${targetSymbol} through the ${lensLabel} lens: trend structure, volume/price action, and risk controls.`,
+      ),
     });
     setChatOpen(true);
+  }, [msg]);
+
+  const activeSymbolKey = tab === 'stock' && symbol ? symbol.trim().toUpperCase() : '';
+  const activeChartContext: ChatChartContext | null = activeSymbolKey
+    ? {
+        symbol: activeSymbolKey,
+        timeframe: chartTimeframe,
+        lens: chartLens,
+        session_mode: chartSessionMode,
+      }
+    : null;
+  const activeAiDrawings = activeSymbolKey ? (aiDrawingsBySymbol[activeSymbolKey] ?? []) : [];
+
+  const handleApplyChartAction = useCallback(
+    (action: ChatChartAction, targetSymbol: string): boolean => {
+      const targetKey = targetSymbol.trim().toUpperCase();
+      if (!activeSymbolKey || !targetKey || targetKey !== activeSymbolKey) return false;
+      if (action.kind === 'draw_batch') {
+        setAiDrawingsBySymbol((prev) => {
+          const existing = prev[targetKey] ?? [];
+          return {
+            ...prev,
+            [targetKey]: [...existing, ...action.drawings].slice(-24),
+          };
+        });
+        return true;
+      }
+      if (action.kind === 'clear_ai_drawings') {
+        setAiDrawingsBySymbol((prev) => {
+          if (!(targetKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[targetKey];
+          return next;
+        });
+        return true;
+      }
+      if (action.kind === 'set_timeframe') {
+        setChartTimeframe(action.timeframe);
+        if (action.session_mode) setChartSessionMode(action.session_mode);
+      }
+      setChartCommands((prev) => [
+        ...prev.slice(-19),
+        { nonce: ++commandNonceRef.current, symbol: targetKey, action },
+      ]);
+      return true;
+    },
+    [activeSymbolKey],
+  );
+
+  const handleConsumeChartCommands = useCallback((symbolKey: string, upToNonce: number) => {
+    const targetKey = symbolKey.trim().toUpperCase();
+    setChartCommands((prev) => {
+      const next = prev.filter((cmd) => !(cmd.symbol === targetKey && cmd.nonce <= upToNonce));
+      return next.length === prev.length ? prev : next;
+    });
   }, []);
 
   const toggleWatch = (value: string) =>
@@ -163,13 +268,13 @@ export default function App() {
   return (
     <>
       <div className="app">
-        <aside className="sidebar" aria-label="主導航">
+        <aside className="sidebar" aria-label={t('nav.mainAria')}>
           <div className="brand">
             GabFin<i>.</i>
             <small>EQUITY DESK</small>
           </div>
           <nav className="nav-group">
-            <div className="nav-label">工作區</div>
+            <div className="nav-label">{t('nav.workspaceLabel')}</div>
             <button
               type="button"
               className={`nav-button ${tab === 'overview' ? 'active' : ''}`}
@@ -178,7 +283,7 @@ export default function App() {
               onClick={() => navigateTab('overview')}
             >
               <OverviewIcon />
-              <span>市場總覽</span>
+              <span>{t('nav.overview')}</span>
             </button>
             <button
               type="button"
@@ -190,7 +295,7 @@ export default function App() {
               }
             >
               <StockIcon />
-              <span>個股行情</span>
+              <span>{t('nav.stock')}</span>
             </button>
             <button
               type="button"
@@ -200,7 +305,7 @@ export default function App() {
               onClick={() => navigateTab('research', listSelection?.symbol ?? symbol)}
             >
               <ResearchIcon />
-              <span>研究報告</span>
+              <span>{t('nav.research')}</span>
             </button>
             <button
               type="button"
@@ -210,7 +315,7 @@ export default function App() {
               onClick={() => navigateTab('strategies')}
             >
               <StrategyIcon />
-              <span>策略實驗室</span>
+              <span>{t('nav.strategies')}</span>
             </button>
             <button
               type="button"
@@ -219,7 +324,7 @@ export default function App() {
               onClick={() => navigateTab('account')}
             >
               <AccountIcon />
-              <span>帳戶與委託</span>
+              <span>{t('nav.account')}</span>
             </button>
             <button
               type="button"
@@ -228,7 +333,7 @@ export default function App() {
               onClick={() => navigateTab('options')}
             >
               <OptionsIcon />
-              <span>期權鏈</span>
+              <span>{t('nav.options')}</span>
             </button>
             <button
               type="button"
@@ -242,12 +347,12 @@ export default function App() {
               }}
             >
               <ChatIcon />
-              <span>查詢助手</span>
+              <span>{t('nav.chat')}</span>
             </button>
           </nav>
           <div className="sidebar-foot">
-            <strong>模擬盤工作台</strong>
-            <span>僅供研究查詢 · 不自動下單</span>
+            <strong>{t('nav.footTitle')}</strong>
+            <span>{t('nav.footSubtitle')}</span>
           </div>
         </aside>
 
@@ -266,51 +371,62 @@ export default function App() {
                 ref={searchRef}
                 type="search"
                 value={search}
-                aria-label={demo ? '搜尋示範股票' : '搜尋股票代號'}
-                placeholder="輸入美股代號，如 AAPL、MSFT…"
+                aria-label={demo ? t('topbar.searchDemoAria') : t('topbar.searchServerAria')}
+                placeholder={t('topbar.searchPlaceholder')}
                 onChange={(event) => setSearch(event.target.value)}
               />
             </form>
 
             <div className="top-controls">
-              <span className="pill gray">模擬盤 · 未啟動</span>
+              <span className="pill gray">{t('topbar.paperIdle')}</span>
               {demo ? (
                 <span className={`pill ${scenario === 'offline' ? 'amber' : 'gray'}`}>
-                  {scenario === 'offline' ? '離線示範 · 舊價' : '示範資料'}
+                  {scenario === 'offline' ? t('topbar.demoOffline') : t('topbar.demoSample')}
                 </span>
               ) : (
                 <span className={`pill ${session.status === 'paired' ? 'up' : 'amber'}`}>
-                  {session.status === 'paired' ? '行情已連線' : '行情未登入'}
+                  {session.status === 'paired' ? t('topbar.livePaired') : t('topbar.liveUnpaired')}
                 </span>
               )}
               {demo && (
                 <>
                   <label htmlFor="scenario" className="sr-only">
-                    示範情境
+                    {t('topbar.scenarioAria')}
                   </label>
                   <select
                     id="scenario"
                     className="ctrl-select"
-                    aria-label="示範情境"
+                    aria-label={t('topbar.scenarioAria')}
                     value={scenario}
                     onChange={(event) => setScenario(event.target.value as Scenario)}
                   >
-                    <option value="sample">示範／部分報告</option>
-                    <option value="offline">離線／舊資料</option>
-                    <option value="missing">行情缺資料</option>
-                    <option value="empty">空清單</option>
+                    <option value="sample">{t('topbar.scenarioSample')}</option>
+                    <option value="offline">{t('topbar.scenarioOffline')}</option>
+                    <option value="missing">{t('topbar.scenarioMissing')}</option>
+                    <option value="empty">{t('topbar.scenarioEmpty')}</option>
                   </select>
                 </>
               )}
               <SourceControl />
               <button
                 type="button"
-                className="btn btn-sm btn-secondary"
-                aria-label="切換淺色／深色主題"
+                className="btn btn-sm btn-secondary topbar-compact-btn"
+                aria-label={t('topbar.toggleLang')}
+                title={t('topbar.toggleLang')}
+                data-testid="lang-toggle"
+                onClick={toggleLang}
+              >
+                <GlobeIcon width={14} height={14} />
+                <span>{t('topbar.langShort')}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary topbar-icon-btn"
+                aria-label={t('topbar.toggleTheme')}
+                title={t('topbar.toggleTheme')}
                 onClick={toggleTheme}
               >
                 {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
-                <span>{theme === 'dark' ? '淺色' : '深色'}</span>
               </button>
             </div>
           </header>
@@ -319,26 +435,26 @@ export default function App() {
             <PairingPanel />
             {demo && scenario !== 'sample' && (
               <div className="state-banner" role="status">
-                {scenarioMessages[scenario]}
+                {t(`scenario.${scenario}`)}
               </div>
             )}
             {tab === 'account' ? (
-              <Suspense fallback={<p role="status">載入帳戶…</p>}>
+              <Suspense fallback={<p role="status">{t('loading.account')}</p>}>
                 <AccountWorkspace key={sessionKey} />
               </Suspense>
             ) : tab === 'options' ? (
-              <Suspense fallback={<p role="status">載入期權鏈…</p>}>
+              <Suspense fallback={<p role="status">{t('loading.options')}</p>}>
                 <OptionsWorkspace key={sessionKey} />
               </Suspense>
             ) : tab === 'strategies' ? (
-              <Suspense fallback={<p role="status">載入策略實驗室…</p>}>
+              <Suspense fallback={<p role="status">{t('loading.strategies')}</p>}>
                 <StrategyLabWorkspace
                   key={sessionKey}
                   onInspectSymbol={(selectedSymbol) => navigate(selectedSymbol)}
                 />
               </Suspense>
             ) : tab === 'research' ? (
-              <Suspense fallback={<p role="status">載入研究報告…</p>}>
+              <Suspense fallback={<p role="status">{t('loading.research')}</p>}>
                 <ResearchCenter
                   demo={demo}
                   instrumentId={selectedResearchId ?? resolution.instrument?.id ?? null}
@@ -346,7 +462,7 @@ export default function App() {
                 />
               </Suspense>
             ) : tab === 'stock' && symbol ? (
-              <Suspense fallback={<p role="status">載入個股行情…</p>}>
+              <Suspense fallback={<p role="status">{t('loading.stock')}</p>}>
                 <StockDetail
                   key={symbol}
                   symbol={symbol}
@@ -368,10 +484,15 @@ export default function App() {
                   onAskAi={handleAskAi}
                   onGoToAccount={() => navigateTab('account')}
                   shortcutsDisabled={chatOpen || planned !== null}
+                  aiDrawings={activeAiDrawings}
+                  chartCommands={chartCommands}
+                  onConsumeChartCommands={handleConsumeChartCommands}
+                  onSessionModeSync={setChartSessionMode}
+                  onRegisterScreenshot={registerScreenshot}
                 />
               </Suspense>
             ) : !demo ? (
-              <Suspense fallback={<p role="status">載入觀察清單…</p>}>
+              <Suspense fallback={<p role="status">{t('loading.candidates')}</p>}>
                 <CandidateWorkspace
                   key={sessionKey}
                   paired={session.status === 'paired'}
@@ -379,6 +500,7 @@ export default function App() {
                     setListSelection({ id, symbol: selectedSymbol });
                     navigateTab('research', selectedSymbol);
                   }}
+                  openChart={(selectedSymbol) => navigate(selectedSymbol)}
                 />
               </Suspense>
             ) : (
@@ -394,8 +516,8 @@ export default function App() {
             )}
 
             <footer>
-              <span>GabFin 個人研究工作台 · 僅供分析參考，非投資建議</span>
-              <span>模擬盤唯讀狀態 · 不執行自動交易</span>
+              <span>{t('footer.left')}</span>
+              <span>{t('footer.right')}</span>
             </footer>
           </main>
         </div>
@@ -407,6 +529,10 @@ export default function App() {
             key={sessionKey}
             onClose={() => setChatOpen(false)}
             initialContext={chatContext}
+            chartContext={activeChartContext}
+            captureChartScreenshot={activeSymbolKey && hasScreenshotProvider ? captureChartScreenshot : undefined}
+            aiDrawingCount={activeAiDrawings.length}
+            onApplyChartAction={activeSymbolKey ? handleApplyChartAction : undefined}
           />
         </Suspense>
       )}

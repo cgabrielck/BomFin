@@ -25,9 +25,15 @@ from gabfin.indicators.swing import SWING_CONTEXT, SwingBar, SwingIndicatorEngin
 from gabfin.market.session import NEW_YORK
 from gabfin.research.playbooks import EpisodeNote, PlaybookIndex, RuleCard
 from gabfin.storage.manifest import read_manifest
+from gabfin.strategies.breadth import BROAD_INDEX_SYMBOLS, SECTOR_ETF_SYMBOLS, compute_market_breadth
 from gabfin.strategies.chart_annotations import (
     LENS_STRATEGIES, PINE_CAVEAT, SWING_TIMEFRAMES, TIMEFRAMES, build_chart_annotations, export_pinescript,
 )
+from gabfin.strategies.options_events import (
+    load_verified_event_calendar,
+    load_xnys_calendar_snapshot,
+)
+from gabfin.strategies.premarket_radar import build_premarket_radar
 from gabfin.strategies.swing_replay import ReplayConfig, size_shares
 from gabfin.strategies.swing_strategies import AVWAP_TRAP, SWING_STRATEGY_CATALOG, evaluate_swing_checklist
 
@@ -251,12 +257,17 @@ def _atomic_write(path: Path, payload: bytes) -> None:
 class StrategyLab:
     def __init__(self, dataset_root: Path, preferences_path: Path, *,
                  playbooks: StrategyPlaybooks | None = None,
-                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 market_data=None, news_service=None,
+                 event_calendar_root: Path | None = None):
         self.tape_root = dataset_root / 'tape'
         self.scoreboard_path = dataset_root / 'scoreboard-v1/scoreboard.json'
         self.preferences_path = preferences_path
         self.playbooks = playbooks
         self.clock = clock
+        self.market_data = market_data
+        self.news_service = news_service
+        self.event_calendar_root = Path(event_calendar_root) if event_calendar_root is not None else Path(__file__).resolve().parents[3]
         self._preferences_lock = RLock()
         self._triage_lock = RLock()
 
@@ -265,7 +276,11 @@ class StrategyLab:
             try:
                 return StrategyPreferences.model_validate_json(self.preferences_path.read_bytes())
             except FileNotFoundError:
-                return StrategyPreferences(enabled_strategy_ids=list(SWING_STRATEGY_CATALOG),
+                default_ids = [
+                    strategy_id for strategy_id, meta in SWING_STRATEGY_CATALOG.items()
+                    if meta.get('standalone_entry', True)
+                ]
+                return StrategyPreferences(enabled_strategy_ids=default_ids,
                                            chart_preset='jlaw_vcp', playbook_lens='standard',
                                            risk_per_trade_pct=Decimal('1.0'))
 
@@ -359,11 +374,23 @@ class StrategyLab:
             return _DailyTape()
         first = series.coverage_start.astimezone(NEW_YORK).date()
         last = cutoff.astimezone(NEW_YORK).date()
-        calendar = _calendar(first.year, last.year)
-        labels = calendar.sessions_in_range(first.isoformat(), last.isoformat())
-        sessions = tuple(label.date() for label in labels)
-        if len(labels) and calendar.session_close(labels[-1]) > cutoff:
-            sessions = sessions[:-1]
+        snap = load_xnys_calendar_snapshot(self.event_calendar_root)
+        if (snap is not None
+                and snap.coverage_start <= datetime.combine(first, time.min, tzinfo=NEW_YORK)
+                and snap.coverage_end >= datetime.combine(last + timedelta(days=1), time.min, tzinfo=NEW_YORK)):
+            raw_wins = [
+                w for w in snap.windows
+                if w.session == 'regular' and first <= w.start.astimezone(NEW_YORK).date() <= last
+            ]
+            if raw_wins and raw_wins[-1].end > cutoff:
+                raw_wins = raw_wins[:-1]
+            sessions = tuple(w.start.astimezone(NEW_YORK).date() for w in raw_wins)
+        else:
+            calendar = _calendar(first.year, last.year)
+            labels = calendar.sessions_in_range(first.isoformat(), last.isoformat())
+            sessions = tuple(label.date() for label in labels)
+            if len(labels) and calendar.session_close(labels[-1]) > cutoff:
+                sessions = sessions[:-1]
         if not sessions:
             return _DailyTape()
         last_day_end = datetime.combine(sessions[-1] + timedelta(days=1), time.min, tzinfo=NEW_YORK)
@@ -387,6 +414,13 @@ class StrategyLab:
             if day in allowed:
                 bars.append(SwingBar(day, row['open'], row['high'], row['low'], row['close'], row['volume'], scale))
         return _DailyTape(tuple(bars), sessions)
+
+    def chart_daily_bars(self, symbol: str, cutoff: datetime) -> _DailyTape:
+        if self.market_data is not None:
+            bars, sessions = self.market_data.daily_bars(symbol, cutoff)
+            if bars:
+                return _DailyTape(tuple(bars), tuple(sessions))
+        return self.bars(symbol, cutoff)
 
     def symbols(self) -> list[str]:
         directory = self.tape_root / 'equity'
@@ -610,33 +644,153 @@ def strategies_router(store, *, allowed_origin: str, strategies: StrategyLab) ->
 
     @router.get('/chart-annotations', dependencies=[Depends(read_guard)])
     def chart_annotations(symbol: str = '', lens: str = 'jlaw_vcp', timeframe: str = '1day',
-                          limit: str = '180', cutoff: str | None = None):
+                          limit: str = '180', cutoff: str | None = None,
+                          session_mode: str = '23h', vp_window: str = '60'):
         key, count = _symbol(symbol), _limit(limit, floor=60, ceiling=365)
         _chart_lens(lens)
         if timeframe not in TIMEFRAMES:
             raise HTTPException(400, 'Invalid chart timeframe')
+        if session_mode not in ('23h', 'rth'):
+            raise HTTPException(400, 'Invalid chart session')
+        if vp_window not in ('60', '120'):
+            raise HTTPException(400, 'Invalid volume profile window')
         day, end = _chart_cutoff(cutoff, strategies.clock())
-        if timeframe not in SWING_TIMEFRAMES and day is None:
-            return build_chart_annotations(key, (), lens=lens, timeframe=timeframe, limit=count)
-        stock = daily(key, end)
+
+        def chart_earnings(ticker: str) -> tuple[str | None, dict | None]:
+            if strategies.news_service is None:
+                return None, None
+            try:
+                info = strategies.news_service.earnings(ticker)
+            except Exception:
+                return None, None
+            if not isinstance(info, dict) or not info.get('configured'):
+                return None, None
+            next_date = info.get('next_date')
+            days = info.get('days_to_earnings')
+            if isinstance(info.get('notice'), str) and info['notice']:
+                notice = info['notice']
+            elif isinstance(next_date, str) and next_date:
+                notice = (
+                    f'{ticker} 下次財報日 {next_date}（距今 {days} 交易日）'
+                    if days is not None else f'{ticker} 下次財報日 {next_date}'
+                )
+            else:
+                notice = f'{ticker} 未來 90 日無已公布財報日（Finnhub）'
+            return notice, info
+
+        if timeframe not in SWING_TIMEFRAMES:
+            if day is not None:
+                stock = daily(key, end)
+                if not stock.bars or stock.bars[-1].day != day:
+                    raise HTTPException(400, 'Cutoff must name a local finalized session')
+                return build_chart_annotations(key, (), lens=lens, timeframe=timeframe, limit=count, cutoff_day=day)
+            _, earnings_event = chart_earnings(key)
+            if strategies.market_data is not None:
+                try:
+                    intraday = strategies.market_data.intraday_bars(
+                        key, timeframe, session=session_mode, limit=count, now=strategies.clock())
+                except (OSError, ValueError):
+                    raise HTTPException(503, 'Chart intraday data unavailable') from None
+                return build_chart_annotations(
+                    key, (), lens=lens, timeframe=timeframe, limit=count,
+                    intraday_candles=intraday.get('candles', []), session_mode=session_mode,
+                    earnings_event=earnings_event)
+            return build_chart_annotations(key, (), lens=lens, timeframe=timeframe, limit=count,
+                                           earnings_event=earnings_event)
+
+        def chart_daily(ticker: str, until: datetime) -> _DailyTape:
+            try:
+                return strategies.chart_daily_bars(ticker, until)
+            except (OSError, ValueError, ImportError):
+                raise HTTPException(503, 'Local daily tape unavailable') from None
+
+        stock = chart_daily(key, end) if day is None else daily(key, end)
         if day is not None and (not stock.bars or stock.bars[-1].day != day):
             raise HTTPException(400, 'Cutoff must name a local finalized session')
-        if timeframe not in SWING_TIMEFRAMES:
-            return build_chart_annotations(key, (), lens=lens, timeframe=timeframe, limit=count, cutoff_day=day)
         if not stock.bars:
             raise HTTPException(404, 'No finalized daily bars')
         benchmark = ()
         if lens != 'none':
-            spy = stock if key == 'SPY' else daily('SPY', end)
+            spy = stock if key == 'SPY' else (chart_daily('SPY', end) if day is None else daily('SPY', end))
             benchmark = _spy_bars(stock, spy)
+        # Finnhub does not serve point-in-time historical earnings; suppress live earnings when cutoff is pinned.
+        earnings_notice, earnings_event = (None, None) if day is not None else chart_earnings(key)
         try:
             calendar = _calendar(stock.bars[0].day.year, stock.bars[-1].day.year)
             return build_chart_annotations(key, stock.bars, benchmark, lens=lens, timeframe=timeframe,
                                            limit=count, cutoff_day=day,
                                            replay_end_before=strategies.holdout_reserved_from(),
-                                           calendar=calendar)
+                                           calendar=calendar, vp_window=int(vp_window),
+                                           earnings_notice=earnings_notice, earnings_event=earnings_event)
         except (ImportError, ValueError):
             raise HTTPException(503, 'Local chart annotations unavailable') from None
+
+    @router.get('/breadth', dependencies=[Depends(read_guard)])
+    def breadth(cutoff: str | None = None):
+        day, end = _chart_cutoff(cutoff, strategies.clock())
+        universe = list(dict.fromkeys(
+            (*BROAD_INDEX_SYMBOLS, *SECTOR_ETF_SYMBOLS, *(strategies.symbols() or DATASET_SYMBOLS))
+        ))
+        loaded = {}
+        for sym in universe:
+            try:
+                tape = strategies.chart_daily_bars(sym, end)
+            except (OSError, ValueError, ImportError):
+                continue
+            if tape.bars:
+                loaded[sym] = tape.bars
+        cutoff_day = day if day is not None else max(
+            (bars[-1].day for bars in loaded.values()), default=end.astimezone(NEW_YORK).date()
+        )
+        return compute_market_breadth(loaded, cutoff_day=cutoff_day)
+
+    @router.get('/radar', dependencies=[Depends(read_guard)])
+    def radar(account_equity: str = '100000', cutoff: str | None = None):
+        from starlette.responses import JSONResponse
+        equity = _account_equity(account_equity)
+        day, end = _chart_cutoff(cutoff, strategies.clock())
+        current = preferences()
+        universe = list(dict.fromkeys(
+            (*BROAD_INDEX_SYMBOLS, *SECTOR_ETF_SYMBOLS, *(strategies.symbols() or DATASET_SYMBOLS))
+        ))
+        loaded = {}
+        for sym in universe:
+            try:
+                tape = strategies.chart_daily_bars(sym, end)
+            except (OSError, ValueError, ImportError):
+                continue
+            if tape.bars:
+                loaded[sym] = tape.bars
+        cutoff_day = day if day is not None else max(
+            (bars[-1].day for bars in loaded.values()), default=end.astimezone(NEW_YORK).date()
+        )
+        cal_snap = load_xnys_calendar_snapshot(strategies.event_calendar_root)
+        earnings_map: dict[str, dict] = {}
+        if day is None and strategies.news_service is not None:
+            for sym in loaded:
+                if sym in BROAD_INDEX_SYMBOLS or sym in SECTOR_ETF_SYMBOLS:
+                    continue
+                try:
+                    info = strategies.news_service.earnings(sym)
+                    if isinstance(info, dict):
+                        earnings_map[sym] = info
+                except Exception:
+                    continue
+        event_feed = load_verified_event_calendar(strategies.event_calendar_root)
+        event_day = day if day is not None else end.astimezone(NEW_YORK).date()
+        payload = build_premarket_radar(
+            cutoff_day=cutoff_day,
+            series_by_symbol=loaded,
+            calendar=cal_snap,
+            event_feed=event_feed,
+            account_equity=equity,
+            risk_per_trade_pct=current.risk_per_trade_pct,
+            playbooks=strategies.playbooks.index if strategies.playbooks else None,
+            earnings_by_symbol=earnings_map,
+            enabled_strategy_ids=current.enabled_strategy_ids,
+            event_day=event_day,
+        )
+        return JSONResponse(payload, headers={'cache-control': 'no-store'})
 
     @router.get('/triage', dependencies=[Depends(read_guard)])
     def get_triage():

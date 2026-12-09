@@ -1,5 +1,11 @@
 # Known issues
 
+- 2026-12-09 **Session 5A 盤前問題已修＋美股開市待決閘門（Session 5B）**：
+  - **已修（Session 5A RED→GREEN＋Gate 5A `APPROVE`）**：(A) Massive `/v2/snapshot` `ticker.lastQuote` 奈秒報價與嵌套時間戳隔離；(B) `AlpacaPaperBroker.symbol_lookup` UUID→SPY 釘選與唯讀 `build_instrument_lookup`；(C) `desk-server.py` `doctor` `research=healthy` fallback；(D) Massive 共享代理 WS `"subscription accepted"` ACK、`auth_failed` 與 dead-session fail-closed；`orb_setup.py` WAL 零附檔唯讀 `_open_readonly_sqlite`、鎖定封存與嚴格政策/clean-OMS 預檢。
+  - **開市待驗／已知殘餘**：(1) 離峰實測（`03:54Z`）Massive 股票串流延遲約 `13.2s`（REST `~10.8s`），`ORBMarketAdapter` 2 秒門檻與 G2 RTH 資格須於美股正常盤（`22:30 HKT` 後）實測確認；(2) Alpaca Paper 帳戶現有手動持倉（`LLY`、`MA`）在保持不動前，`AccountReconciler` 會持續誠實回報 `position_mismatch` 並維持 `entry_allowed=false`（不削弱風控）；(3) ~~`scripts/desk-server.py` 呼叫 `_budget_ready` 時 `ModelBudget` 仍以一般 SQLite 連線執行 `PRAGMA journal_mode=WAL`~~ → **已於 Session 6 修復並獲 Gate 6 `APPROVE`**（[budget.py](../../services/gabfin/research/budget.py) 改 `?mode=ro` ＋ `busy_timeout=5000` ＋ `query_only=ON` ＋ 雙表 fail-closed 與 `BEGIN IMMEDIATE` 原子狀態保護）。
+
+- 2026-12-09 **研究模型多輪工具累加 Token 預算限制（Gate 2 非阻擋殘餘設計風險）**：`services/gabfin/research/model.py` 會將每輪 `prompt_tokens` 累加至 `total_input`，故 `technical`（`max_input_tokens=20000`）已針對「首輪（含 K 線 20 根明細＋40 根起迄錨點、25 指標、`quote`）＋單輪批次呼叫工具＋終輪回答」收斂至保守估算 `~18.7k < 20,000`（啟發式公式，`.venv` 未安裝 `tiktoken`）。若模型未依 prompt 指引將工具集中於同一輪而分多輪逐一呼叫（例如先呼 `read_bars` 下一輪再呼 `compute_indicators`），累計 `total_input` 可能觸發 `budget_exhausted`／`budget_exceeded`（fail-closed 判報告無效、不超支）。`discovery`／`portfolio` 亦採同一累加機制，現行壓測僅涵蓋單輪批次上限（`technical`）與單工具累積上限（`discovery`/`portfolio`）。
+
 - 2026-12-05 **`/v1/account` 在 publisher 持寫鎖時回 500**（已修，RED→GREEN）。根因：`DeskBridge.snapshot` 每次 GET 都開 `BEGIN IMMEDIATE`、在 GET 內重建 `AccountObservationStore` DDL、再用 `BEGIN IMMEDIATE` 讀 observation，共搶三次寫鎖；publisher 持寫交易時讀取等 `timeout=5` 後拋 `database is locked` → 500。修法與證據見 [execution](execution.md) 與 [D016](decisions.md#d016--共享桌面庫的讀路徑不得取寫鎖)。實測：修前 5.48s 失敗、修後 0.03s 成功；端對端 20 次真實 GET 全部 200。
 
 - 2026-12-06 研究中心預算啟用、production 快照及模型重複讀取超限已修；正式 AAPL 三角色完成，驗證與限制由 [execution](execution.md) 最新條目擁有。未配置部署仍保留拒絕消費及明確預算提示。

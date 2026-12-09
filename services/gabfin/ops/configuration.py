@@ -12,7 +12,10 @@ MARKET_NAMES = frozenset(('MASSIVE_BASE_URL', 'MASSIVE_API_KEY', 'MASSIVE_WS_PAT
                           'MASSIVE_MAX_SUBSCRIPTIONS', 'MASSIVE_REST_QPM'))
 RESEARCH_NAMES = frozenset(('LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL',
                             'LLM_TIMEOUT_SECONDS', 'FRED_API_KEY',
-                            'LLM_BUDGET_CONFIG', 'LLM_BUDGET_LEDGER'))
+                            'LLM_BUDGET_CONFIG', 'LLM_BUDGET_LEDGER',
+                            'FINNHUB_API_KEY', 'NEWS_CACHE_TTL_SECONDS',
+                            'NEWS_TRANSLATE_ENABLED', 'NEWS_TRANSLATE_DAILY_CAP',
+                            'NEWS_TRANSLATE_MODEL', 'CHAT_VISION_ENABLED'))
 SUPPORTED = BROKER_NAMES | MARKET_NAMES | RESEARCH_NAMES
 
 

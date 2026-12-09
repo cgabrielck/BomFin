@@ -229,6 +229,36 @@ def usage_is_billable(input_tokens: int, output_tokens: int,
     return True
 
 
+def _usage_from_json(raw: str) -> UsageRecord:
+    document = json.loads(raw)
+    return UsageRecord(
+        input_tokens=int(document['input_tokens']),
+        output_tokens=int(document['output_tokens']),
+        amount=Decimal(document['amount']),
+        currency=document['currency'],
+        price_version=document['price_version'],
+        model=document['model'],
+        recorded_at=datetime.fromisoformat(document['recorded_at']))
+
+
+def _row_to_reservation(row: sqlite3.Row) -> Reservation:
+    usage = _usage_from_json(row['usage']) if row['usage'] else None
+    return Reservation(
+        reservation_id=UUID(row['reservation_id']),
+        budget_id=UUID(row['budget_id']),
+        job_id=UUID(row['job_id']),
+        model=row['model'],
+        amount=Decimal(row['amount']),
+        currency=row['currency'],
+        status=row['status'],
+        actual_amount=None if row['actual_amount'] is None else Decimal(row['actual_amount']),
+        price_version=row['price_version'],
+        created_at=datetime.fromisoformat(row['created_at']),
+        updated_at=datetime.fromisoformat(row['updated_at']),
+        usage=usage,
+        reason=row['reason'])
+
+
 class ModelBudget:
     """The shared, durable budget for model calls.
 
@@ -265,6 +295,7 @@ class ModelBudget:
              currency TEXT NOT NULL,
              diagnostic_used TEXT NOT NULL DEFAULT '0')""",
     )
+    _REQUIRED_TABLES = frozenset({'model_budget_reservations', 'model_budget_periods'})
 
     def __init__(self, path: Path | str, *, config: Mapping[str, Any] | None = None,
                  prices: PriceTable | None = None, clock: Callable[[], datetime] | None = None,
@@ -333,6 +364,29 @@ class ModelBudget:
         connection.execute('pragma busy_timeout=5000')
         return connection
 
+    def _connect_readonly(self) -> sqlite3.Connection:
+        """Open the budget ledger strictly read-only without PRAGMA journal_mode or DDL writes."""
+        if self._path.is_symlink() or not self._path.is_file():
+            raise sqlite3.OperationalError('budget_ledger_unavailable')
+        resolved = self._path.resolve()
+        connection = sqlite3.connect(resolved.as_uri() + '?mode=ro', uri=True, timeout=5)
+        try:
+            connection.execute('pragma busy_timeout=5000')
+            connection.execute('pragma query_only=ON')
+            tables = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                    " AND name IN ('model_budget_reservations', 'model_budget_periods')"
+                ).fetchall()
+            }
+            if tables != self._REQUIRED_TABLES:
+                raise sqlite3.OperationalError('budget_ledger_schema_incomplete')
+        except BaseException:
+            connection.close()
+            raise
+        return connection
+
     def _ensure_schema(self) -> None:
         connection = self._connect()
         try:
@@ -379,15 +433,14 @@ class ModelBudget:
         return self._prices.resolve(model)
 
     def _rows(self, period: str) -> list[sqlite3.Row]:
-        connection = self._connect()
+        connection = self._connect_readonly()
         try:
             connection.row_factory = sqlite3.Row
-            rows = connection.execute(
+            return connection.execute(
                 'SELECT * FROM model_budget_reservations WHERE period=?',
                 (period,)).fetchall()
         finally:
             connection.close()
-        return rows
 
     def _totals(self, period: str) -> tuple[Decimal, Decimal, int]:
         spent = Decimal('0')
@@ -426,7 +479,7 @@ class ModelBudget:
     def diagnostic_used(self) -> Decimal:
         """How much of the bounded diagnostic allowance has been used."""
         period = self._period(self._now())
-        connection = self._connect()
+        connection = self._connect_readonly()
         try:
             row = connection.execute(
                 'SELECT diagnostic_used FROM model_budget_periods WHERE period=?',
@@ -484,9 +537,15 @@ class ModelBudget:
             connection.close()
         return record
 
-    def _update(self, reservation_id: UUID, **fields: Any) -> Reservation:
+    def _update(self, reservation_id: UUID, *,
+                expected_statuses: tuple[str, ...] | None = None,
+                **fields: Any) -> Reservation:
         connection = self._connect()
+        rejected_status = False
+        not_found = False
+        updated_row: sqlite3.Row | None = None
         try:
+            connection.row_factory = sqlite3.Row
             connection.execute('BEGIN IMMEDIATE')
             existing = connection.execute(
                 'SELECT * FROM model_budget_reservations WHERE reservation_id=?',
@@ -494,38 +553,58 @@ class ModelBudget:
             if existing is None:
                 connection.rollback()
                 raise ReservationRejected(('reservation_not_found',))
-            allowed = {'status', 'actual_amount', 'price_version', 'updated_at',
-                       'usage', 'reason'}
-            unknown = set(fields) - allowed
-            if unknown:
+            if expected_statuses is not None and existing['status'] not in expected_statuses:
                 connection.rollback()
-                raise ValueError('Unknown reservation field')
-            sets = []
-            values: list[Any] = []
-            for name, value in fields.items():
-                sets.append(f'{name}=?')
-                if name == 'actual_amount':
-                    values.append(None if value is None else _decimal_text(value))
-                elif name == 'usage':
-                    values.append(None if value is None else value.to_json())
-                elif name == 'updated_at':
-                    values.append(value.isoformat())
+                rejected_status = True
+            else:
+                allowed = {'status', 'actual_amount', 'price_version', 'updated_at',
+                           'usage', 'reason'}
+                unknown = set(fields) - allowed
+                if unknown:
+                    connection.rollback()
+                    raise ValueError('Unknown reservation field')
+                sets = []
+                values: list[Any] = []
+                for name, value in fields.items():
+                    sets.append(f'{name}=?')
+                    if name == 'actual_amount':
+                        values.append(None if value is None else _decimal_text(value))
+                    elif name == 'usage':
+                        values.append(None if value is None else value.to_json())
+                    elif name == 'updated_at':
+                        values.append(value.isoformat())
+                    else:
+                        values.append(value)
+                values.extend((str(reservation_id), existing['status']))
+                cursor = connection.execute(
+                    'UPDATE model_budget_reservations SET ' + ','.join(sets) +
+                    ' WHERE reservation_id=? AND status=?', values)
+                if cursor.rowcount != 1:
+                    connection.rollback()
+                    rejected_status = True
                 else:
-                    values.append(value)
-            values.append(str(reservation_id))
-            connection.execute(
-                'UPDATE model_budget_reservations SET ' + ','.join(sets) +
-                ' WHERE reservation_id=?', values)
-            connection.commit()
+                    updated_row = connection.execute(
+                        'SELECT * FROM model_budget_reservations WHERE reservation_id=?',
+                        (str(reservation_id),)).fetchone()
+                    if updated_row is None:
+                        connection.rollback()
+                        not_found = True
+                    else:
+                        connection.commit()
         except BaseException:
             connection.rollback()
             raise
         finally:
             connection.close()
-        return self._load(reservation_id)
+        if rejected_status:
+            raise ReservationRejected(('reservation_not_reserved',),
+                                      remaining=self.remaining())
+        if not_found or updated_row is None:
+            raise ReservationRejected(('reservation_not_found',))
+        return _row_to_reservation(updated_row)
 
     def _load(self, reservation_id: UUID) -> Reservation:
-        connection = self._connect()
+        connection = self._connect_readonly()
         try:
             connection.row_factory = sqlite3.Row
             row = connection.execute(
@@ -535,31 +614,7 @@ class ModelBudget:
             connection.close()
         if row is None:
             raise ReservationRejected(('reservation_not_found',))
-        usage = None
-        if row['usage']:
-            document = json.loads(row['usage'])
-            usage = UsageRecord(
-                input_tokens=int(document['input_tokens']),
-                output_tokens=int(document['output_tokens']),
-                amount=Decimal(document['amount']),
-                currency=document['currency'],
-                price_version=document['price_version'],
-                model=document['model'],
-                recorded_at=datetime.fromisoformat(document['recorded_at']))
-        return Reservation(
-            reservation_id=UUID(row['reservation_id']),
-            budget_id=UUID(row['budget_id']),
-            job_id=UUID(row['job_id']),
-            model=row['model'],
-            amount=Decimal(row['amount']),
-            currency=row['currency'],
-            status=row['status'],
-            actual_amount=None if row['actual_amount'] is None else Decimal(row['actual_amount']),
-            price_version=row['price_version'],
-            created_at=datetime.fromisoformat(row['created_at']),
-            updated_at=datetime.fromisoformat(row['updated_at']),
-            usage=usage,
-            reason=row['reason'])
+        return _row_to_reservation(row)
 
     def check(self, *, model: str, input_tokens: int, output_tokens: int) -> Decimal:
         """Whether a call of this size could be paid for, without holding it.
@@ -678,7 +733,8 @@ class ModelBudget:
             input_tokens=input_tokens, output_tokens=output_tokens, amount=amount,
             currency=self._currency, price_version=self._prices.price_version,
             model=record.model, recorded_at=moment)
-        return self._update(reservation_id, status='settled', actual_amount=amount,
+        return self._update(reservation_id, expected_statuses=('reserved',),
+                            status='settled', actual_amount=amount,
                             price_version=self._prices.price_version, updated_at=moment,
                             usage=usage, reason=None)
 
@@ -694,7 +750,8 @@ class ModelBudget:
             raise ReservationRejected(('reservation_not_reserved',),
                                       remaining=self.remaining())
         moment = self._now()
-        return self._update(reservation_id, status='unknown', actual_amount=None,
+        return self._update(reservation_id, expected_statuses=('reserved', 'unknown'),
+                            status='unknown', actual_amount=None,
                             updated_at=moment, usage=None, reason=reason)
 
     def release(self, reservation_id: UUID, *, reason: str = 'released') -> Reservation:
@@ -708,7 +765,8 @@ class ModelBudget:
             raise ReservationRejected(('reservation_not_reserved',),
                                       remaining=self.remaining())
         moment = self._now()
-        return self._update(reservation_id, status='released', actual_amount=None,
+        return self._update(reservation_id, expected_statuses=('reserved',),
+                            status='released', actual_amount=None,
                             updated_at=moment, usage=None, reason=reason)
 
     def allow_diagnostic(self, *, job_id: UUID | str, model: str) -> Reservation:
@@ -771,7 +829,7 @@ class ModelBudget:
     def usage_records(self, *, period: str | None = None) -> tuple[UsageRecord, ...]:
         """Every settled usage record in a period, oldest first."""
         target = period or self._period(self._now())
-        connection = self._connect()
+        connection = self._connect_readonly()
         try:
             rows = connection.execute(
                 'SELECT usage FROM model_budget_reservations'
@@ -779,30 +837,20 @@ class ModelBudget:
                 (target,)).fetchall()
         finally:
             connection.close()
-        records = []
-        for row in rows:
-            document = json.loads(row[0])
-            records.append(UsageRecord(
-                input_tokens=int(document['input_tokens']),
-                output_tokens=int(document['output_tokens']),
-                amount=Decimal(document['amount']),
-                currency=document['currency'],
-                price_version=document['price_version'],
-                model=document['model'],
-                recorded_at=datetime.fromisoformat(document['recorded_at'])))
-        return tuple(records)
+        return tuple(_usage_from_json(row[0]) for row in rows)
 
     def reservations(self) -> tuple[Reservation, ...]:
         """Every reservation in the current period, oldest first."""
         period = self._period(self._now())
-        connection = self._connect()
+        connection = self._connect_readonly()
         try:
+            connection.row_factory = sqlite3.Row
             rows = connection.execute(
-                'SELECT reservation_id FROM model_budget_reservations'
+                'SELECT * FROM model_budget_reservations'
                 ' WHERE period=? ORDER BY created_at, rowid', (period,)).fetchall()
         finally:
             connection.close()
-        return tuple(self._load(UUID(row[0])) for row in rows)
+        return tuple(_row_to_reservation(row) for row in rows)
 
 
 def load_budget_config(document: Mapping[str, Any]) -> dict[str, Any]:

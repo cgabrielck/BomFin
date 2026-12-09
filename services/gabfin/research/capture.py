@@ -47,13 +47,35 @@ is handed its sources and reads only what it was given.
 """
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
+from inspect import signature
+from math import isfinite
 from typing import Any
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from gabfin.analysis.plane import AnalysisUnavailable, IndicatorPlane
-from gabfin.contracts.market import Timeframe, TimeUnit
+from gabfin.contracts.market import AssetClass, Timeframe, TimeUnit
 from gabfin.indicators.inputs import PriceBar
+from gabfin.indicators.swing import SWING_CONTEXT, SwingBar
+from gabfin.research.playbooks import select_relevant_cards
+from gabfin.research.store import ResearchStore, _count_items, _find_look_ahead
+from gabfin.research.tools import MAX_MODEL_NEWS, MAX_MODEL_PLAYBOOKS
+from gabfin.strategies.swing_strategies import evaluate_swing_checklist
+from gabfin.strategies.volume_profile import rolling_volume_profile
+
+
+_NEW_YORK = ZoneInfo('America/New_York')
+_VOLUME_WINDOW_DAYS = 60
+_BREADTH_INDEX_FIELDS = (
+    'close', 'sma50', 'sma200', 'above_sma50', 'above_sma200', 'sma50_slope_positive',
+)
+_INSTRUMENT_FIELDS = (
+    'symbol', 'instrument_id', 'name', 'source', 'primary_exchange', 'sic_description',
+    'sic_code', 'market_cap', 'type', 'currency_name', 'list_date', 'description',
+    'sector', 'industry', 'asset_class', 'market',
+)
+
 
 #: The coverages the indicator contract accepts. A tape series written
 #: with anything else yields `unknown`, and the indicator plane then
@@ -316,11 +338,20 @@ class SnapshotCapture:
     """
 
     def __init__(self, store, *, bars, indicators=None, observations=None,
-                 quote=None, account=None, limits=None):
+                 quote=None, account=None, limits=None, spy_bars=None,
+                 breadth=None, news=None, earnings=None, playbooks=None,
+                 instrument_metadata=None, clock=None):
         if bars is None:
             raise CaptureError('A snapshot needs a bar source')
         self._store = store
         self._bars = bars
+        self._spy_bars = spy_bars
+        self._breadth = breadth
+        self._news = news
+        self._instrument_metadata = instrument_metadata
+        self._earnings = earnings
+        self._playbooks = playbooks
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._indicators = indicators
         self._observations = observations
         self._quote = quote
@@ -360,6 +391,11 @@ class SnapshotCapture:
         rows = self._read_rows(instrument_id, timeframe)
         coverage = self._coverage_of(timeframe)
         context['bars'] = self._visible_bars(rows, symbol, timeframe, moment, coverage)
+        metadata = self._instrument_metadata
+        asset_class = metadata.get('asset_class') if isinstance(metadata, Mapping) else None
+        if (timeframe.unit is TimeUnit.TRADING_DAY and timeframe.count == 1
+                and asset_class in (None, AssetClass.EQUITY)):
+            context.update(self._daily_swing(symbol, timeframe, moment, context['bars'], coverage))
         context['source_coverage'] = coverage
         if coverage == 'unknown':
             quality.append('source_coverage_unknown')
@@ -385,6 +421,24 @@ class SnapshotCapture:
         if quote is None:
             quality.append('massive_snapshot_unavailable')
 
+        if self._news is not None or self._earnings is not None:
+            articles = self._read_news(symbol, moment)
+            earnings = self._read_earnings(symbol, moment, quality)
+            context.update(news_digest=articles, earnings_alert=earnings,
+                           news_context={'articles': articles, 'earnings_alert': earnings})
+
+        if self._breadth is not None:
+            context['market_breadth'] = self._read_breadth(moment)
+        if isinstance(metadata, Mapping) and not _find_look_ahead(metadata, moment):
+            fields = _source_fields(metadata, _INSTRUMENT_FIELDS)
+            if fields:
+                context['instrument_metadata'] = dict(fields, evidence_id=_evidence())
+
+        if self._playbooks is not None:
+            context['playbook_cards'] = self._read_playbooks(
+                context.get('swing_analysis'), context.get('market_breadth'),
+            )
+
         context['account'] = account
         quality.extend(account_quality)
 
@@ -400,23 +454,9 @@ class SnapshotCapture:
         context['gaps'] = gaps
 
         payload = canonical(context)
-        # Bars, macro data and indicators share one bounded document. The
-        # per-series cap alone does not ensure their combined size fits.
-        # Retain every latest indicator and all source bars; trim only older
-        # display points, after computation over the full frozen history.
-        from gabfin.research.store import ResearchStore, _count_items
-        item_limit = getattr(self._store, 'MAX_CONTEXT_ITEMS', ResearchStore.MAX_CONTEXT_ITEMS)
-        truncated = False
-        while _count_items(payload) > item_limit:
-            changed = False
-            for indicator in payload['indicators']:
-                if len(indicator.get('points', ())) > 1:
-                    indicator['points'].pop(0)
-                    changed = truncated = True
-            if not changed:
-                break  # The store still refuses oversized source evidence.
-        if truncated:
-            quality.append('indicator_history_truncated')
+        quality.extend(_trim_context(payload, getattr(
+            self._store, 'MAX_CONTEXT_ITEMS', ResearchStore.MAX_CONTEXT_ITEMS,
+        )))
         evidence = _collect_evidence(payload)
         snapshot_id = self._store.create_snapshot(
             as_of=moment,
@@ -518,6 +558,42 @@ class SnapshotCapture:
             })
         visible.sort(key=lambda bar: bar['event_at'])
         return canonical(visible)
+
+    def _daily_swing(self, symbol, timeframe, as_of, visible_bars, coverage) -> dict:
+        try:
+            bars = _swing_series(visible_bars, coverage)
+            if len(bars) < 5:
+                return {}
+            spy = self._swing_benchmark(timeframe, as_of, coverage, {bar.day for bar in bars})
+            checklist = evaluate_swing_checklist(symbol, bars, spy)
+            bins = rolling_volume_profile(bars, cutoff_day=bars[-1].day, window_days=_VOLUME_WINDOW_DAYS)
+        except Exception:  # Optional research derived from histories that may be incomplete.
+            return {}
+
+        stage2 = checklist['stage2']
+        swing = {
+            key: checklist[key] for key in (
+                'as_of', 'vcp', 'volume_ratio_50', 'ema_10', 'ema_21', 'sma_50', 'sma_200',
+                'donchian_upper_20', 'rsi_2', 'setups', 'suggested_stop',
+            )
+        }
+        swing.update(
+            close=str(bars[-1].close), stage2_pass=stage2['pass'], stage2_score=stage2['points'],
+            stage2_checks=stage2['checks'], rs_vs_spy=checklist['relative_strength_spy'],
+            red_flags=[name for name, passed in stage2['checks'].items() if passed is False],
+            evidence_id=_evidence(),
+        )
+        return {'swing_analysis': swing, 'volume_profile': _volume_summary(bins)}
+
+    def _swing_benchmark(self, timeframe, as_of, coverage, days) -> list[SwingBar]:
+        if self._spy_bars is None:
+            return []
+        try:
+            rows = self._spy_bars() if callable(self._spy_bars) else self._spy_bars
+            visible = self._visible_bars(rows, 'SPY', timeframe, as_of, coverage)
+            return [bar for bar in _swing_series(visible, coverage) if bar.day in days]
+        except Exception:  # An unavailable benchmark leaves the stock checklist usable.
+            return []
 
     # --- indicators -------------------------------------------------------
 
@@ -653,6 +729,139 @@ class SnapshotCapture:
                                          record.get('observation_date', '')))
         return canonical(visible), []
 
+    # --- optional enrichment ----------------------------------------------
+
+    def _read_playbooks(self, swing, breadth) -> list[dict]:
+        swing = swing or {}
+        vcp = swing.get('vcp', {})
+        range_ratio = vcp.get('prior_range_ratio')
+        dry_ratio = vcp.get('prior_dry_volume_ratio')
+        regime = (breadth or {}).get('regime')
+        hints = {
+            'stage2_passed': swing.get('stage2_pass'),
+            'vcp_tight': Decimal(range_ratio) <= Decimal('.40') if range_ratio is not None else None,
+            'volume_dry_up': Decimal(dry_ratio) < Decimal('.75') if dry_ratio is not None else None,
+            'market_regime': {'selective': 'neutral', 'defensive': 'risk_off',
+                              'cash_preservation': 'risk_off'}.get(regime, regime),
+        }
+        selected = []
+        try:
+            cards = self._playbooks.cards()
+            # The selector caps each role. A snapshot serves multiple roles
+            # and keeps the most relevant technical cards at the front.
+            for role in ('technical', 'discovery', 'portfolio'):
+                selected.extend(select_relevant_cards(
+                    dict(hints, role=role), cards, max_cards=MAX_MODEL_PLAYBOOKS - len(selected),
+                ))
+        except Exception:  # An unavailable local index leaves no rule cards.
+            return []
+        return [
+            {
+                'card_id': card.card_id, 'title': card.title, 'youtuber': card.youtuber,
+                'category': card.category, 'summary': card.summary[:240],
+                'content_hash': card.content_hash, 'source_urls': list(card.source_urls),
+                'verification_status': card.verification_status, 'evidence_id': str(card.evidence_id),
+            }
+            for card in selected
+        ]
+
+    def _read_breadth(self, as_of: datetime) -> dict | None:
+        if not callable(self._breadth):
+            return None
+        try:
+            breadth = _call_with_argument(self._breadth, as_of)
+            if not isinstance(breadth, Mapping) or not breadth or _find_look_ahead(breadth, as_of):
+                return None
+            cutoff_day = breadth.get('cutoff_day')
+            if cutoff_day is not None and date.fromisoformat(str(cutoff_day)) > as_of.astimezone(_NEW_YORK).date():
+                return None
+        except Exception:  # Optional breadth data can be unavailable.
+            return None
+
+        track_a = breadth.get('track_a')
+        track_b = breadth.get('track_b')
+        sector_pct = breadth.get('sector_pct_above_sma50')
+        if sector_pct is None and isinstance(track_b, Mapping):
+            sector_pct = track_b.get('sector_pct_above_sma50')
+        indexes = {}
+        if isinstance(track_a, Mapping):
+            indexes = {_source_text(ticker, 20): _source_fields(row, _BREADTH_INDEX_FIELDS)
+                       for ticker, row in track_a.items() if isinstance(ticker, str) and isinstance(row, Mapping)}
+        missing = breadth.get('missing_symbols')
+        return {
+            'exposure_cap': _source_scalar(breadth.get('exposure_cap')),
+            'regime': _source_scalar(breadth.get('regime')),
+            'degraded': _source_scalar(breadth.get('degraded')),
+            'sector_pct_above_sma50': _source_scalar(sector_pct),
+            'track_a': indexes,
+            'missing_symbols': ([_source_text(ticker, 20) for ticker in missing if isinstance(ticker, str)]
+                                if isinstance(missing, (list, tuple)) else []),
+            'evidence_id': _evidence(),
+        }
+
+    def _read_news(self, symbol: str, as_of: datetime) -> list[dict]:
+        if not callable(self._news):
+            return []
+        try:
+            response = _call_with_argument(self._news, symbol)
+            rows = response.get('articles') if isinstance(response, Mapping) else response
+            published = []
+            for row in rows or ():
+                if not isinstance(row, Mapping):
+                    continue
+                try:
+                    moment = _aware_utc_stamp(row.get('published_at'))
+                    if moment is None or moment > as_of:
+                        continue
+                    et_day = moment.astimezone(_NEW_YORK).date().isoformat()
+                except (ValueError, OverflowError):
+                    continue
+                published.append((moment, et_day, row))
+        except Exception:  # Optional provider data can be unavailable.
+            return []
+        published.sort(key=lambda item: item[0])
+        return [
+            {
+                'title': _source_text(row.get('title'), 300),
+                'publisher': _source_text(row.get('publisher'), 160),
+                'published_et_date': et_day,
+                'published_at': canonical(moment),
+                'summary': _source_text(row.get('summary'), 300),
+                'evidence_id': _evidence(),
+            }
+            for moment, et_day, row in published[-MAX_MODEL_NEWS:]
+        ]
+
+    def _read_earnings(self, symbol: str, as_of: datetime, quality: list[str]) -> dict | None:
+        if not callable(self._earnings):
+            return None
+        try:
+            now = _aware_utc_stamp(self._clock())
+            if now is None:
+                return None
+            if abs((now - as_of).total_seconds()) > 300:
+                quality.append('earnings_unavailable_historical_cutoff')
+                return None
+            alert = self._earnings(symbol)
+            if not isinstance(alert, Mapping):
+                return None
+            next_day = date.fromisoformat(str(alert.get('next_date')))
+        except Exception:  # The scheduled date is unavailable.
+            return None
+        if next_day < as_of.date():
+            return None
+        days = alert.get('days_to_earnings')
+        # This is a scheduled date. Store look-ahead checks publication and
+        # evidence dates, so a future next_date is valid for a live alert.
+        return {
+            'symbol': symbol, 'next_date': next_day.isoformat(),
+            'days_to_earnings': days if type(days) is int and days >= 0 else None,
+            'earnings_risk_flag': alert.get('earnings_risk_flag') is True,
+            'notice': _source_text(alert.get('notice'), 300) or None,
+            'configured': alert.get('configured') is True,
+            'evidence_id': _evidence(),
+        }
+
     # --- quote, account, limits -------------------------------------------
 
     def _read_quote(self, as_of: datetime) -> tuple[dict | None, list[str]]:
@@ -667,7 +876,6 @@ class SnapshotCapture:
             return None, ['quote_unavailable']
         if not isinstance(quote, Mapping):
             raise CaptureError('A quote must be a mapping')
-        from gabfin.research.store import _find_look_ahead
         # An explicitly future-dated snapshot violates its own cutoff
         # contract; retain the existing hard refusal for that case.
         if _find_look_ahead(canonical({'as_of': quote.get('as_of')}), as_of):
@@ -700,7 +908,6 @@ class SnapshotCapture:
             return None, ['account_unavailable']
         if not isinstance(account, Mapping):
             raise CaptureError('An account must be a mapping')
-        from gabfin.research.store import _find_look_ahead
         if _find_look_ahead(canonical(account), as_of):
             return None, ['account_unavailable', 'account_after_cutoff']
         record = {str(key): item for key, item in account.items()}
@@ -722,6 +929,107 @@ class SnapshotCapture:
         if not isinstance(limits, Mapping):
             raise CaptureError('Risk limits must be a mapping')
         return canonical({str(key): item for key, item in limits.items()})
+
+def _call_with_argument(source, argument):
+    """Call a reader with its context argument or with no arguments."""
+    try:
+        signature(source).bind(argument)
+    except (TypeError, ValueError):
+        return source()
+    return source(argument)
+
+
+def _aware_utc_stamp(value: Any) -> datetime | None:
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.strip())
+    if not isinstance(value, datetime) or value.utcoffset() is None:
+        return None
+    return value.astimezone(timezone.utc)
+
+
+def _source_text(value: Any, limit: int) -> str:
+    if not isinstance(value, str):
+        return ''
+    return value.encode('utf-8', 'ignore').decode().strip()[:limit]
+
+
+def _source_scalar(value: Any) -> Any:
+    if isinstance(value, str):
+        return _source_text(value, 500)
+    if isinstance(value, Decimal):
+        return str(value) if value.is_finite() else None
+    if isinstance(value, float):
+        return value if isfinite(value) else None
+    if isinstance(value, (int, UUID)):
+        return canonical(value)
+    if type(value) is date:
+        return value.isoformat()
+    return None
+
+
+def _source_fields(source: Mapping[str, Any], keys: Sequence[str]) -> dict:
+    return {key: _source_scalar(source[key]) for key in keys if key in source}
+
+
+def _trim_context(payload: dict, item_limit: int) -> list[str]:
+    """Keep the latest evidence after computing over the full frozen history."""
+    excess = _count_items(payload) - item_limit
+    if excess <= 0:
+        return []
+    quality = []
+    points = [indicator['points'] for indicator in payload['indicators'] if len(indicator['points']) > 1]
+    if points:
+        quality.append('indicator_history_truncated')
+        while excess > 0 and points:
+            for series in points:
+                excess -= _count_items(series.pop(0))
+                if excess <= 0:
+                    break
+            points = [series for series in points if len(series) > 1]
+
+    for field, minimum, index in (('news_digest', 0, 0), ('playbook_cards', 0, -1), ('bars', 1, 0)):
+        rows = payload.get(field, [])
+        if excess <= 0 or len(rows) <= minimum:
+            continue
+        quality.append(f'{field}_truncated')
+        while excess > 0 and len(rows) > minimum:
+            excess -= _count_items(rows.pop(index))
+            if field == 'news_digest':
+                # Canonicalization copies both lists, and the store counts both.
+                excess -= _count_items(payload['news_context']['articles'].pop(0))
+    return quality
+
+
+def _swing_series(visible_bars, coverage) -> list[SwingBar]:
+    # Visible bars arrive in event order. The latest observation of each
+    # New York session is the one passed to the strictly ordered swing engine.
+    by_day = {
+        datetime.fromisoformat(bar['event_at']).astimezone(_NEW_YORK).date(): bar
+        for bar in visible_bars
+    }
+    scale = 'raw' if coverage == 'unknown' else 'split_adjusted'
+    return [
+        SwingBar(
+            day, Decimal(bar['open']), Decimal(bar['high']), Decimal(bar['low']), Decimal(bar['close']),
+            Decimal(bar['volume']) if bar['volume'] is not None else None, scale,
+        )
+        for day, bar in sorted(by_day.items())
+    ]
+
+
+def _volume_summary(bins: list[dict]) -> dict:
+    poc = next((bucket for bucket in bins if bucket['is_poc']), None)
+    with localcontext(SWING_CONTEXT):
+        price = str((Decimal(poc['price_low']) + Decimal(poc['price_high'])) / 2) if poc else None
+    hvn = sorted((bucket for bucket in bins if bucket['zone_type'] == 'hvn'),
+                 key=lambda bucket: Decimal(bucket['smoothed_share']), reverse=True)
+    lvn = sorted((bucket for bucket in bins if bucket['zone_type'] == 'lvn'),
+                 key=lambda bucket: Decimal(bucket['smoothed_share']))
+    return {
+        'window_days': _VOLUME_WINDOW_DAYS, 'poc_price': price, 'hvn_zones': hvn[:4], 'lvn_zones': lvn[:4],
+        'evidence_id': _evidence(),
+    }
+
 
 class _FrozenBars:
     """A bar source that holds exactly the bars a snapshot contains."""

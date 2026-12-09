@@ -502,6 +502,7 @@ def test_composition_uses_the_installed_approved_artifact_and_stays_paused(tmp_p
     from gabfin.ops import orb_setup
 
     runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir(parents=True, exist_ok=True)
     payload = deployment_payload()
     payload['runtime_dir'] = '.'
     install_registry(runtime_root, payload,
@@ -619,6 +620,7 @@ def test_factory_finds_the_descriptor_without_the_environment_override(tmp_path,
     from gabfin.ops import orb_setup
 
     runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir(parents=True, exist_ok=True)
     payload = deployment_payload()
     payload['runtime_dir'] = '.'
     install_registry(runtime_root, payload,
@@ -674,6 +676,7 @@ def test_preflight_reports_ready_when_every_prerequisite_is_installed(tmp_path, 
     from gabfin.ops.orb_setup import preflight
 
     runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir(parents=True, exist_ok=True)
     payload = deployment_payload()
     payload['runtime_dir'] = '.'
     install_registry(runtime_root, payload,
@@ -756,6 +759,7 @@ def test_factory_refuses_when_the_registry_holds_a_different_artifact(tmp_path, 
     from gabfin.strategies.orb_factory import strategy_artifact
 
     runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir(parents=True, exist_ok=True)
     payload = deployment_payload()
     payload['runtime_dir'] = '.'
     # The registry holds an approved artifact that is not the code on disk.
@@ -847,6 +851,7 @@ def test_preflight_names_a_changed_artifact_as_a_blocker(tmp_path, monkeypatch):
     from gabfin.strategies.orb_factory import strategy_artifact
 
     runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir(parents=True, exist_ok=True)
     payload = deployment_payload()
     payload['runtime_dir'] = '.'
     install_other_artifact(runtime_root, payload,
@@ -881,6 +886,7 @@ def test_factory_satisfies_the_launcher_executor_contract(tmp_path, monkeypatch)
     from gabfin.ops.launcher import validate_executor
 
     runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir(parents=True, exist_ok=True)
     payload = deployment_payload()
     payload['runtime_dir'] = '.'
     install_registry(runtime_root, payload,
@@ -945,6 +951,7 @@ def test_launcher_spawned_child_receives_the_descriptor_it_needs(tmp_path, monke
     from gabfin.ops.configuration import BROKER_NAMES, MARKET_NAMES
 
     runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir(parents=True, exist_ok=True)
     payload = deployment_payload()
     payload['runtime_dir'] = '.'
     install_registry(runtime_root, payload,
@@ -992,3 +999,475 @@ def test_descriptor_is_found_in_the_runtime_directory_the_launcher_uses(tmp_path
     monkeypatch.delenv('GABFIN_ORB_DEPLOYMENT', raising=False)
     found = find_deployment()
     assert found == descriptor
+
+
+def test_ingress_parses_live_massive_ticker_nanosecond_quote(tmp_path):
+    """Live Massive /v2/snapshot returns ticker.lastQuote (p/P/t in ns)."""
+    from gabfin.ops.orb_setup import MassiveORBIngress
+    from gabfin.strategies.orb import NY
+
+    local = datetime(2026, 11, 30, 9, 46, tzinfo=NY)
+    now = local.astimezone(timezone.utc)
+    expected = batch(now)
+
+    def rest(path, **kwargs):
+        if path.startswith('/v2/aggs/ticker/SPY/range/1/minute/'):
+            return {'results': [
+                {'o': '100', 'h': '100.2', 'l': '99.8', 'c': '100', 'v': '1000',
+                 't': str(int(bar.start.timestamp() * 1000))}
+                for bar in expected.bars]}
+        if path.startswith('/v2/snapshot/locale/us/markets/stocks/tickers/SPY'):
+            ns_fresh = int((now - timedelta(seconds=1)).timestamp() * 1_000_000_000)
+            return {
+                'status': 'OK',
+                'ticker': {
+                    'ticker': 'SPY',
+                    'updated': ns_fresh,
+                    'lastQuote': {'p': 612.40, 'P': 612.45, 't': ns_fresh},
+                },
+            }
+        raise AssertionError(path)
+
+    ingress = MassiveORBIngress(symbol='SPY', instrument_id=expected.quote.instrument_id,
+                                source='massive', rest=rest, license_probe=lambda t: _license(t),
+                                calendar=_calendar(expected), clock=lambda: now)
+    result = ingress()
+    assert result is not None
+    assert result.quote.bid.price == D('612.4')
+    assert result.quote.ask.price == D('612.45')
+    assert result.quote.bid.age_ms == 1000
+
+    # Stale nanosecond quote (>2s) must fail closed even if minute updated is fresh
+    stale_ns = int((now - timedelta(seconds=3)).timestamp() * 1_000_000_000)
+    fresh_ns = int(now.timestamp() * 1_000_000_000)
+
+    def stale_rest(path, **kwargs):
+        if path.startswith('/v2/snapshot/locale/us/markets/stocks/tickers/SPY'):
+            return {'ticker': {'ticker': 'SPY', 'updated': fresh_ns,
+                               'lastQuote': {'p': 612.40, 'P': 612.45, 't': stale_ns}}}
+        return rest(path, **kwargs)
+
+    stale_ingress = MassiveORBIngress(symbol='SPY', instrument_id=expected.quote.instrument_id,
+                                      source='massive', rest=stale_rest, license_probe=lambda t: _license(t),
+                                      calendar=_calendar(expected), clock=lambda: now)
+    assert stale_ingress() is None
+
+
+def test_broker_lookup_uses_uuid_to_symbol_while_external_holdings_are_readonly(tmp_path, monkeypatch):
+    """Defect B & Q1 Choice A: broker orders stay SPY-only while external account holdings resolve honestly."""
+    import sqlite3
+    from gabfin.ops.orb_setup import ORBDeployment, build_dependencies, build_instrument_lookup
+
+    runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    payload = deployment_payload()
+    payload['runtime_dir'] = '.'
+    install_registry(runtime_root, payload,
+                     clock=lambda: datetime(2026, 11, 30, 15, 10, tzinfo=timezone.utc))
+    with sqlite3.connect(runtime_root / 'instruments.sqlite') as db:
+        db.execute('CREATE TABLE research_instruments(symbol TEXT PRIMARY KEY, id TEXT NOT NULL, payload TEXT NOT NULL)')
+        db.execute("INSERT INTO research_instruments VALUES('NVDA', 'd47396a4-fc87-5772-b569-0d1d55bd179e', '{}')")
+    descriptor = runtime_root / 'orb-deployment.json'
+    descriptor.write_text(json.dumps(payload), encoding='utf-8')
+    dep = ORBDeployment.load(descriptor)
+
+    monkeypatch.setenv('APP_ENV', 'paper')
+    monkeypatch.setenv('APCA_PAPER', 'true')
+    monkeypatch.setenv('APCA_API_KEY_ID', 'fixture')
+    monkeypatch.setenv('APCA_API_SECRET_KEY', 'fixture')
+    parts = build_dependencies(dep, base=runtime_root)
+
+    # Broker order translation maps UUID -> symbol strictly for the approved SPY instrument
+    assert parts['broker'].symbol_lookup(dep.instrument_id) == 'SPY'
+    assert parts['broker'].symbol_lookup(UUID('d47396a4-fc87-5772-b569-0d1d55bd179e')) is None
+    assert parts['broker'].symbol_lookup('SPY') is None
+
+    # Read-only capture lookup resolves SPY, instruments.sqlite tickers, and external holdings (LLY/MA)
+    lookup = build_instrument_lookup(dep, runtime_root)
+    assert lookup('SPY') == dep.instrument_id
+    assert lookup('NVDA') == UUID('d47396a4-fc87-5772-b569-0d1d55bd179e')
+    assert isinstance(lookup('LLY'), UUID)
+    assert lookup('LLY') == lookup('LLY')
+    assert lookup('MA') != lookup('LLY')
+    assert parts['broker'].symbol_lookup(lookup('LLY')) is None
+
+
+def test_provision_orb_runtime_archives_mismatched_fixture_and_satisfies_preflight(tmp_path, monkeypatch):
+    from gabfin.experiments.governance import Governance
+    from gabfin.ops.orb_setup import ORBSetupError, preflight, provision_orb_runtime
+    from gabfin.risk.basis import RiskBasisStore
+
+    runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    payload = deployment_payload()
+    payload['runtime_dir'] = '.'
+    write_approved_policy(runtime_root, payload,
+                          clock=lambda: datetime(2026, 11, 30, 15, 10, tzinfo=timezone.utc))
+    descriptor = runtime_root / 'orb-deployment.json'
+    descriptor.write_text(json.dumps(payload), encoding='utf-8')
+
+    # Seed old mismatched owner DBs (like 2026-12-04 fixture contamination)
+    wrong_owner = UUID('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+    Governance(runtime_root / 'governance.sqlite', owner_id=wrong_owner,
+               clock=lambda: datetime(2026, 11, 30, 15, 10, tzinfo=timezone.utc))
+    RiskBasisStore(runtime_root / 'risk-basis.sqlite', owner_id=str(wrong_owner),
+                   daily_loss=D('.01'), drawdown=D('.05'))
+
+    with pytest.raises(ORBSetupError):
+        provision_orb_runtime(descriptor, confirm_owner_id=wrong_owner)
+    with pytest.raises(ORBSetupError):
+        provision_orb_runtime(descriptor, confirm_owner_id=payload['owner_id'])
+
+    archive_dir = runtime_root / 'archive-fixture'
+    now = datetime(2026, 12, 9, 3, 15, tzinfo=timezone.utc)
+    result = provision_orb_runtime(
+        descriptor,
+        confirm_owner_id=payload['owner_id'],
+        equity=D('100331.17'),
+        equity_as_of=now,
+        archive_dir=archive_dir,
+        clock=lambda: now,
+    )
+    assert result['status'] == 'provisioned'
+    assert (archive_dir / 'governance.sqlite').is_file()
+    assert (archive_dir / 'risk-basis.sqlite').is_file()
+
+    env = {
+        'APP_ENV': 'paper', 'APCA_PAPER': 'true',
+        'APCA_API_KEY_ID': 'fixture', 'APCA_API_SECRET_KEY': 'fixture',
+        'MASSIVE_BASE_URL': 'https://massive.com', 'MASSIVE_API_KEY': 'fixture',
+        'GABFIN_ORB_DEPLOYMENT': str(descriptor),
+    }
+    report = preflight(search_roots=[runtime_root], environ=env)
+    assert report['status'] == 'ready'
+    assert report['blockers'] == []
+
+
+def test_deployment_rejects_non_spy_symbol_and_duplicate_database_paths(tmp_path):
+    from gabfin.ops.orb_setup import ORBDeployment, ORBSetupError
+
+    for sym in ('AAPL', 'NVDA'):
+        with pytest.raises(ORBSetupError, match='symbol'):
+            ORBDeployment.load(write_deployment(tmp_path, symbol=sym))
+
+    with pytest.raises(ORBSetupError, match='duplicate'):
+        ORBDeployment.load(write_deployment(tmp_path, governance_db='oms.sqlite'))
+    with pytest.raises(ORBSetupError, match='duplicate'):
+        ORBDeployment.load(write_deployment(tmp_path, risk_basis_db='oms.sqlite'))
+
+
+def test_live_quote_without_own_timestamp_fails_closed_even_when_outer_ticker_updated_is_fresh():
+    from gabfin.ops.orb_setup import MassiveORBIngress
+    from gabfin.strategies.orb import NY
+
+    local = datetime(2026, 11, 30, 9, 46, tzinfo=NY)
+    now = local.astimezone(timezone.utc)
+    expected = batch(now)
+    fresh_ns = int(now.timestamp() * 1_000_000_000)
+
+    def rest(path, **kwargs):
+        if path.startswith('/v2/aggs/ticker/SPY/range/1/minute/'):
+            return {'results': [
+                {'o': '100', 'h': '100.2', 'l': '99.8', 'c': '100', 'v': '1000',
+                 't': str(int(bar.start.timestamp() * 1000))}
+                for bar in expected.bars]}
+        if path.startswith('/v2/snapshot/locale/us/markets/stocks/tickers/SPY'):
+            return {
+                'status': 'OK',
+                'ticker': {
+                    'ticker': 'SPY',
+                    'updated': fresh_ns,
+                    'lastQuote': {'p': 612.40, 'P': 612.45},
+                },
+            }
+        raise AssertionError(path)
+
+    ingress = MassiveORBIngress(symbol='SPY', instrument_id=expected.quote.instrument_id,
+                                source='massive', rest=rest, license_probe=lambda t: _license(t),
+                                calendar=_calendar(expected), clock=lambda: now)
+    assert ingress() is None
+
+
+def test_archive_preflight_conflict_and_in_use_lock_leave_original_dbs_intact(tmp_path):
+    import sqlite3
+    from gabfin.experiments.governance import Governance
+    from gabfin.ops.orb_setup import ORBSetupError, provision_orb_runtime
+    from gabfin.risk.basis import RiskBasisStore
+
+    runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    payload = deployment_payload()
+    payload['runtime_dir'] = '.'
+    clock = lambda: datetime(2026, 11, 30, 15, 10, tzinfo=timezone.utc)
+    write_approved_policy(runtime_root, payload, clock=clock)
+    descriptor = runtime_root / 'orb-deployment.json'
+    descriptor.write_text(json.dumps(payload), encoding='utf-8')
+
+    wrong_owner = UUID('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+    Governance(runtime_root / 'governance.sqlite', owner_id=wrong_owner, clock=clock)
+    RiskBasisStore(runtime_root / 'risk-basis.sqlite', owner_id=str(wrong_owner),
+                   daily_loss=D('.01'), drawdown=D('.05'))
+
+    archive_dir = runtime_root / 'archive-fixture'
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    # Conflict on the second DB leaves the first DB in runtime_root untouched.
+    (archive_dir / 'risk-basis.sqlite').write_bytes(b'existing-archive')
+    now = datetime(2026, 12, 9, 3, 15, tzinfo=timezone.utc)
+    with pytest.raises(ORBSetupError, match='archive_conflict'):
+        provision_orb_runtime(descriptor, confirm_owner_id=payload['owner_id'],
+                              equity=D('100331.17'), equity_as_of=now,
+                              archive_dir=archive_dir, clock=lambda: now)
+    assert (runtime_root / 'governance.sqlite').is_file()
+    assert (runtime_root / 'risk-basis.sqlite').is_file()
+    assert not (archive_dir / 'governance.sqlite').exists()
+
+    # Exclusive lock on governance_db blocks before moving any file.
+    clean_archive = runtime_root / 'archive-clean'
+    holder = sqlite3.connect(str(runtime_root / 'governance.sqlite'), isolation_level=None)
+    try:
+        holder.execute('BEGIN EXCLUSIVE')
+        with pytest.raises(ORBSetupError, match='in_use'):
+            provision_orb_runtime(descriptor, confirm_owner_id=payload['owner_id'],
+                                  equity=D('100331.17'), equity_as_of=now,
+                                  archive_dir=clean_archive, clock=lambda: now)
+        assert (runtime_root / 'governance.sqlite').is_file()
+        assert (runtime_root / 'risk-basis.sqlite').is_file()
+        assert not clean_archive.exists()
+    finally:
+        holder.execute('ROLLBACK')
+        holder.close()
+
+
+def test_provision_and_preflight_reject_tampered_or_future_policy_and_conflicting_approval_and_dirty_oms(tmp_path):
+    from gabfin.contracts.policy import PolicyVersion, RiskBounds
+    from gabfin.experiments.governance import Governance, GovernanceRejected
+    from gabfin.oms.store import OutboxStore
+    from gabfin.ops.orb_setup import GovernanceApprovalLookup, ORBSetupError, preflight, provision_orb_runtime
+    from gabfin.risk.basis import RiskBasisStore
+    from gabfin.risk.policy import approval_digest
+
+    runtime_root = tmp_path / 'runtime'
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    payload = deployment_payload()
+    payload['runtime_dir'] = '.'
+    now = datetime(2026, 12, 9, 3, 15, tzinfo=timezone.utc)
+    approved = write_approved_policy(runtime_root, payload, clock=lambda: now - timedelta(days=1))
+    descriptor = runtime_root / 'orb-deployment.json'
+    descriptor.write_text(json.dumps(payload), encoding='utf-8')
+
+    wrong_owner = UUID('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+    Governance(runtime_root / 'governance.sqlite', owner_id=wrong_owner, clock=lambda: now)
+    RiskBasisStore(runtime_root / 'risk-basis.sqlite', owner_id=str(wrong_owner),
+                   daily_loss=D('.01'), drawdown=D('.05'))
+
+    # 1. Tampered approval_hash blocks provisioning BEFORE archiving wrong-owner DBs.
+    tampered = approved.model_copy(update={'approval_hash': 'b' * 64})
+    (runtime_root / 'paper-policy.json').write_text(tampered.model_dump_json(indent=2) + '\n', encoding='utf-8')
+    archive_dir = runtime_root / 'archive-tampered'
+    with pytest.raises(ORBSetupError, match='policy_invalid'):
+        provision_orb_runtime(descriptor, confirm_owner_id=payload['owner_id'],
+                              archive_dir=archive_dir, clock=lambda: now)
+    assert not archive_dir.exists()
+    assert (runtime_root / 'governance.sqlite').is_file()
+
+    # 2. Future approved_at blocks both provisioning and preflight.
+    future_draft = PolicyVersion(
+        schema_version='1.0', version=payload['policy_version'],
+        allowed_strategies=('spy-orb-paper-v1',), allowed_sessions=('regular',), allowed_assets=('equity',),
+        risk_bounds=RiskBounds(per_trade_risk=D('.0025'), daily_loss=D('.01'),
+                               runtime_drawdown=D('.05'), gross_exposure_leverage=D('1'),
+                               missing_data_policy='halt_entries'),
+        approval_hash=None, approved_at=None, status='draft',
+    )
+    future_policy = future_draft.model_copy(update={
+        'approval_hash': approval_digest(future_draft),
+        'approved_at': now + timedelta(days=2),
+        'status': 'approved',
+    })
+    (runtime_root / 'paper-policy.json').write_text(future_policy.model_dump_json(indent=2) + '\n', encoding='utf-8')
+    with pytest.raises(ORBSetupError, match='policy_invalid'):
+        provision_orb_runtime(descriptor, confirm_owner_id=payload['owner_id'],
+                              archive_dir=archive_dir, clock=lambda: now)
+
+    env = {
+        'APP_ENV': 'paper', 'APCA_PAPER': 'true',
+        'APCA_API_KEY_ID': 'fixture', 'APCA_API_SECRET_KEY': 'fixture',
+        'MASSIVE_BASE_URL': 'https://massive.com', 'MASSIVE_API_KEY': 'fixture',
+        'GABFIN_ORB_DEPLOYMENT': str(descriptor),
+    }
+    bad_report = preflight(search_roots=[runtime_root], environ=env, clock=lambda: now)
+    assert bad_report['status'] == 'blocked'
+    assert 'policy_approved' in bad_report['blockers']
+
+    # 3. Valid policy succeeds when OMS is clean, then conflicting digest cannot overwrite registration.
+    (runtime_root / 'paper-policy.json').write_text(approved.model_dump_json(indent=2) + '\n', encoding='utf-8')
+    provision_orb_runtime(descriptor, confirm_owner_id=payload['owner_id'],
+                          equity=D('100331.17'), equity_as_of=now,
+                          archive_dir=runtime_root / 'archive-clean', clock=lambda: now)
+    lookup = GovernanceApprovalLookup(runtime_root / 'governance.sqlite', policy_version=payload['policy_version'])
+    # Re-registering exact same policy succeeds cleanly; conflicting digest refuses overwrite.
+    assert lookup.register(approved) == approved.approval_hash
+    with pytest.raises(ORBSetupError, match='conflict'):
+        lookup.register(tampered)
+
+    # Even if an unverified pre-registered entry mismatches file content, preflight stays blocked.
+    (runtime_root / 'paper-policy.json').write_text(tampered.model_dump_json(indent=2) + '\n', encoding='utf-8')
+    tamper_report = preflight(search_roots=[runtime_root], environ=env, clock=lambda: now)
+    assert tamper_report['status'] == 'blocked'
+    assert {'policy_approved', 'policy_approval_registered'} <= set(tamper_report['blockers'])
+
+    # 4. Dirty OMS ledger fails default reconcile() during initial provisioning.
+    dirty_root = tmp_path / 'dirty_runtime'
+    dirty_root.mkdir(parents=True, exist_ok=True)
+    dirty_payload = deployment_payload()
+    dirty_payload['runtime_dir'] = '.'
+    write_approved_policy(dirty_root, dirty_payload, clock=lambda: now - timedelta(days=1))
+    dirty_desc = dirty_root / 'orb-deployment.json'
+    dirty_desc.write_text(json.dumps(dirty_payload), encoding='utf-8')
+    store = OutboxStore(dirty_root / 'oms.sqlite')
+    with store.transaction() as db:
+        db.execute(
+            '''INSERT INTO oms_orders(
+                id,intent_id,decision_id,account_id,session_id,status,quantity,
+                gross_reserved,risk_reserved,cum_fill_qty,fill_price,expires_at,
+                command,binding,instrument,side,broker_id,created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (str(uuid4()), str(uuid4()), str(uuid4()), dirty_payload['account_id'],
+             's1', 'SUBMITTED', '1', '600', '5', '0', None, now.isoformat(),
+             'ENTRY', 'manual', str(dirty_payload['instrument_id']), 'buy', None, now.isoformat()),
+        )
+    with pytest.raises(GovernanceRejected, match='reconciliation_required'):
+        provision_orb_runtime(dirty_desc, confirm_owner_id=dirty_payload['owner_id'],
+                              equity=D('100331.17'), equity_as_of=now, clock=lambda: now)
+
+
+def test_hardlinked_db_paths_and_move_phase_exclusive_lock_held(tmp_path, monkeypatch):
+    import os
+    import sqlite3
+    from gabfin.experiments.governance import Governance
+    from gabfin.ops import orb_setup
+    from gabfin.risk.basis import RiskBasisStore
+
+    # 1. Hardlinks resolving to the same underlying file fail ORBDeployment.resolve()
+    hardlink_root = tmp_path / 'hardlink_rt'
+    hardlink_root.mkdir()
+    hl_payload = deployment_payload()
+    hl_payload['runtime_dir'] = '.'
+    clock = lambda: datetime(2026, 11, 30, 15, 10, tzinfo=timezone.utc)
+    write_approved_policy(hardlink_root, hl_payload, clock=clock)
+    Governance(hardlink_root / 'governance.sqlite', owner_id=hl_payload['owner_id'], clock=clock)
+    os.link(hardlink_root / 'governance.sqlite', hardlink_root / 'oms.sqlite')
+    hl_desc = hardlink_root / 'orb-deployment.json'
+    hl_desc.write_text(json.dumps(hl_payload), encoding='utf-8')
+    with pytest.raises(orb_setup.ORBSetupError, match='duplicate'):
+        orb_setup.ORBDeployment.load(hl_desc).resolve(hardlink_root)
+
+    # 2. Exclusive lock remains held on risk-basis.sqlite while governance.sqlite moves first.
+    lock_root = tmp_path / 'lock_rt'
+    lock_root.mkdir()
+    payload = deployment_payload()
+    payload['runtime_dir'] = '.'
+    write_approved_policy(lock_root, payload, clock=clock)
+    desc = lock_root / 'orb-deployment.json'
+    desc.write_text(json.dumps(payload), encoding='utf-8')
+    wrong_owner = UUID('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+    Governance(lock_root / 'governance.sqlite', owner_id=wrong_owner, clock=clock)
+    RiskBasisStore(lock_root / 'risk-basis.sqlite', owner_id=str(wrong_owner),
+                   daily_loss=D('.01'), drawdown=D('.05'))
+
+    real_move = orb_setup.shutil.move
+    observed = {'checked': False, 'blocked_other_db': False}
+
+    def intercepted_move(src, dst):
+        if Path(src).name == 'governance.sqlite' and not observed['checked']:
+            observed['checked'] = True
+            probe = None
+            try:
+                probe = sqlite3.connect(str(lock_root / 'risk-basis.sqlite'), timeout=0.0, isolation_level=None)
+                probe.execute('BEGIN EXCLUSIVE')
+            except sqlite3.OperationalError:
+                observed['blocked_other_db'] = True
+            finally:
+                if probe is not None:
+                    probe.close()
+        return real_move(src, dst)
+
+    monkeypatch.setattr(orb_setup.shutil, 'move', intercepted_move)
+    now = datetime(2026, 12, 9, 3, 15, tzinfo=timezone.utc)
+    result = orb_setup.provision_orb_runtime(
+        desc,
+        confirm_owner_id=payload['owner_id'],
+        equity=D('100331.17'),
+        equity_as_of=now,
+        archive_dir=lock_root / 'archive',
+        clock=lambda: now,
+    )
+    assert result['status'] == 'provisioned'
+    assert observed['checked'] is True
+    assert observed['blocked_other_db'] is True
+
+
+def test_reprovision_dirty_oms_fails_and_preflight_creates_zero_sqlite_files(tmp_path):
+    from gabfin.experiments.governance import GovernanceRejected
+    from gabfin.oms.store import OutboxStore
+    from gabfin.ops.orb_setup import preflight, provision_orb_runtime
+
+    # 1. Preflight on missing DBs creates zero .sqlite files on disk.
+    empty_rt = tmp_path / 'empty_rt'
+    empty_rt.mkdir()
+    payload = deployment_payload()
+    payload['runtime_dir'] = '.'
+    desc = empty_rt / 'orb-deployment.json'
+    desc.write_text(json.dumps(payload), encoding='utf-8')
+    env = {
+        'APP_ENV': 'paper', 'APCA_PAPER': 'true',
+        'APCA_API_KEY_ID': 'fixture', 'APCA_API_SECRET_KEY': 'fixture',
+        'MASSIVE_BASE_URL': 'https://massive.com', 'MASSIVE_API_KEY': 'fixture',
+        'GABFIN_ORB_DEPLOYMENT': str(desc),
+    }
+    report = preflight(search_roots=[empty_rt], environ=env)
+    assert report['status'] == 'blocked'
+    assert [p.name for p in empty_rt.iterdir()] == ['orb-deployment.json']
+
+    # 2. Re-provisioning after adding a SUBMITTED order fails closed even when governance is already installed.
+    now = datetime(2026, 12, 9, 3, 15, tzinfo=timezone.utc)
+    write_approved_policy(empty_rt, payload, clock=lambda: now - timedelta(days=1))
+    provision_orb_runtime(desc, confirm_owner_id=payload['owner_id'],
+                          equity=D('100331.17'), equity_as_of=now, clock=lambda: now)
+    assert preflight(search_roots=[empty_rt], environ=env, clock=lambda: now)['status'] == 'ready'
+
+    store = OutboxStore(empty_rt / 'oms.sqlite')
+    # Closed WAL DBs must not grow -wal/-shm sidecars during preflight().
+    assert [p.name for p in empty_rt.iterdir() if p.name.endswith(('-wal', '-shm'))] == []
+    wal_clean_report = preflight(search_roots=[empty_rt], environ=env, clock=lambda: now)
+    assert wal_clean_report['status'] == 'ready'
+    assert [p.name for p in empty_rt.iterdir() if p.name.endswith(('-wal', '-shm'))] == []
+
+    # Active uncommitted/checkpoint-pending WAL writer commits must still be visible to preflight().
+    import sqlite3
+    writer = sqlite3.connect(str(empty_rt / 'oms.sqlite'))
+    try:
+        writer.execute(
+            '''INSERT INTO oms_orders(
+                id,intent_id,decision_id,account_id,session_id,status,quantity,
+                gross_reserved,risk_reserved,cum_fill_qty,fill_price,expires_at,
+                command,binding,instrument,side,broker_id,created_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (str(uuid4()), str(uuid4()), str(uuid4()), payload['account_id'],
+             's1', 'SUBMITTED', '1', '600', '5', '0', None, now.isoformat(),
+             'ENTRY', 'manual', str(payload['instrument_id']), 'buy', None, now.isoformat()),
+        )
+        writer.commit()
+        active_wal_report = preflight(search_roots=[empty_rt], environ=env, clock=lambda: now)
+        assert active_wal_report['status'] == 'blocked'
+        assert 'oms_ledger_clean' in active_wal_report['blockers']
+    finally:
+        writer.close()
+
+    with pytest.raises(GovernanceRejected, match='reconciliation_required'):
+        provision_orb_runtime(desc, confirm_owner_id=payload['owner_id'],
+                              equity=D('100331.17'), equity_as_of=now + timedelta(minutes=1),
+                              clock=lambda: now + timedelta(minutes=1))
+    dirty_report = preflight(search_roots=[empty_rt], environ=env, clock=lambda: now)
+    assert dirty_report['status'] == 'blocked'
+    assert 'oms_ledger_clean' in dirty_report['blockers']

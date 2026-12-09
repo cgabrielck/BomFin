@@ -40,7 +40,7 @@ def test_service_runs_three_roles_with_durable_frozen_tools(tmp_path):
     assert calls[0][1][0]['evidence_id'] == evidence
     checks = ResearchStore(tmp_path / 'research.sqlite').checks(UUID(str(snapshot['snapshot_id'])))
     assert len(checks) == 3
-    assert all(check.model_version == 'fixture-v1' and check.prompt_version == 1 for check in checks)
+    assert all(check.model_version == 'fixture-v1' and check.prompt_version == 2 for check in checks)
 
 
 @pytest.mark.parametrize('change', ['model', 'provider', 'schema', 'common_schema', 'tool', 'reply_model'])
@@ -110,6 +110,7 @@ def test_model_prompt_and_tools_share_bounded_history_without_changing_snapshot(
     from gabfin.research.capture import SnapshotCapture
     from gabfin.research.service import ResearchService
     from gabfin.research.store import ResearchStore
+    from gabfin.research.tools import model_context
     from gabfin.contracts.market import Timeframe
     from gabfin.indicators.inputs import PriceBar
     from datetime import timedelta
@@ -125,12 +126,16 @@ def test_model_prompt_and_tools_share_bounded_history_without_changing_snapshot(
         timeframe=Timeframe(count=1, unit='trading_day'), as_of=NOW)
     identity = snapshot['snapshot_id']
     original = store.get_snapshot(identity)
+    prompt_view = model_context(original['context'])
+    assert len(prompt_view['bars']) == 60
+    assert all(len(item['points']) <= 20 for item in prompt_view['indicators'])
     async def model(request, dispatch):
         bars = await dispatch('read_bars', {})
         indicators = await dispatch('compute_indicators', {})
         assert len(bars) == 10
         assert bars[-1] == original['context']['bars'][-1]
         assert original['context']['bars'][0]['evidence_id'] not in request.user
+        assert prompt_view['bars'][0]['evidence_id'] in request.user
         assert bars[0]['evidence_id'] in request.user
         assert 'model_history_windowed' in request.user
         assert all(len(item['points']) <= 1 for item in indicators)
@@ -148,8 +153,8 @@ def test_model_macro_tool_retains_latest_rows_and_does_not_mutate_source():
     context = {'observations':[{'value':str(i)} for i in range(60)]}
     view = model_context(context)
     rows = asyncio.run(SnapshotTools(context).mapping()['read_observations']({}))
-    assert len(rows) == 12
-    assert rows == view['observations'] == context['observations'][-12:]
+    assert len(rows) == 40
+    assert rows == view['observations'] == context['observations'][-40:]
     assert len(context['observations']) == 60
 
 

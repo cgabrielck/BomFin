@@ -2935,3 +2935,435 @@ dialog p {
     grid-column: auto;
   }
 }
+
+/* ==========================================================================
+   Session 3 Trader Cockpit, Presets, Zen Mode & Topbar Compact Actions
+   Zero CSS gradients; >= 12px typography; zero horizontal overflow
+   ========================================================================== */
+
+.topbar-icon-btn {
+  min-width: 34px;
+  padding: 5px 8px;
+}
+
+.topbar-compact-btn {
+  padding: 5px 9px;
+  white-space: nowrap;
+}
+
+.cockpit-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+  min-width: 0;
+}
+
+.cockpit-workspace small,
+.cockpit-workspace code {
+  font-size: 12px;
+}
+
+.cockpit-workspace .chart-inspector {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.cockpit-verdict-bar {
+  border-left: 3px solid var(--primary);
+}
+
+.cockpit-verdict-bar ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cockpit-view-presets .inspector-action-buttons .btn {
+  flex: 0 1 auto;
+}
+
+.cockpit-preset {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  max-width: 100%;
+}
+
+.cockpit-view-presets form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.cockpit-view-presets .input {
+  flex: 1 1 220px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.cockpit-workspace [role='tablist'] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cockpit-workspace [role='tablist'] .btn {
+  flex: 0 1 auto;
+}
+
+.cockpit-workspace [role='tabpanel'] {
+  min-width: 0;
+}
+
+.cockpit-workspace article footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  margin-top: 6px;
+  padding-top: 8px;
+  margin-inline-end: 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.cockpit-workspace pre {
+  max-width: 100%;
+  overflow-x: auto;
+  font-size: 12px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface);
+}
+
+.cockpit-workspace details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--primary);
+}
+
+.zen-mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--primary);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface-2);
+  font-size: 13px;
+}
+
+.stock-zen-mode .detail-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.stock-zen-mode .swing-candle-canvas {
+  height: min(74vh, 720px);
+}
+
+@media (max-width: 760px) {
+  .cockpit-preset {
+    flex: 0 1 auto;
+  }
+
+  .timeframe-segments {
+    max-width: 100%;
+  }
+
+  .swing-controls-bar {
+    gap: 6px;
+  }
+
+  .cockpit-workspace [role='tablist'] .btn {
+    flex: 1 1 calc(50% - 6px);
+  }
+}
+
+/* ==========================================================================
+   Session 4 ChatDrawer Chart-Control Actions & Fail-Closed Vision
+   Zero CSS gradients; >= 12px typography
+   ========================================================================== */
+
+.chat-drawer label.chat-attach-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.chat-drawer label.chat-attach-row input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.chat-action-card .inspector-action-buttons .btn {
+  flex: 0 1 auto;
+}
+
+.chat-chart-actions {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.chat-action-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-action-card {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.chat-action-confirm {
+  border-color: var(--warn);
+  background: var(--warn-bg);
+}
+
+small,
+sub,
+sup,
+h5,
+h6 {
+  font-size: max(12px, 0.86em);
+}
+
+.research-center h5,
+.cockpit-workspace h4 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 8px 0 4px;
+}
+
+/* ==========================================================================
+   Session 7 & 8 Pre-Market Radar, Options Payoff & 20-Day Observation Desk
+   Zero gradients; >= 12px typography; mobile 390px overflow-safe
+   ========================================================================== */
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.radar-command-center {
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.radar-command-strip,
+.radar-section-head,
+.radar-plan-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.radar-section-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.radar-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.radar-top3-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.radar-plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.radar-plan-sym {
+  font-size: 16px;
+}
+
+.radar-plan-meta,
+.radar-levels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.radar-trigger {
+  margin: 0;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.options-shield-grid,
+.options-slider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.options-kpi-card {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.options-kpi-card strong {
+  font-size: 15px;
+}
+
+.options-slider-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.options-slider-grid input[type='range'] {
+  width: 100%;
+  accent-color: var(--primary);
+}
+
+.options-svg-frame {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface-2);
+  padding: 6px;
+}
+
+.options-svg-frame svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.options-dual-track {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface-2);
+}
+
+.sleeve-list,
+.sentinel-alert-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sleeve-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface-2);
+}
+
+.observation-day-grid {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.observation-cell {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.observation-cell.pass {
+  border-color: var(--up);
+  background: var(--up-bg);
+}
+
+.observation-cell.warn {
+  border-color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.observation-cell.selected {
+  outline: 2px solid var(--primary);
+}
+
+@media (max-width: 960px) {
+  .radar-top3-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 760px) {
+  .observation-day-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
