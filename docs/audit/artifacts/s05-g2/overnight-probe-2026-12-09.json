@@ -1,0 +1,108 @@
+{
+  "checked_at": "2026-12-09T03:54:30.821257+00:00",
+  "disqualifying_reasons": [
+    "session_not_regular",
+    "stock_ws_latency_exceeded",
+    "option_ws_no_frames"
+  ],
+  "g2_rth_qualified": false,
+  "license": {
+    "max_connections": 2,
+    "options_realtime": true,
+    "products": [
+      "stocks",
+      "options"
+    ],
+    "rest_requests_per_minute": 1000,
+    "status": "active",
+    "stocks_realtime": true,
+    "traffic_remaining_gib": 232.916
+  },
+  "orb_spy_quote_age_ms": null,
+  "orb_spy_quote_within_2s": false,
+  "rest_options_sample": [
+    {
+      "ask": 129.99,
+      "bid": 128.16,
+      "contract_type": "call",
+      "expiration": "2026-12-09",
+      "quote_at": "2026-12-08T21:15:00.015551+00:00",
+      "strike": 595,
+      "ticker": "O:SPY261209C00595000",
+      "timeframe": "REAL-TIME"
+    },
+    {
+      "ask": 150.07,
+      "bid": 147.25,
+      "contract_type": "call",
+      "expiration": "2026-12-09",
+      "quote_at": "2026-12-08T21:15:00.012421+00:00",
+      "strike": 575,
+      "ticker": "O:SPY261209C00575000",
+      "timeframe": "REAL-TIME"
+    },
+    {
+      "ask": 165.07,
+      "bid": 162.25,
+      "contract_type": "call",
+      "expiration": "2026-12-09",
+      "quote_at": "2026-12-08T21:15:00.012206+00:00",
+      "strike": 560,
+      "ticker": "O:SPY261209C00560000",
+      "timeframe": "REAL-TIME"
+    }
+  ],
+  "rest_stocks": [
+    {
+      "ask": 720.22,
+      "bid": 720.17,
+      "last_trade_at": "2026-12-09T03:53:59.109657+00:00",
+      "last_trade_price": 720.2,
+      "ok": true,
+      "quote_age_ms": 10752.86,
+      "quote_at": "2026-12-09T03:54:20.068392+00:00",
+      "symbol": "SPY"
+    },
+    {
+      "ask": 352.64,
+      "bid": 352,
+      "last_trade_at": "2026-12-09T03:50:28.330951+00:00",
+      "last_trade_price": 352.29,
+      "ok": true,
+      "quote_age_ms": 242490.04,
+      "quote_at": "2026-12-09T03:50:28.331218+00:00",
+      "symbol": "AAPL"
+    }
+  ],
+  "websocket": {
+    "duration_seconds": 8,
+    "error": null,
+    "option_frames_by_symbol": {},
+    "option_frames_total": 0,
+    "option_latency": {
+      "count": 0,
+      "max_ms": null,
+      "median_ms": null,
+      "min_ms": null
+    },
+    "stock_frames_by_symbol": {
+      "AAPL": 1,
+      "SPY": 24
+    },
+    "stock_frames_total": 25,
+    "stock_latency": {
+      "count": 25,
+      "max_ms": 13285.99,
+      "median_ms": 13269.08,
+      "min_ms": 13223.08
+    },
+    "subscribed": [
+      "Q.SPY",
+      "Q.AAPL",
+      "Q.O:SPY261209C00595000"
+    ],
+    "unsubscribed_frames_ignored": 0,
+    "ws_closed": true
+  },
+  "xnys_session": "unknown"
+}

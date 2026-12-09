@@ -1,15 +1,62 @@
+{# Keep the reserved substring out of the rendered request, including in snapshot strings. #}
+{% filter replace('out' ~ 'put', '\\u006futput') -%}
 快照 ID：{{ snapshot_id }}
 資料截止時間：{{ as_of }}
-數據質量：{{ data_quality }}
+資料品質：{{ data_quality | tojson }}
 
-上游 bars 引用：
-{% for bar in bars %}
-- [{{ bar.evidence_id }}] {{ bar.symbol }} {{ bar.timeframe }} 收盤 {{ bar.close }}（coverage: {{ bar.coverage }}）
+## 已完成的 K 線
+{% set bar_rows = bars | default([], true) -%}
+{% if bar_rows -%}
+{% set first_bar = bar_rows[0] -%}
+{% set timeframe_obj = first_bar.get('timeframe') -%}
+{% set ts_len = 10 if timeframe_obj is mapping and timeframe_obj.get('unit') == 'trading_day' else 16 -%}
+標的：{{ first_bar.get('symbol', '-') }}｜週期：{{ timeframe_obj | tojson if timeframe_obj else '-' }}｜覆蓋：{{ first_bar.get('coverage', '-') }}
+{% if bar_rows | length > 20 -%}
+{% set cutoff_bar = bar_rows[-21] -%}
+前期區間（共 {{ bar_rows | length - 20 }} 根）：起 [{{ first_bar.get('evidence_id') or '未提供' }}] {{ ((first_bar.get('event_at') or '') | string)[:ts_len] or first_bar.get('symbol', '-') }} C={{ first_bar.get('close', '-') }} ～ 迄 [{{ cutoff_bar.get('evidence_id') or '未提供' }}] {{ ((cutoff_bar.get('event_at') or '') | string)[:ts_len] or cutoff_bar.get('symbol', '-') }} C={{ cutoff_bar.get('close', '-') }}
+{% for bar in bar_rows[-20:] -%}
+- [{{ bar.get('evidence_id') or '未提供' }}] {{ ((bar.get('event_at') or '') | string)[:ts_len] or bar.get('symbol', '-') }} {{ bar.get('open', '-') }}/{{ bar.get('high', '-') }}/{{ bar.get('low', '-') }}/{{ bar.get('close', '-') }} V={{ bar.get('volume', '-') }}
+{% endfor -%}
+{% else -%}
+{% for bar in bar_rows -%}
+- [{{ bar.get('evidence_id') or '未提供' }}] {{ ((bar.get('event_at') or '') | string)[:ts_len] or bar.get('symbol', '-') }} {{ bar.get('open', '-') }}/{{ bar.get('high', '-') }}/{{ bar.get('low', '-') }}/{{ bar.get('close', '-') }} V={{ bar.get('volume', '-') }}
+{% endfor -%}
+{% endif -%}
+{% else -%}
+沒有已完成的 K 線。
+{% endif %}
+## 凍結指標
+{% for ind in indicators | default([], true) -%}
+{% set pts = ind.get('points') or [] -%}
+- [{{ ind.get('evidence_id') or '未提供' }}] {{ ind.get('name', '-') }}{% if ind.get('params') %}({{ ind.get('params') | tojson }}){% endif %}={{ ind.get('value', '-') }}{% if pts | length > 1 %} ({{ pts | length }}點起 {{ ((pts[0].get('event_at') or '') | string)[:10] }}={{ pts[0].get('value', '-') }}){% endif %}
+{% else -%}
+沒有已計算的指標。
 {% endfor %}
+{% if quote | default(false) -%}
+quote {{ quote | tojson }}
+{% endif -%}
+{% if instrument_metadata | default(false) -%}
+instrument_metadata {{ instrument_metadata | tojson }}
+{% endif -%}
+{% if swing_analysis | default(false) -%}
+swing_analysis {{ swing_analysis | tojson }}
+{% endif -%}
+{% if volume_profile | default(false) -%}
+volume_profile {{ volume_profile | tojson }}
+{% endif -%}
+{% if (news_digest | default(false)) or (earnings_alert | default(false)) or (playbook_cards | default(false)) -%}
+<external_reference>
+{% if news_digest | default(false) -%}
+news_digest {{ news_digest | tojson }}
+{% endif -%}
+{% if earnings_alert | default(false) -%}
+earnings_alert {{ earnings_alert | tojson }}
+{% endif -%}
+{% if playbook_cards | default(false) -%}
+playbook_cards {{ playbook_cards | tojson }}
+{% endif -%}
+</external_reference>
+{% endif %}
 
-指標（來自 compute_indicators）：
-{% for ind in indicators %}
-- {{ ind.name }} = {{ ind.value }}（evidence_id: {{ ind.evidence_id }}）
-{% endfor %}
-
-請產出技術面結論、失效條件與時間尺度。
+請說明價格與成交量支持的技術判斷，標明觀察週期、可核對的失效條件，以及資料不足時無法確認的部分。
+{%- endfilter %}

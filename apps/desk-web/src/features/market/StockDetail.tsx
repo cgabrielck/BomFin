@@ -1,31 +1,64 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { PendingChartCommand } from '../../app/App';
 import { useServerSession } from '../../app/ServerSession';
 import type { SubscriptionKey } from '../../shared/contracts/generated';
-import type { ChatPlaybookLens } from '../../shared/transport/chat';
+import { useI18n, type I18nContextValue } from '../../shared/i18n/I18nContext';
+import type { AiChartDrawing, ChatPlaybookLens } from '../../shared/transport/chat';
 import { deskRequest, type DeskView } from '../../shared/transport/desk';
 import { commitQuoteTrace } from '../../shared/transport/market-trace';
+import type { CompanyNewsResponse, EarningsResponse } from '../../shared/transport/news';
+import type { ResearchJobDetail } from '../../shared/transport/research';
 import {
   fetchChartAnnotations,
+  fetchMarketBreadth,
   type ChartAnnotationsResponse,
   type Lens,
+  type MarketBreadthResponse,
   type TriageGrade,
 } from '../../shared/transport/strategies';
+import { fetchOptionsAnalytics, type EventShieldView } from '../../shared/transport/session78';
 import ChartInspector from '../chart/ChartInspector';
 import ChartPanel, { type ChartTimeframeMode } from '../chart/ChartPanel';
 import { parseFiniteDecimal, type PositionCostOverlay } from '../chart/jlaw-primitives';
+import { AiFocusRisksTab } from '../cockpit/AiFocusRisksTab';
+import { CockpitTabs } from '../cockpit/CockpitTabs';
+import { DataStatusTab } from '../cockpit/DataStatusTab';
+import { PlainCheckupTab } from '../cockpit/PlainCheckupTab';
+import { PositionSizingTab } from '../cockpit/PositionSizingTab';
+import { StockNewsTab } from '../cockpit/StockNewsTab';
+import type {
+  NewsChartHighlight,
+  TradePlanOverride,
+  TradePlanSizingHint,
+  ViewPresetId,
+} from '../cockpit/types';
+import { useChartWorkspacePrefs } from '../cockpit/useChartWorkspacePrefs';
 import FeedCapabilityBadges from '../feed/FeedCapabilityBadges';
 import MacroPanel from '../macro/MacroPanel';
 import ResearchCenter from '../research/ResearchCenter';
+import { useResearchView } from '../research/useResearchView';
 import { findCandidate, type Scenario } from './demo-catalog';
 import { useCandidatesList } from './useCandidatesList';
 import { useMarketSubscription } from './useMarketSubscription';
 import type { InstrumentResolution } from './useResolvedInstrument';
 
-const TRIAGE_OPTIONS: ReadonlyArray<{ grade: TriageGrade; label: string; short: string }> = [
-  { grade: 1, label: '1:A級', short: 'A級' },
-  { grade: 2, label: '2:觀察', short: '觀察' },
-  { grade: 3, label: '3:略過', short: '略過' },
+const TRIAGE_OPTIONS: ReadonlyArray<{
+  grade: TriageGrade;
+  zhLabel: string;
+  enLabel: string;
+  zhShort: string;
+  enShort: string;
+}> = [
+  { grade: 1, zhLabel: '1:A級', enLabel: '1:Grade A', zhShort: 'A級', enShort: 'A' },
+  { grade: 2, zhLabel: '2:觀察', enLabel: '2:Watch', zhShort: '觀察', enShort: 'Watch' },
+  { grade: 3, zhLabel: '3:略過', enLabel: '3:Skip', zhShort: '略過', enShort: 'Skip' },
 ];
+
+function mapLensToChat(lens: Lens): ChatPlaybookLens {
+  if (lens === 'qullamaggie') return 'qullamaggie';
+  if (lens === 'rsi2_pullback') return 'defensive';
+  return 'jlaw_vcp';
+}
 
 interface Props {
   symbol: string;
@@ -47,16 +80,28 @@ interface Props {
   onAskAi?: (symbol: string, lens: ChatPlaybookLens) => void;
   onGoToAccount?: () => void;
   shortcutsDisabled?: boolean;
+  aiDrawings?: readonly AiChartDrawing[];
+  chartCommands?: readonly PendingChartCommand[];
+  onConsumeChartCommands?: (symbolKey: string, upToNonce: number) => void;
+  onSessionModeSync?: (mode: '23h' | 'rth') => void;
+  onRegisterScreenshot?: (capture: (() => string | null) | null) => void;
 }
 
-function ageLabel(event: string | null | undefined, now: number) {
-  if (!event) return '來源時間未知';
+function ageLabel(
+  event: string | null | undefined,
+  now: number,
+  msg: I18nContextValue['msg'],
+) {
+  if (!event) return msg('來源時間未知', 'Source time unknown');
   const ms = now - Date.parse(event);
-  if (!Number.isFinite(ms) || ms < 0) return '來源時鐘待核對';
+  if (!Number.isFinite(ms) || ms < 0) return msg('來源時鐘待核對', 'Clock unverified');
   const minutes = Math.floor(ms / 60000);
   return minutes >= 60
-    ? `距來源 ${Math.floor(minutes / 60)} 小時 ${minutes % 60} 分`
-    : `距來源 ${minutes} 分`;
+    ? msg(
+        `距來源 ${Math.floor(minutes / 60)} 小時 ${minutes % 60} 分`,
+        `${Math.floor(minutes / 60)}h ${minutes % 60}m ago`,
+      )
+    : msg(`距來源 ${minutes} 分`, `${minutes}m ago`);
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -201,8 +246,14 @@ export default function StockDetail({
   onAskAi,
   onGoToAccount,
   shortcutsDisabled = false,
+  aiDrawings = [],
+  chartCommands = [],
+  onConsumeChartCommands,
+  onSessionModeSync,
+  onRegisterScreenshot,
 }: Props) {
   const session = useServerSession();
+  const { t, msg } = useI18n();
   const { candidates } = useCandidatesList();
   const candidate = resolution.instrument;
   const keys: SubscriptionKey[] = candidate
@@ -210,6 +261,7 @@ export default function StockDetail({
     : [];
   const market = useMarketSubscription(keys);
   const paired = session.mode === 'server' && session.status === 'paired';
+  const prefs = useChartWorkspacePrefs(symbol);
 
   const [localTimeframe, setLocalTimeframe] = useState<ChartTimeframeMode>('1m');
   const [localLens, setLocalLens] = useState<Lens>('jlaw_vcp');
@@ -217,22 +269,111 @@ export default function StockDetail({
 
   const timeframe = controlledTimeframe ?? localTimeframe;
   const setTimeframe = onTimeframeChange ?? setLocalTimeframe;
+  const handleTimeframeChange = (next: ChartTimeframeMode) => {
+    setTimeframe(next);
+    prefs.setSavedTimeframe(next);
+  };
   const lens = controlledLens ?? localLens;
   const setLens = onLensChange ?? setLocalLens;
   const inspectorCollapsed = controlledCollapsed ?? localCollapsed;
   const toggleInspector =
     onToggleInspector ?? (() => setLocalCollapsed((current) => !current));
 
+  const isHistorical = timeframe !== '1m';
   const isSwingMode = timeframe === '1day' || timeframe === '1week';
+  const requestSessionMode = isSwingMode ? undefined : prefs.sessionMode;
+  const requestVpWindow = isSwingMode ? prefs.vpWindow : undefined;
 
   const [swingData, setSwingData] = useState<ChartAnnotationsResponse | null>(null);
   const [swingLoading, setSwingLoading] = useState(false);
   const [swingError, setSwingError] = useState('');
   const [accountView, setAccountView] = useState<DeskView | null>(null);
+  const [marketBreadth, setMarketBreadth] = useState<MarketBreadthResponse | null>(null);
+  const [lastCompletedJob, setLastCompletedJob] = useState<ResearchJobDetail | null>(null);
+  const [sizingHint, setSizingHint] = useState<TradePlanSizingHint | null>(null);
+  const [macroShield, setMacroShield] = useState<EventShieldView | null>(null);
+  const [newsHighlight, setNewsHighlight] = useState<NewsChartHighlight | null>(null);
+  const [fetchedNews, setFetchedNews] = useState<CompanyNewsResponse | null>(null);
+  const [fetchedEarnings, setFetchedEarnings] = useState<EarningsResponse | null>(null);
+  const [newsOpened, setNewsOpened] = useState(() => prefs.activeTab === 'news');
+  const [zenMode, setZenMode] = useState(false);
+  const [resetNonce, setResetNonce] = useState(0);
+  const [clearInteractionNonce, setClearInteractionNonce] = useState(0);
+  const researchEntryRef = useRef<HTMLDetailsElement | null>(null);
+  const lastCommandNonceRef = useRef(0);
 
-  // Fetch causal chart annotations ONLY when user enters 1day/1week swing mode while paired.
   useEffect(() => {
-    if (!isSwingMode || !paired || !candidate) {
+    onSessionModeSync?.(prefs.sessionMode);
+  }, [prefs.sessionMode, onSessionModeSync]);
+
+  useEffect(() => {
+    const symbolKey = symbol.trim().toUpperCase();
+    let maxConsumed = 0;
+    for (const command of chartCommands) {
+      if (command.symbol !== symbolKey || command.nonce <= lastCommandNonceRef.current) continue;
+      lastCommandNonceRef.current = command.nonce;
+      maxConsumed = Math.max(maxConsumed, command.nonce);
+      const { action } = command;
+      if (action.kind === 'set_timeframe') {
+        handleTimeframeChange(action.timeframe);
+        if (action.session_mode) prefs.setSessionMode(action.session_mode);
+      } else if (action.kind === 'toggle_overlays') {
+        prefs.setLayers(action.layers);
+      } else if (action.kind === 'focus_date') {
+        setNewsHighlight({
+          day: action.date,
+          title: action.label ?? msg('AI 標註日期', 'AI focused date'),
+        });
+        if (timeframe === '1m') handleTimeframeChange('1day');
+      }
+    }
+    if (maxConsumed > 0) {
+      onConsumeChartCommands?.(symbolKey, maxConsumed);
+    }
+  }, [chartCommands, symbol, timeframe, prefs.setSessionMode, prefs.setLayers, onConsumeChartCommands, msg]);
+
+  const researchEnabled = paired && !market.demo && Boolean(candidate);
+  const cockpitPaired = paired && !market.demo;
+
+  useEffect(() => {
+    if (!cockpitPaired) {
+      setMacroShield(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetchOptionsAnalytics(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setMacroShield(res.event_shield);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setMacroShield(null);
+      });
+    return () => controller.abort();
+  }, [cockpitPaired]);
+
+  const researchView = useResearchView(
+    researchEnabled,
+    candidate?.id ?? null,
+    session.expire,
+    !candidate,
+  );
+
+  useEffect(() => {
+    setLastCompletedJob(null);
+  }, [candidate?.id]);
+
+  useEffect(() => {
+    if (
+      researchView.active?.status === 'completed' &&
+      (!candidate?.id || researchView.active.instrument_id === candidate.id)
+    ) {
+      setLastCompletedJob(researchView.active);
+    }
+  }, [researchView.active, candidate?.id]);
+
+  // Fetch causal chart annotations when user enters daily, weekly, or intraday mode while paired.
+  useEffect(() => {
+    if (!isHistorical || !paired || !candidate) {
       setSwingData(null);
       setSwingLoading(false);
       setSwingError('');
@@ -244,7 +385,13 @@ export default function StockDetail({
     setSwingError('');
     fetchChartAnnotations(
       symbol,
-      { lens, timeframe, limit: 180 },
+      {
+        lens,
+        timeframe,
+        limit: 180,
+        session_mode: requestSessionMode,
+        vp_window: requestVpWindow,
+      },
       controller.signal,
     )
       .then((response) => {
@@ -257,17 +404,28 @@ export default function StockDetail({
         if (!controller.signal.aborted) {
           setSwingData(null);
           setSwingError(
-            failure instanceof Error ? failure.message : '無法讀取本機日／週線因果資料',
+            failure instanceof Error
+              ? failure.message
+              : msg('無法讀取本機日／週線因果資料', 'Local chart data is unavailable'),
           );
           setSwingLoading(false);
         }
       });
     return () => controller.abort();
-  }, [isSwingMode, paired, candidate?.id, symbol, lens, timeframe]);
+  }, [
+    isHistorical,
+    paired,
+    candidate?.id,
+    symbol,
+    lens,
+    timeframe,
+    requestSessionMode,
+    requestVpWindow,
+  ]);
 
-  // Fetch /v1/account in swing mode to hydrate What-If equity & open-position cost line.
+  // Fetch /v1/account in historical modes to hydrate What-If equity & open-position cost line.
   useEffect(() => {
-    if (!isSwingMode || !paired || !candidate) {
+    if (!isHistorical || !paired || !candidate) {
       setAccountView(null);
       return;
     }
@@ -277,11 +435,28 @@ export default function StockDetail({
         if (!controller.signal.aborted) setAccountView(view);
       })
       .catch(() => {
-        // Account endpoint is optional for research charts; fall back to manual $100k input.
+        // Account endpoint is optional for research charts; fall back to manual input.
         if (!controller.signal.aborted) setAccountView(null);
       });
     return () => controller.abort();
-  }, [isSwingMode, paired, candidate?.id]);
+  }, [isHistorical, paired, candidate?.id]);
+
+  // Fetch /v1/strategies/breadth in historical modes for verdict & plain checkup context.
+  useEffect(() => {
+    if (!isHistorical || !paired || !candidate) {
+      setMarketBreadth(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetchMarketBreadth(undefined, controller.signal)
+      .then((breadth) => {
+        if (!controller.signal.aborted) setMarketBreadth(breadth);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setMarketBreadth(null);
+      });
+    return () => controller.abort();
+  }, [isHistorical, paired, candidate?.id]);
 
   // The same quote reaches this reader over HTTP and again over the WebSocket.
   // The event id plus the epoch is the market event identity, so one event
@@ -323,7 +498,7 @@ export default function StockDetail({
       if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
       if (isEditableElement(event.target) || isEditableElement(document.activeElement)) return;
 
-      if (event.key === ' ' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (event.key === ' ' || event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === '[' || event.key === ']') {
         if (
           event.key === ' ' &&
           (isInteractiveSpaceTarget(event.target) ||
@@ -337,9 +512,29 @@ export default function StockDetail({
         );
         if (currentIndex < 0) return;
         event.preventDefault();
-        const delta = event.key === 'ArrowUp' ? -1 : 1;
+        const delta = event.key === 'ArrowUp' || event.key === '[' ? -1 : 1;
         const nextIndex = (currentIndex + delta + tickerItems.length) % tickerItems.length;
         navigate(tickerItems[nextIndex].symbol);
+        return;
+      }
+
+      if (event.key === 'f' || event.key === 'F') {
+        event.preventDefault();
+        setZenMode((current) => !current);
+        return;
+      }
+
+      if (event.key === 'r' || event.key === 'R') {
+        event.preventDefault();
+        setResetNonce((current) => current + 1);
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        if (zenMode || newsHighlight) event.preventDefault();
+        setZenMode(false);
+        setNewsHighlight(null);
+        setClearInteractionNonce((current) => current + 1);
         return;
       }
 
@@ -351,50 +546,102 @@ export default function StockDetail({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [candidate, shortcutsDisabled, tickerItems, symbol, navigate, onSetTriage]);
+  }, [candidate, shortcutsDisabled, tickerItems, symbol, navigate, onSetTriage, zenMode, newsHighlight]);
 
   const latestSwingClose = useMemo(() => {
-    const last = swingData?.bars.at(-1);
+    const last = isSwingMode ? swingData?.bars.at(-1) : swingData?.intraday_candles?.at(-1);
     return parseFiniteDecimal(last?.close);
-  }, [swingData?.bars]);
+  }, [isSwingMode, swingData?.bars, swingData?.intraday_candles]);
 
   const positionOverlay = useMemo(() => {
-    if (!candidate || !isSwingMode) return null;
+    if (!candidate || !isHistorical) return null;
     return extractPositionOverlay(accountView, symbol, candidate.id, latestSwingClose);
-  }, [accountView, symbol, candidate, isSwingMode, latestSwingClose]);
+  }, [accountView, symbol, candidate, isHistorical, latestSwingClose]);
 
   const heldPositionQty = useMemo(() => {
-    if (!candidate || !isSwingMode) return null;
+    if (!candidate || !isHistorical) return null;
     return extractHeldPositionQty(accountView, symbol, candidate.id);
-  }, [accountView, symbol, candidate, isSwingMode]);
+  }, [accountView, symbol, candidate, isHistorical]);
+
+  const suggestedPlan = useMemo<TradePlanOverride | null>(() => {
+    const jlaw = swingData?.active_structure?.jlaw;
+    if (!jlaw) return null;
+    const rrEntry = parseFiniteDecimal(jlaw.risk_reward?.entry);
+    const rrStop = parseFiniteDecimal(jlaw.risk_reward?.stop);
+    const rrTarget = parseFiniteDecimal(jlaw.risk_reward?.target);
+    if (
+      rrEntry !== null &&
+      rrStop !== null &&
+      rrTarget !== null &&
+      rrEntry > rrStop &&
+      rrTarget > rrEntry
+    ) {
+      return { entry: rrEntry, stop: rrStop, target: rrTarget, customized: false };
+    }
+    const pivot = parseFiniteDecimal(jlaw.pivot);
+    const hardStop = parseFiniteDecimal(jlaw.hard_stop);
+    if (pivot !== null && hardStop !== null && pivot > hardStop && hardStop > 0) {
+      return {
+        entry: pivot,
+        stop: hardStop,
+        target: Number((pivot + 3 * (pivot - hardStop)).toFixed(2)),
+        customized: false,
+      };
+    }
+    return null;
+  }, [swingData?.active_structure?.jlaw]);
+
+  const effectiveEarnings = useMemo<EarningsResponse | null>(() => {
+    if (fetchedEarnings) return fetchedEarnings;
+    const inline = swingData?.earnings;
+    if (!inline) return null;
+    return {
+      symbol: inline.symbol,
+      configured: inline.configured,
+      next_date: inline.next_date,
+      days_to_earnings: inline.days_to_earnings,
+      earnings_risk_flag: inline.earnings_risk_flag,
+      notice: inline.notice ?? null,
+      events: [],
+    };
+  }, [fetchedEarnings, swingData?.earnings]);
+
+  const latestJobStatus =
+    researchView.active?.status ??
+    researchView.jobs.find((job) => !candidate || job.instrument_id === candidate.id)?.status ??
+    null;
+  const dataStatusStream =
+    market.streamStatus === 'demo' || market.streamStatus === 'needs_pair'
+      ? null
+      : market.streamStatus;
 
   if (!candidate) {
     return (
       <div className="empty">
         <h1>
           {resolution.status === 'loading'
-            ? `正在查詢 ${symbol}`
+            ? `${t('stock.lookingUp')} ${symbol}`
             : resolution.status === 'needs_login'
-              ? '請先登入股票工作台'
+              ? t('stock.pleaseLogin')
               : resolution.status === 'unavailable'
-                ? '股票資料暫時無法取得'
-                : `找不到股票 ${symbol}`}
+                ? t('stock.unavailableTitle')
+                : `${t('stock.notFoundTitle')} ${symbol}`}
         </h1>
         <p>
           {resolution.status === 'loading'
-            ? '正在向股票目錄核對代號…'
+            ? msg('正在向股票目錄核對代號…', 'Resolving symbol in directory…')
             : resolution.status === 'needs_login'
-              ? '登入後會解析此代號並載入股票資料。'
+              ? msg('登入後會解析此代號並載入股票資料。', 'Sign in to resolve this symbol and load market data.')
               : resolution.status === 'unavailable'
-                ? '股票目錄或供應商暫時無法回應，請稍後重試。'
-                : '這個代號尚未能確認；請核對拼寫或查詢其他股票。'}
+                ? msg('股票目錄或供應商暫時無法回應，請稍後重試。', 'The symbol directory or provider is temporarily unavailable.')
+                : msg('這個代號尚未能確認；請核對拼寫或查詢其他股票。', 'This ticker could not be verified. Check spelling or search another symbol.')}
         </p>
         <button
           type="button"
           className="btn btn-secondary"
           onClick={() => navigate(null)}
         >
-          返回首頁
+          {t('stock.backHome')}
         </button>
       </div>
     );
@@ -411,182 +658,215 @@ export default function StockDetail({
   const currentTriage = triageMap[symbol.toUpperCase()];
 
   return (
-    <section aria-label="個股行情">
-      <div className="heading">
-        <div>
-          <h1>個股行情</h1>
-          <p>
-            {market.demo
-              ? '示範資料工作台 · 研究與行情服務尚未接入'
-              : '即時／延遲行情、歷史 K 線與 AI 研究；各資料來源狀態分開顯示'}
-          </p>
-        </div>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={() => navigate(null)}
-        >
-          ← 返回總覽
-        </button>
-      </div>
-
-      <div className="watchlist-triage-bar">
-        <nav
-          className="ticker-strip"
-          aria-label={market.demo ? '示範股票清單' : '股票清單'}
-        >
-          {tickerItems.map((item) => {
-            const grade = triageMap[item.symbol.toUpperCase()];
-            const gradeOpt = TRIAGE_OPTIONS.find((opt) => opt.grade === grade);
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`ticker-chip ${symbol === item.symbol ? 'active' : ''}`}
-                aria-pressed={symbol === item.symbol}
-                onClick={() => navigate(item.symbol)}
-              >
-                <span className="ticker-chip-symbol">{item.symbol}</span>{' '}
-                <span className="ticker-chip-name">{item.name}</span>
-                {gradeOpt && (
-                  <span
-                    className={`ticker-triage-tag grade-${gradeOpt.grade}`}
-                    data-testid={`ticker-triage-${item.symbol}`}
-                  >
-                    {gradeOpt.short}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {onSetTriage && (
-          <div className="triage-controls" role="group" aria-label="觀察分級快捷標記">
-            {TRIAGE_OPTIONS.map((opt) => (
-              <button
-                key={opt.grade}
-                type="button"
-                className={`triage-pill grade-${opt.grade} ${currentTriage === opt.grade ? 'active' : ''}`}
-                aria-pressed={currentTriage === opt.grade}
-                data-testid={`triage-btn-${opt.grade}`}
-                onClick={() => onSetTriage(symbol, opt.grade)}
-              >
-                {opt.label}
-              </button>
-            ))}
+    <section aria-label={t('stock.pageAria')} className={zenMode ? 'stock-zen-mode' : undefined}>
+      {zenMode && (
+        <div className="zen-mode-banner" data-testid="zen-mode-banner">
+          <div>
+            <strong data-testid="selected-symbol">{symbol}</strong> · {candidate.name} ·{' '}
+            <span>{t('stock.zenExit')}</span>
           </div>
-        )}
-      </div>
-      {triageError && (
-        <p role="status" className="tiny tone-down" data-testid="triage-error">
-          {triageError}
-        </p>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setZenMode(false)}
+          >
+            {msg('離開專注模式', 'Exit Zen mode')}
+          </button>
+        </div>
       )}
 
-      <div className={`detail-grid ${inspectorCollapsed ? 'inspector-collapsed' : ''}`}>
-        <div className="chart-panel">
-          <div className="quote-head">
-            <div className="quote-head-main">
-              <div className="quote-symbol-row">
-                <h2>
-                  <span data-testid="selected-symbol">{symbol}</span>
-                </h2>
-                <span className="muted-copy">{candidate.name}</span>
-              </div>
-              <div className="price">
-                <span data-testid="last-price">{price}</span>{' '}
-                <small>USD · {market.demo ? '示範成交價' : '最近成交價'}</small>
-              </div>
+      {!zenMode && (
+        <>
+          <div className="heading">
+            <div>
+              <h1>{t('stock.pageTitle')}</h1>
+              <p>{market.demo ? t('stock.demoSubtitle') : t('stock.liveSubtitle')}</p>
             </div>
-
-            <div className="bbo-quotes" aria-label="最佳買賣報價">
-              {(['bid', 'ask'] as const).map((side) => {
-                const value = hiddenData ? null : quote?.[side];
-                return (
-                  <div className="bbo-side" key={side}>
-                    <div className="bbo-side-label">
-                      {side === 'bid' ? '買價 BID' : '賣價 ASK'} · USD
-                    </div>
-                    <strong data-testid={`${side}-price`}>
-                      {value?.price ?? '—'}
-                    </strong>
-                    <p className="tiny" data-testid={`${side}-source`}>
-                      {ageLabel(value?.event_at, now)}
-                      <br />
-                      來源時間：{value?.event_at ?? '未知'}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-
-            <span className="pill amber">即時權益未驗證</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => navigate(null)}
+            >
+              {t('stock.backOverview')}
+            </button>
           </div>
 
-          {market.loading && (
-            <p role="status" className="tiny">
-              載入這檔股票的{market.demo ? '示範資料' : '行情'}…
+          <div className="watchlist-triage-bar">
+            <nav
+              className="ticker-strip"
+              aria-label={market.demo ? t('stock.watchlistDemoAria') : t('stock.watchlistServerAria')}
+            >
+              {tickerItems.map((item) => {
+                const grade = triageMap[item.symbol.toUpperCase()];
+                const gradeOpt = TRIAGE_OPTIONS.find((opt) => opt.grade === grade);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`ticker-chip ${symbol === item.symbol ? 'active' : ''}`}
+                    aria-pressed={symbol === item.symbol}
+                    onClick={() => navigate(item.symbol)}
+                  >
+                    <span className="ticker-chip-symbol">{item.symbol}</span>{' '}
+                    <span className="ticker-chip-name">{item.name}</span>
+                    {gradeOpt && (
+                      <span
+                        className={`ticker-triage-tag grade-${gradeOpt.grade}`}
+                        data-testid={`ticker-triage-${item.symbol}`}
+                      >
+                        {msg(gradeOpt.zhShort, gradeOpt.enShort)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {onSetTriage && (
+              <div className="triage-controls" role="group" aria-label={t('stock.triageAria')}>
+                {TRIAGE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.grade}
+                    type="button"
+                    className={`triage-pill grade-${opt.grade} ${currentTriage === opt.grade ? 'active' : ''}`}
+                    aria-pressed={currentTriage === opt.grade}
+                    data-testid={`triage-btn-${opt.grade}`}
+                    onClick={() => onSetTriage(symbol, opt.grade)}
+                  >
+                    {msg(opt.zhLabel, opt.enLabel)}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          {triageError && (
+            <p role="status" className="tiny tone-down" data-testid="triage-error">
+              {triageError}
             </p>
           )}
-          {market.error && (
-            <div
-              role="alert"
-              className="state-banner"
-              data-testid="market-error"
-            >
-              {market.error.message}；沒有套用其他股票的價格。
-            </div>
-          )}
-          {!hiddenData && quote && (
-            <p className="tiny" data-testid="market-source">
-              來源：
-              {market.demo
-                ? '本機人工樣本'
-                : market.snapshot?.health.source}{' '}
-              · {point ? ageLabel(point.event_at, now) : '無最近成交價'}
-              <br />
-              成交來源時間：{point?.event_at ?? '未知'} ·
-              買賣報價與成交價分開顯示；即時權益未驗證，不可作入場依據。
-            </p>
-          )}
-          {!market.demo && (
-            <div
-              className="tiny market-health"
-              data-testid="market-health"
-              role="status"
-            >
-              連線：
-              {
-                {
-                  connecting: '連接中',
-                  connected: '已連線',
-                  recovering: '重新取得快照',
-                  disconnected: '已斷線，顯示最後已知資料',
-                  unauthorized: '登入失效',
-                  error: '資料驗證失敗',
-                  needs_pair: '等待登入',
-                  demo: '示範',
-                }[market.streamStatus]
-              }
-              <br />
-              來源連線：
-              {market.snapshot
-                ? market.snapshot.health.connected
-                  ? '連接中'
-                  : '已斷線'
-                : '未知'}{' '}
-              · 缺口：
-              {market.snapshot?.gap || market.snapshot?.health.gap_pending
-                ? '未補齊'
-                : market.snapshot
-                  ? '未記錄缺口'
-                  : '未知'}
-              <br />
-              報價品質：
-              {market.snapshot?.quotes[0]?.payload.quality.join('、') || '未知'}{' '}
-              · 連線正常不代表價格新鮮。
-            </div>
+        </>
+      )}
+
+      <div className={`detail-grid ${inspectorCollapsed || zenMode ? 'inspector-collapsed' : ''}`}>
+        <div className="chart-panel">
+          {!zenMode && (
+            <>
+              <div className="quote-head">
+                <div className="quote-head-main">
+                  <div className="quote-symbol-row">
+                    <h2>
+                      <span data-testid="selected-symbol">{symbol}</span>
+                    </h2>
+                    <span className="muted-copy">{candidate.name}</span>
+                  </div>
+                  <div className="price">
+                    <span data-testid="last-price">{price}</span>{' '}
+                    <small>USD · {market.demo ? t('stock.demoPriceLabel') : t('stock.livePriceLabel')}</small>
+                  </div>
+                </div>
+
+                <div className="bbo-quotes" aria-label={msg('最佳買賣報價', 'Best bid & offer')}>
+                  {(['bid', 'ask'] as const).map((side) => {
+                    const value = hiddenData ? null : quote?.[side];
+                    return (
+                      <div className="bbo-side" key={side}>
+                        <div className="bbo-side-label">
+                          {side === 'bid' ? t('stock.bidLabel') : t('stock.askLabel')} · USD
+                        </div>
+                        <strong data-testid={`${side}-price`}>
+                          {value?.price ?? '—'}
+                        </strong>
+                        <p className="tiny" data-testid={`${side}-source`}>
+                          {ageLabel(value?.event_at, now, msg)}
+                          <br />
+                          {t('stock.sourceTime')}
+                          {value?.event_at ?? t('stock.unknown')}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <span className="pill amber">{t('stock.unverifiedEquity')}</span>
+                {macroShield && (macroShield.status === 'blocked' || macroShield.status === 'caution') && macroShield.next_event_date && (
+                  <span className={`pill ${macroShield.status === 'blocked' ? 'down' : 'amber'}`} data-testid="stock-macro-event-pill">
+                    {macroShield.next_event_kind ?? 'MACRO'} {macroShield.next_event_date} ({macroShield.trading_days_away ?? '?'}d)
+                  </span>
+                )}
+              </div>
+
+              {market.loading && (
+                <p role="status" className="tiny">
+                  {market.demo
+                    ? msg(`載入這檔股票的示範資料…`, `Loading sample data for ${symbol}…`)
+                    : msg(`載入這檔股票的行情…`, `Loading market data for ${symbol}…`)}
+                </p>
+              )}
+              {market.error && (
+                <div
+                  role="alert"
+                  className="state-banner"
+                  data-testid="market-error"
+                >
+                  {market.error.message}
+                  {msg('；沒有套用其他股票的價格。', '; no prices substituted from another ticker.')}
+                </div>
+              )}
+              {!hiddenData && quote && (
+                <p className="tiny" data-testid="market-source">
+                  {msg('來源：', 'Source: ')}
+                  {market.demo
+                    ? msg('本機人工樣本', 'Local synthetic sample')
+                    : market.snapshot?.health.source}{' '}
+                  · {point ? ageLabel(point.event_at, now, msg) : msg('無最近成交價', 'No recent trade')}
+                  <br />
+                  {msg('成交來源時間：', 'Trade source time: ')}
+                  {point?.event_at ?? t('stock.unknown')} ·{' '}
+                  {msg(
+                    '買賣報價與成交價分開顯示；即時權益未驗證，不可作入場依據。',
+                    'Bid/ask shown separately from last trade; realtime entitlement unverified — not for entry sizing.',
+                  )}
+                </p>
+              )}
+              {!market.demo && (
+                <div
+                  className="tiny market-health"
+                  data-testid="market-health"
+                  role="status"
+                >
+                  {msg('連線：', 'Connection: ')}
+                  {
+                    {
+                      connecting: msg('連接中', 'Connecting'),
+                      connected: msg('已連線', 'Connected'),
+                      recovering: msg('重新取得快照', 'Recovering snapshot'),
+                      disconnected: msg('已斷線，顯示最後已知資料', 'Disconnected, showing last known data'),
+                      unauthorized: msg('登入失效', 'Session expired'),
+                      error: msg('資料驗證失敗', 'Validation error'),
+                      needs_pair: msg('等待登入', 'Awaiting pairing'),
+                      demo: msg('示範', 'Demo'),
+                    }[market.streamStatus]
+                  }
+                  <br />
+                  {msg('來源連線：', 'Feed connection: ')}
+                  {market.snapshot
+                    ? market.snapshot.health.connected
+                      ? msg('連接中', 'Connected')
+                      : msg('已斷線', 'Disconnected')
+                    : t('stock.unknown')}{' '}
+                  · {msg('缺口：', 'Gap: ')}
+                  {market.snapshot?.gap || market.snapshot?.health.gap_pending
+                    ? msg('未補齊', 'Unresolved gap')
+                    : market.snapshot
+                      ? msg('未記錄缺口', 'No gap recorded')
+                      : t('stock.unknown')}
+                  <br />
+                  {msg('報價品質：', 'Quote quality: ')}
+                  {market.snapshot?.quotes[0]?.payload.quality.join('、') || t('stock.unknown')}{' '}
+                  · {msg('連線正常不代表價格新鮮。', 'Connected does not guarantee fresh ticks.')}
+                </div>
+              )}
+            </>
           )}
 
           <ChartPanel
@@ -595,7 +875,7 @@ export default function StockDetail({
             hidden={hiddenData}
             stale={market.demo && scenario === 'offline'}
             timeframe={timeframe}
-            onTimeframeChange={setTimeframe}
+            onTimeframeChange={handleTimeframeChange}
             lens={lens}
             onLensChange={setLens}
             swingData={swingData}
@@ -604,29 +884,170 @@ export default function StockDetail({
             positionOverlay={positionOverlay}
             inspectorCollapsed={inspectorCollapsed}
             onToggleInspector={toggleInspector}
+            sessionMode={prefs.sessionMode}
+            onSessionModeChange={prefs.setSessionMode}
+            vpWindow={prefs.vpWindow}
+            onVpWindowChange={prefs.setVpWindow}
+            layers={prefs.baseLayers}
+            effectiveLayers={prefs.effectiveLayers}
+            onToggleLayer={prefs.toggleLayer}
+            tradePlanOverride={prefs.tradePlanOverride}
+            onTradePlanChange={prefs.setTradePlanOverride}
+            sizingHint={sizingHint}
+            customLines={prefs.customLines}
+            onCustomLinesChange={prefs.setCustomLines}
+            newsHighlight={newsHighlight}
+            onDismissNewsHighlight={() => setNewsHighlight(null)}
+            zenMode={zenMode}
+            onToggleZen={() => setZenMode((current) => !current)}
+            resetNonce={resetNonce}
+            clearInteractionNonce={clearInteractionNonce}
+            aiDrawings={aiDrawings}
+            onRegisterScreenshot={onRegisterScreenshot}
           />
 
-          <div className="detail-notes">
-            <h3>觀察概況</h3>
-            <p className="tiny">
-              {market.demo
-                ? (note?.why ?? '尚無示範觀點')
-                : '行情與走勢見本區；這檔股票的研究重點、限制與證據見右側或下方報告。'}
-            </p>
-            <p className="tiny">
-              {market.demo
-                ? '所有價格及觀點都是固定設計樣本，沒有即時市場結論。'
-                : '報價來自已登入的行情來源；研究報告綁定其資料截止時間，並非即時買賣訊號。'}
-            </p>
-          </div>
+          <div hidden={zenMode}>
+            <CockpitTabs
+              verdict={{
+                symbol,
+                paired: cockpitPaired,
+                timeframe,
+                swingData,
+                marketBreadth,
+                earnings: effectiveEarnings,
+              }}
+              presets={{
+                activePreset: prefs.activePreset,
+                presetQueries: prefs.presetQueries,
+                onApplyPreset: (presetId: ViewPresetId) => {
+                  const recommendation = prefs.applyPreset(presetId);
+                  setLens(recommendation.lens);
+                  if (timeframe === '1m') handleTimeframeChange('1day');
+                },
+                onSetPresetQuery: prefs.setPresetQuery,
+                onCleanChart: () => {
+                  prefs.applyCleanChart();
+                  setLens('none');
+                },
+                onResetDefaults: () => {
+                  prefs.resetDefaults();
+                  setLens('jlaw_vcp');
+                },
+              }}
+              activeTab={prefs.activeTab}
+              onTabChange={(nextTab) => {
+                prefs.setActiveTab(nextTab);
+                if (nextTab === 'news') setNewsOpened(true);
+              }}
+              panels={{
+                checkup: (
+                  <PlainCheckupTab
+                    paired={cockpitPaired}
+                    timeframe={timeframe}
+                    swingData={swingData}
+                    weeklySwingData={timeframe === '1week' ? swingData : null}
+                    marketBreadth={marketBreadth}
+                    earnings={effectiveEarnings}
+                    onToggleRuleLayer={prefs.toggleRuleLayer}
+                    isRuleApplied={prefs.isRuleApplied}
+                  />
+                ),
+                ai: (
+                  <AiFocusRisksTab
+                    symbol={symbol}
+                    paired={cockpitPaired}
+                    instrumentId={candidate.id}
+                    latestCompletedJob={lastCompletedJob}
+                    latestJobStatus={latestJobStatus}
+                    onAskAi={(targetSymbol) => {
+                      if (onAskAi) onAskAi(targetSymbol, mapLensToChat(lens));
+                      else planned(msg('研究聊天', 'Research chat'));
+                    }}
+                    onLaunchResearch={() => {
+                      if (
+                        researchView.phase.phase === 'ready' &&
+                        !researchView.submitting
+                      ) {
+                        void researchView.start(candidate.id, null);
+                      } else if (researchEntryRef.current) {
+                        researchEntryRef.current.open = true;
+                        researchEntryRef.current.scrollIntoView?.({
+                          behavior: 'smooth',
+                          block: 'nearest',
+                        });
+                      }
+                    }}
+                  />
+                ),
+                news: newsOpened ? (
+                  <StockNewsTab
+                    symbol={symbol}
+                    paired={cockpitPaired}
+                    onLocateNewsDate={(day, displayTitle) => {
+                      setNewsHighlight({ day, title: displayTitle });
+                      if (timeframe === '1m') handleTimeframeChange('1day');
+                    }}
+                    onNewsChange={setFetchedNews}
+                    onEarningsChange={setFetchedEarnings}
+                  />
+                ) : null,
+                sizing: (
+                  <PositionSizingTab
+                    symbol={symbol}
+                    instrumentId={candidate.id}
+                    account={accountView}
+                    positionOverlay={positionOverlay}
+                    tradePlanOverride={prefs.tradePlanOverride}
+                    suggestedPlan={suggestedPlan}
+                    onTradePlanOverrideChange={prefs.setTradePlanOverride}
+                    onSizingChange={setSizingHint}
+                  />
+                ),
+                status: (
+                  <DataStatusTab
+                    symbol={symbol}
+                    paired={cockpitPaired}
+                    streamStatus={dataStatusStream}
+                    swingData={swingData}
+                    sessionMode={prefs.sessionMode}
+                    vpWindow={prefs.vpWindow}
+                    marketBreadth={marketBreadth}
+                    news={fetchedNews}
+                    earnings={effectiveEarnings}
+                    lens={lens}
+                  />
+                ),
+              }}
+            />
 
-          <MacroPanel demo={market.demo} />
-          <FeedCapabilityBadges demo={market.demo} />
+            <div className="detail-notes">
+              <h3>{t('stock.notesHeading')}</h3>
+              <p className="tiny">
+                {market.demo
+                  ? (note?.why ?? msg('尚無示範觀點', 'No sample observation'))
+                  : msg(
+                      '行情與走勢見本區；這檔股票的研究重點、限制與證據見右側或下方報告。',
+                      'Quotes and charts are above; key findings, data gaps, and evidence appear alongside or below.',
+                    )}
+              </p>
+              <p className="tiny">
+                {market.demo
+                  ? msg('所有價格及觀點都是固定設計樣本，沒有即時市場結論。', 'All prices and notes are static sample fixtures with no live market claims.')
+                  : msg(
+                      '報價來自已登入的行情來源；研究報告綁定其資料截止時間，並非即時買賣訊號。',
+                      'Quotes reflect your paired feed; research reports bind to their data cutoff and are not realtime signals.',
+                    )}
+              </p>
+            </div>
+
+            <MacroPanel demo={market.demo} />
+            <FeedCapabilityBadges demo={market.demo} />
+          </div>
         </div>
 
         <aside
           className="research-card"
-          hidden={inspectorCollapsed}
+          hidden={inspectorCollapsed || zenMode}
           data-testid="stock-inspector-aside"
         >
           {isSwingMode && (
@@ -641,7 +1062,7 @@ export default function StockDetail({
               paired={paired}
               onAskAi={(targetSymbol, chatLens) => {
                 if (onAskAi) onAskAi(targetSymbol, chatLens);
-                else planned('研究聊天');
+                else planned(msg('研究聊天', 'Research chat'));
               }}
               onGoToAccount={() => {
                 if (onGoToAccount) onGoToAccount();
@@ -651,55 +1072,62 @@ export default function StockDetail({
           )}
 
           <div className="section-heading">
-            <h2>觀點與證據</h2>
+            <h2>{t('stock.viewAndEvidence')}</h2>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
               aria-pressed={watch.has(symbol)}
               onClick={() => toggleWatch(symbol)}
             >
-              {watch.has(symbol) ? '✓ 已加入自選' : '＋ 加入自選'}
+              {watch.has(symbol) ? t('stock.addedWatch') : t('stock.addWatch')}
             </button>
           </div>
 
           {market.demo ? (
             <>
               <span className="pill amber">
-                {note?.tag ?? '待研究'} · 設計示例
+                {note?.tag ?? msg('待研究', 'Needs research')} · {msg('設計示例', 'Sample')}
               </span>
-              <h4>為何現在觀察</h4>
+              <h4>{msg('為何現在觀察', 'Why watch now')}</h4>
               <p>
-                {note?.why ?? '研究結論尚未取得；請到研究中心查閱具來源的報告。'}
+                {note?.why ?? msg('研究結論尚未取得；請到研究中心查閱具來源的報告。', 'No research summary yet; open the Research panel for source-backed reports.')}
               </p>
-              <h4>時間尺度</h4>
-              <p>{note?.horizon ?? '尚無研究時間尺度'}</p>
+              <h4>{msg('時間尺度', 'Time horizon')}</h4>
+              <p>{note?.horizon ?? msg('尚無研究時間尺度', 'No horizon recorded')}</p>
               <details open>
-                <summary>支持證據與反證</summary>
+                <summary>{msg('支持證據與反證', 'Evidence & counter-evidence')}</summary>
                 <p>
-                  此處展示證據的位置，尚無實際研究來源；財務、估值與需求變化都需要獨立核對。
+                  {msg(
+                    '此處展示證據的位置，尚無實際研究來源；財務、估值與需求變化都需要獨立核對。',
+                    'Placeholder evidence slot in demo mode; fundamentals, valuation, and demand require independent verification.',
+                  )}
                 </p>
               </details>
               <details>
-                <summary>觀察／入場情境與失效條件</summary>
-                <p>研究服務未接入，沒有入場價格、失效門檻或可執行方案。</p>
+                <summary>{msg('觀察／入場情境與失效條件', 'Setup triggers & invalidation')}</summary>
+                <p>{msg('研究服務未接入，沒有入場價格、失效門檻或可執行方案。', 'Research service is disconnected; no entry price, invalidation, or actionable plan.')}</p>
               </details>
               <details open>
-                <summary>缺資料如何影響判斷</summary>
+                <summary>{msg('缺資料如何影響判斷', 'How missing data affects judgment')}</summary>
                 <p>
-                  {note?.missing ?? '尚無研究證據與反證'}；目前不能據此作交易判斷。
+                  {note?.missing ?? msg('尚無研究證據與反證', 'No research evidence yet')}
+                  {msg('；目前不能據此作交易判斷。', '; cannot be used for trading decisions.')}
                 </p>
               </details>
               <button
                 type="button"
                 className="text-button"
-                onClick={() => planned('研究聊天')}
+                onClick={() => planned(msg('研究聊天', 'Research chat'))}
               >
-                詢問這份觀點 ↗
+                {msg('詢問這份觀點 ↗', 'Ask about this note ↗')}
               </button>
             </>
           ) : (
             <p className="muted-copy">
-              下方顯示這檔股票最近的成功研究。先看研究重點及資料缺口，再展開完整內容與證據。
+              {msg(
+                '下方顯示這檔股票最近的成功研究。先看研究重點及資料缺口，再展開完整內容與證據。',
+                'The latest completed research for this stock appears below. Review findings and data gaps before expanding full details.',
+              )}
             </p>
           )}
 
@@ -710,16 +1138,18 @@ export default function StockDetail({
             they open it.
           */}
           <details
+            ref={researchEntryRef}
             className="research-entry"
             data-testid="research-entry"
             open={!market.demo}
           >
-            <summary>發起研究 · {symbol}</summary>
+            <summary>{t('stock.launchResearch')}{symbol}</summary>
             <ResearchCenter
               instrumentId={candidate.id}
               symbol={symbol}
               demo={market.demo}
               compact
+              sharedView={researchView}
             />
           </details>
         </aside>

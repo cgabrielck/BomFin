@@ -74,6 +74,15 @@ export interface ResearchJob {
 export interface ResearchFinding {
   text: string;
   evidence_id: string;
+  evidence_label?: string;
+}
+
+export interface ResearchPlaybookRef {
+  card_id: string;
+  content_hash: string;
+  evidence_id: string;
+  status: 'aligned' | 'not_met' | 'insufficient_data';
+  note?: string;
 }
 
 /** What one role produced. */
@@ -82,6 +91,12 @@ export interface ResearchRoleResult {
   snapshot_id: string;
   findings?: ResearchFinding[];
   missing_data?: string[];
+  verdict_summary?: string;
+  horizon?: string;
+  invalidation?: string;
+  counter_evidence?: ResearchFinding[];
+  gap_disclosures?: string[];
+  playbook_refs?: ResearchPlaybookRef[];
 }
 
 /** What the whole graph produced: one report per role. */

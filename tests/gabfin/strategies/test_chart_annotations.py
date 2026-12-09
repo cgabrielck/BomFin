@@ -155,6 +155,7 @@ def test_research_modules_have_no_oms_or_broker_imports():
     sources = (
         'services/gabfin/indicators/swing.py', 'services/gabfin/strategies/chart_annotations.py',
         'services/gabfin/api/strategies.py', 'services/gabfin/research/playbooks.py',
+        'services/gabfin/strategies/breadth.py', 'services/gabfin/strategies/volume_profile.py',
     )
     forbidden = ('gabfin.oms', 'gabfin.broker', 'gabfin.providers', 'alpaca', 'futu')
     for source in sources:
@@ -200,3 +201,54 @@ def test_weekly_and_daily_share_identical_spy_regime_and_warning_at_same_cutoff(
     assert daily['active_structure']['spy_regime'] == weekly['active_structure']['spy_regime']
     assert weekly['active_structure']['spy_regime']['below_sma_200'] is True
     assert 'SPY 低於 200 日均線・大盤偏弱' in weekly['warnings']
+
+
+@pytest.mark.parametrize('timeframe', ['1day', '1week'])
+@pytest.mark.parametrize('vp_window', [None, 60, 120])
+def test_chart_exposes_rolling_profile_independent_of_plot_limit(timeframe, vp_window):
+    bars = _bars()
+    result = _chart(bars, timeframe=timeframe, limit=2, vp_window=vp_window)
+    rolling = result['overlays']['rolling_volume_profile']
+    profile = result['overlays']['volume_profile']
+    window = vp_window or 60
+
+    assert result == _chart(bars + _bars('2024-12-03', '2024-12-04'), timeframe=timeframe,
+                            limit=2, cutoff_day=bars[-1].day, vp_window=vp_window)
+    assert all(row['window_days'] == window for row in rolling)
+    assert sum(D(row['volume']) for row in rolling) == sum(bar.volume for bar in bars[-window:])
+    if vp_window is None:
+        assert len(profile) == 24
+        assert 'zone_type' not in profile[0]
+    else:
+        assert profile == rolling
+    assert _chart(bars, timeframe=timeframe, lens='none', vp_window=vp_window)['overlays'] == {}
+
+
+@pytest.mark.parametrize('timeframe,lens', [('1day', 'jlaw_vcp'), ('1day', 'none'), ('1week', 'jlaw_vcp')])
+def test_chart_accepts_caller_earnings_notice_and_event(timeframe, lens):
+    event = {'day': '2024-12-04', 'session': 'after_close'}
+    result = _chart(_bars(), timeframe=timeframe, lens=lens, earnings_notice='財報日已核對',
+                    earnings_event=event)
+    assert result['earnings'] == event
+    assert result['warnings'][0] == '財報日已核對'
+    assert '財報日未接入・下單前請核對' not in result['warnings']
+
+
+def test_three_hour_chart_carries_candles_without_enabling_swing_analysis():
+    candles = ({'time': '2024-12-02T17:30:00Z', 'open': '100'},)
+    plain = _chart([], timeframe='3hour')
+    result = _chart([], timeframe='3hour', intraday_candles=candles, session_mode='rth')
+
+    assert plain['supported_for_timeframe'] is False
+    assert plain['bars'] == plain['historical_setups'] == []
+    assert plain['active_structure'] is None and plain['overlays'] == {}
+    assert plain['warnings'] == ['波段形態與註解僅適用於日 K / 週 K']
+    assert plain['execution_authority'] == 'none'
+    assert 'intraday_candles' not in plain and 'session_mode' not in plain
+    assert result == plain | {'intraday_candles': list(candles), 'session_mode': 'rth'}
+    assert _chart([], timeframe='3hour', session_mode='all') == plain | {
+        'intraday_candles': [], 'session_mode': 'all',
+    }
+    assert _chart([], timeframe='3hour', intraday_candles=candles) == plain | {
+        'intraday_candles': list(candles), 'session_mode': None,
+    }

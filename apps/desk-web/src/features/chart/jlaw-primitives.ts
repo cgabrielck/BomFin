@@ -1,45 +1,39 @@
 import type {
+  AutoscaleInfo,
   IPrimitivePaneRenderer,
   IPrimitivePaneView,
   ISeriesPrimitive,
   ISeriesPrimitiveAxisView,
-  Logical,
   PrimitivePaneViewZOrder,
   SeriesAttachedParameter,
   Time,
+  UTCTimestamp,
 } from 'lightweight-charts';
 import type { CanvasRenderingTarget2D } from 'fancy-canvas';
 import type { Theme } from '../../app/ThemeContext';
+import { DEFAULT_COCKPIT_LAYERS } from '../cockpit/types';
+import type { CustomPriceLine, OverlayLayerMap, TradePlanOverride, TradePlanSizingHint } from '../cockpit/types';
+import type { AiChartDrawing } from '../../shared/transport/chat';
+import { PLAN_LEVELS, type ChartMeasurement, type PlanLevel } from './chart-interactions';
 import type {
   ChartAnnotationsResponse,
   ChartOverlays,
   Day,
+  IntradayCandle,
+  RollingVolumeBucket,
   Num,
   SwingChartCandle,
   SwingWeeklyBar,
 } from '../../shared/transport/strategies';
 
-export interface OverlayLayerOptions {
-  ma: boolean;
-  zones: boolean;
-  patterns: boolean;
-  rr: boolean;
-  avwap: boolean;
-  vpfr: boolean;
-  flow: boolean;
-  dtl: boolean;
-}
+export type OverlayLayerOptions = OverlayLayerMap;
+export const DEFAULT_OVERLAY_OPTIONS = DEFAULT_COCKPIT_LAYERS;
 
-export const DEFAULT_OVERLAY_OPTIONS: OverlayLayerOptions = {
-  ma: true,
-  zones: true,
-  patterns: true,
-  rr: true,
-  avwap: false,
-  vpfr: false,
-  flow: false,
-  dtl: false,
-};
+export type ChartBar = SwingChartCandle | SwingWeeklyBar | IntradayCandle;
+
+export function chartBarTime(bar: ChartBar): Time {
+  return 'time' in bar ? bar.time as UTCTimestamp : bar.day;
+}
 
 export interface PositionCostOverlay {
   entryPrice: number;
@@ -149,39 +143,34 @@ export function parseFiniteDecimal(value: Num | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function hasChartOverlays(
-  overlays: ChartAnnotationsResponse['overlays'] | undefined,
-): overlays is ChartOverlays {
-  return (
-    overlays !== undefined &&
-    typeof overlays === 'object' &&
-    overlays !== null &&
-    'series' in overlays &&
-    'markers' in overlays &&
-    'volume_profile' in overlays
-  );
+export function hasChartOverlays(overlays: ChartAnnotationsResponse['overlays'] | undefined): overlays is ChartOverlays {
+  return Boolean(overlays && 'series' in overlays && 'anchored_vwap' in overlays);
 }
 
-function isWeeklyBar(bar: SwingChartCandle | SwingWeeklyBar): bar is SwingWeeklyBar {
-  return 'start_day' in bar && typeof bar.start_day === 'string';
+function volumeProfile(overlays: ChartOverlays | null): RollingVolumeBucket[] {
+  return overlays?.rolling_volume_profile?.length
+    ? overlays.rolling_volume_profile
+    : overlays?.volume_profile ?? [];
 }
 
-function findBarIndex(
-  bars: readonly (SwingChartCandle | SwingWeeklyBar)[],
-  day: Day,
-  clampToWindow = false,
-): number {
-  if (bars.length === 0) return -1;
+export function tradingDay(bar: ChartBar): Day {
+  return 'et_date' in bar ? bar.et_date : bar.day;
+}
+
+export function barStartDay(bar: ChartBar): Day {
+  return 'start_day' in bar ? bar.start_day : tradingDay(bar);
+}
+
+export function findBarIndex(bars: readonly ChartBar[], day: Day, clampToWindow = false): number {
+  if (!bars.length) return -1;
   for (let i = 0; i < bars.length; i++) {
     const bar = bars[i];
-    if (bar.day === day) return i;
-    if (isWeeklyBar(bar) && bar.start_day <= day && day <= bar.day) return i;
+    if (tradingDay(bar) === day) return i;
+    if ('start_day' in bar && bar.start_day <= day && day <= bar.day) return i;
   }
   if (!clampToWindow) return -1;
-  if (day < bars[0].day) return 0;
-  if (day > bars[bars.length - 1].day) return bars.length - 1;
   for (let i = bars.length - 1; i >= 0; i--) {
-    if (bars[i].day <= day) return i;
+    if (tradingDay(bars[i]) <= day) return i;
   }
   return 0;
 }
@@ -193,111 +182,63 @@ function fmtPrice(value: number): string {
   });
 }
 
-interface AxisTagCandidate {
-  id: string;
-  label: string;
+interface PricePill {
+  text: string;
   price: number;
   color: string;
-  priority: number;
+  companion?: string;
 }
 
-interface ResolvedAxisTag {
-  id: string;
-  text: string;
-  y: number;
-  backColor: string;
-  textColor: string;
+interface InteractionOverlay {
+  planOverride: TradePlanOverride | null;
+  sizing: TradePlanSizingHint | null;
+  customLines: readonly CustomPriceLine[];
+  aiDrawings: readonly AiChartDrawing[];
+  activeLevel: PlanLevel | null;
+  measurement: ChartMeasurement | null;
+  msg: (zh: string, en: string) => string;
 }
 
-const MIN_AXIS_TAG_GAP = 20;
+const PILL_HEIGHT = 18;
+const PILL_FONT = '600 12px Inter, "Segoe UI", sans-serif';
 
-export function deoverlapAxisTags(
-  items: Array<{
-    id: string;
-    text: string;
-    rawY: number;
-    backColor: string;
-    textColor: string;
-    priority: number;
-  }>,
-  paneHeight: number,
-): ResolvedAxisTag[] {
-  const minY = 12;
-  const maxY = Math.max(minY, paneHeight - 12);
-  const visible = items
-    .filter((item) => Number.isFinite(item.rawY) && item.rawY >= -8 && item.rawY <= paneHeight + 8)
-    .map((item) => ({
-      ...item,
-      y: Math.max(minY, Math.min(maxY, item.rawY)),
-    }));
-  if (visible.length === 0) return [];
-
-  // Sort top-to-bottom, preferring higher priority on ties.
-  visible.sort((a, b) => (a.y !== b.y ? a.y - b.y : a.priority - b.priority));
-
-  // Forward pass: push overlapping tags downward.
-  for (let i = 1; i < visible.length; i++) {
-    const prev = visible[i - 1];
-    if (visible[i].y - prev.y < MIN_AXIS_TAG_GAP) {
-      visible[i].y = prev.y + MIN_AXIS_TAG_GAP;
-    }
-  }
-  // Backward pass: if bottom overflowed maxY, pull upward without violating gap.
-  if (visible[visible.length - 1].y > maxY) {
-    visible[visible.length - 1].y = maxY;
-    for (let i = visible.length - 2; i >= 0; i--) {
-      const next = visible[i + 1];
-      if (next.y - visible[i].y < MIN_AXIS_TAG_GAP) {
-        visible[i].y = Math.max(minY, next.y - MIN_AXIS_TAG_GAP);
-      }
-    }
-  }
-
-  return visible
-    .filter((item) => item.y >= minY && item.y <= maxY)
-    .map((item) => ({
-      id: item.id,
-      text: item.text,
-      y: Math.round(item.y),
-      backColor: item.backColor,
-      textColor: item.textColor,
-    }));
+function drawPill(
+  ctx: CanvasRenderingContext2D,
+  left: number,
+  top: number,
+  width: number,
+  text: string,
+  color: string,
+  background: string,
+) {
+  ctx.font = PILL_FONT;
+  ctx.fillStyle = background;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(left, top, width, PILL_HEIGHT, PILL_HEIGHT / 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, left + width / 2, top + PILL_HEIGHT / 2, Math.max(1, width - 10));
 }
 
 class FixedAxisView implements ISeriesPrimitiveAxisView {
-  private readonly tag: ResolvedAxisTag;
+  constructor(
+    private readonly y: number,
+    private readonly label: string,
+    private readonly background: string,
+    private readonly foreground: string,
+  ) {}
 
-  constructor(tag: ResolvedAxisTag) {
-    this.tag = tag;
-  }
-
-  coordinate(): number {
-    return -10000;
-  }
-
-  fixedCoordinate(): number {
-    return this.tag.y;
-  }
-
-  text(): string {
-    return this.tag.text;
-  }
-
-  textColor(): string {
-    return this.tag.textColor;
-  }
-
-  backColor(): string {
-    return this.tag.backColor;
-  }
-
-  visible(): boolean {
-    return true;
-  }
-
-  tickVisible(): boolean {
-    return false;
-  }
+  coordinate(): number { return this.y; }
+  fixedCoordinate(): number { return this.y; }
+  text(): string { return this.label; }
+  textColor(): string { return this.foreground; }
+  backColor(): string { return this.background; }
+  tickVisible(): boolean { return false; }
 }
 
 class OverlayPaneView implements IPrimitivePaneView {
@@ -329,9 +270,20 @@ class OverlayPaneView implements IPrimitivePaneView {
 export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
   private attachedParam: SeriesAttachedParameter<Time> | null = null;
   private data: ChartAnnotationsResponse | null = null;
+  private bars: readonly ChartBar[] = [];
+  private interaction: InteractionOverlay = {
+    planOverride: null,
+    sizing: null,
+    customLines: [],
+    aiDrawings: [],
+    activeLevel: null,
+    measurement: null,
+    msg: (zh) => zh,
+  };
   private options: OverlayLayerOptions = { ...DEFAULT_OVERLAY_OPTIONS };
   private theme: Theme = 'dark';
   private position: PositionCostOverlay | null = null;
+  private dragScalePlan: TradePlanOverride | null = null;
   private readonly views: readonly IPrimitivePaneView[];
   private axisViews: readonly ISeriesPrimitiveAxisView[] = [];
 
@@ -354,8 +306,9 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
     this.axisViews = [];
   }
 
-  setData(data: ChartAnnotationsResponse | null): void {
+  setData(data: ChartAnnotationsResponse | null, bars: readonly ChartBar[]): void {
     this.data = data;
+    this.bars = bars;
     this.updateAllViews();
     this.attachedParam?.requestUpdate();
   }
@@ -379,6 +332,32 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
     this.attachedParam?.requestUpdate();
   }
 
+  setInteraction(next: Partial<InteractionOverlay>): void {
+    if ('activeLevel' in next) this.dragScalePlan = next.activeLevel ? this.getPlan() : null;
+    this.interaction = { ...this.interaction, ...next };
+    this.attachedParam?.requestUpdate();
+  }
+
+  getPlan(): TradePlanOverride | null {
+    if (!this.options.rr || this.data?.lens === 'none') return null;
+    const override = this.interaction.planOverride;
+    const suggested = this.data?.active_structure?.jlaw?.risk_reward;
+    const entry = override?.entry ?? parseFiniteDecimal(suggested?.entry);
+    const stop = override?.stop ?? parseFiniteDecimal(suggested?.stop);
+    const target = override?.target ?? parseFiniteDecimal(suggested?.target);
+    if (entry === null || stop === null || target === null) return null;
+    if (![entry, stop, target].every(Number.isFinite) || !(target > entry && entry > stop && stop > 0)) {
+      return null;
+    }
+    return { entry, stop, target, customized: override?.customized ?? false };
+  }
+
+  autoscaleInfo(_startLogical: number, endLogical: number): AutoscaleInfo | null {
+    if (!this.bars.length || endLogical < this.bars.length - 30) return null;
+    const plan = this.dragScalePlan ?? this.getPlan();
+    return plan ? { priceRange: { minValue: plan.stop, maxValue: plan.target } } : null;
+  }
+
   paneViews(): readonly IPrimitivePaneView[] {
     return this.views;
   }
@@ -397,8 +376,9 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
 
   private xOfIndex(index: number): number | null {
     const param = this.attachedParam;
-    if (!param || index < 0) return null;
-    const coord = param.chart.timeScale().logicalToCoordinate(index as Logical);
+    const bar = this.bars[index];
+    if (!param || !bar) return null;
+    const coord = param.chart.timeScale().timeToCoordinate(chartBarTime(bar));
     return coord !== null && Number.isFinite(coord) ? coord : null;
   }
 
@@ -411,148 +391,126 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
 
   private buildAxisViews(): readonly ISeriesPrimitiveAxisView[] {
     const param = this.attachedParam;
-    const data = this.data;
-    if (!param || !data) return [];
+    if (!param || !this.bars.length) return [];
     const palette = this.palette();
-    const candidates: AxisTagCandidate[] = [];
-    const active = data.active_structure;
-    const jlaw = active?.jlaw ?? null;
-    const overlays = hasChartOverlays(data.overlays) ? data.overlays : null;
-
-    if (this.position && Number.isFinite(this.position.entryPrice)) {
-      candidates.push({
-        id: 'cost',
-        label: `Cost ${fmtPrice(this.position.entryPrice)}`,
-        price: this.position.entryPrice,
-        color: palette.costLine,
-        priority: 1,
-      });
+    const candidates: PricePill[] = [];
+    const { msg, activeLevel } = this.interaction;
+    const plan = this.getPlan();
+    if (activeLevel && plan) {
+      candidates.push({ text: fmtPrice(plan[activeLevel]), price: plan[activeLevel], color: this.planColor(activeLevel) });
     }
-    if (this.options.zones && jlaw) {
-      const pivot = parseFiniteDecimal(jlaw.pivot);
-      if (pivot !== null) {
-        candidates.push({
-          id: 'pivot',
-          label: `Pivot ${fmtPrice(pivot)}`,
-          price: pivot,
-          color: palette.blue,
-          priority: 2,
-        });
-      }
+    const anchoredCost = this.options.avwap ? parseFiniteDecimal(this.data?.active_structure?.jlaw?.anchored_vwap) : null;
+    const cost = this.position?.entryPrice ?? anchoredCost;
+    if (cost !== null) {
+      const label = this.position ? msg('成本', 'Cost') : 'AVWAP';
+      candidates.push({ text: `${label} ${fmtPrice(cost)}`, price: cost, color: palette.costLine });
     }
-    if (this.options.rr && jlaw?.risk_reward) {
-      const stop = parseFiniteDecimal(jlaw.risk_reward.stop);
-      const target = parseFiniteDecimal(jlaw.risk_reward.target);
-      if (stop !== null) {
-        candidates.push({
-          id: 'stop',
-          label: `Stop ${fmtPrice(stop)}`,
-          price: stop,
-          color: palette.down,
-          priority: 3,
-        });
-      }
-      if (target !== null) {
-        candidates.push({
-          id: 'target',
-          label: `3R ${fmtPrice(target)}`,
-          price: target,
-          color: palette.up,
-          priority: 4,
-        });
-      }
-    }
-    if (this.options.avwap && jlaw) {
-      const avwap = parseFiniteDecimal(jlaw.anchored_vwap);
-      if (avwap !== null) {
-        candidates.push({
-          id: 'avwap',
-          label: `AVWAP ${fmtPrice(avwap)}`,
-          price: avwap,
-          color: palette.cyan,
-          priority: 5,
-        });
-      }
-    }
-    if (this.options.flow && jlaw?.order_flow.undercut_and_rally) {
-      const reclaim = parseFiniteDecimal(jlaw.order_flow.undercut_reclaim_level);
-      if (reclaim !== null) {
-        candidates.push({
-          id: 'ur',
-          label: `U&R ${fmtPrice(reclaim)}`,
-          price: reclaim,
-          color: palette.gold,
-          priority: 6,
-        });
-      }
-    }
-    if (this.options.vpfr && overlays) {
-      const poc = overlays.volume_profile.find((bucket) => bucket.is_poc);
-      if (poc) {
-        const low = parseFiniteDecimal(poc.price_low);
-        const high = parseFiniteDecimal(poc.price_high);
-        if (low !== null && high !== null) {
-          const mid = (low + high) / 2;
-          candidates.push({
-            id: 'poc',
-            label: `POC ${fmtPrice(mid)}`,
-            price: mid,
-            color: palette.gold,
-            priority: 7,
-          });
-        }
-      }
-    }
-    if (data.lens === 'donchian_atr' && active?.donchian_atr) {
-      const atrStop = parseFiniteDecimal(active.donchian_atr.atr_stop);
-      if (atrStop !== null) {
-        candidates.push({
-          id: 'atr-stop',
-          label: `ATR Stop ${fmtPrice(atrStop)}`,
-          price: atrStop,
-          color: palette.down,
-          priority: 3,
-        });
-      }
+    const overlays = hasChartOverlays(this.data?.overlays) ? this.data.overlays : null;
+    const poc = this.options.vpfr ? volumeProfile(overlays).find((bucket) => bucket.is_poc) : undefined;
+    const low = parseFiniteDecimal(poc?.price_low);
+    const high = parseFiniteDecimal(poc?.price_high);
+    if (low !== null && high !== null) {
+      const price = (low + high) / 2;
+      candidates.push({ text: `POC ${fmtPrice(price)}`, price, color: palette.gold });
     }
 
-    if (candidates.length === 0) return [];
-    let paneHeight = 360;
-    try {
-      const size = param.chart.paneSize(0);
-      if (size && size.height > 0) paneHeight = size.height;
-    } catch {
-      // Fallback pane height if paneSize is unavailable during mount.
-    }
-
-    const mapped = candidates.flatMap((item) => {
-      const rawY = this.yOfPrice(item.price);
-      if (rawY === null) return [];
-      return [
-        {
-          id: item.id,
-          text: item.label,
-          rawY,
-          backColor: item.color,
-          textColor: palette.pillText,
-          priority: item.priority,
-        },
-      ];
+    const { height } = param.chart.paneSize(0);
+    const placed: number[] = [];
+    return candidates.flatMap(({ text, price, color }) => {
+      const y = this.yOfPrice(price);
+      if (y === null || y < 0 || y >= height || placed.some((other) => Math.abs(y - other) < PILL_HEIGHT)) {
+        return [];
+      }
+      placed.push(y);
+      return [new FixedAxisView(y, text, palette.surface, color)];
     });
+  }
 
-    return deoverlapAxisTags(mapped, paneHeight).map((tag) => new FixedAxisView(tag));
+  private planColor(level: PlanLevel): string {
+    const { cyan, down, up } = this.palette();
+    return level === 'entry' ? cyan : level === 'stop' ? down : up;
+  }
+
+  private drawPricePills(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    pills: PricePill[],
+  ) {
+    const placed: Array<{ left: number; right: number; y: number }> = [];
+    for (const { text, price, color, companion } of pills) {
+      const y = this.yOfPrice(price);
+      if (y === null || y < 0 || y >= height || width < 16) continue;
+      ctx.font = PILL_FONT;
+      const companionWidth = companion ? ctx.measureText(companion).width + 12 : 0;
+      const pillWidth = Math.min(ctx.measureText(text).width + 12, width - 12);
+      const showCompanion = companionWidth > 0 && companionWidth + pillWidth + 4 <= width - 12;
+      const totalWidth = pillWidth + (showCompanion ? companionWidth + 4 : 0);
+      let right = width - 6;
+      while (right - totalWidth >= 4) {
+        const other = placed.find((pill) =>
+          Math.abs(y - pill.y) < PILL_HEIGHT && right > pill.left && right - totalWidth < pill.right,
+        );
+        if (!other) break;
+        right = other.left - 5;
+      }
+      const left = right - totalWidth;
+      if (left < 4) continue;
+      const top = y - PILL_HEIGHT / 2;
+      if (showCompanion && companion) {
+        drawPill(ctx, left, top, companionWidth, companion, color, this.palette().badgeBg);
+      }
+      drawPill(ctx, right - pillWidth, top, pillWidth, text, color, this.palette().badgeBg);
+      placed.push({ left, right, y });
+    }
+  }
+
+  private drawMeasurement(ctx: CanvasRenderingContext2D, width: number, height: number) {
+    const measurement = this.interaction.measurement;
+    const scale = this.attachedParam?.chart.timeScale();
+    if (!measurement || !scale) return;
+    const { start, end } = measurement;
+    const count = Math.abs(end.logical - start.logical);
+    if (!count) return;
+    const x1 = scale.logicalToCoordinate(start.logical);
+    const x2 = scale.logicalToCoordinate(end.logical);
+    const y1 = this.yOfPrice(start.price);
+    const y2 = this.yOfPrice(end.price);
+    if (x1 === null || x2 === null || y1 === null || y2 === null) return;
+    const palette = this.palette();
+    const left = Math.min(x1, x2);
+    const top = Math.min(y1, y2);
+    const boxWidth = Math.abs(x2 - x1);
+    const boxHeight = Math.max(1, Math.abs(y2 - y1));
+    ctx.fillStyle = palette.blueGlow;
+    ctx.strokeStyle = palette.blue;
+    ctx.lineWidth = 1;
+    ctx.fillRect(left, top, boxWidth, boxHeight);
+    ctx.strokeRect(left, top, boxWidth, boxHeight);
+    const change = end.price - start.price;
+    const sign = change >= 0 ? '+' : '-';
+    const percent = Math.abs(change / start.price * 100).toFixed(1);
+    const unit = this.interaction.msg(`${count} 根 K 線`, `${count} ${count === 1 ? 'bar' : 'bars'}`);
+    const copy = `${sign}${percent}% (${sign}$${fmtPrice(Math.abs(change))}) · ${unit}`;
+    ctx.font = PILL_FONT;
+    const pillWidth = Math.min(ctx.measureText(copy).width + 12, width - 8);
+    if (pillWidth <= 0 || height < PILL_HEIGHT + 8) return;
+    const pillLeft = Math.max(4, Math.min(width - pillWidth - 4, left + (boxWidth - pillWidth) / 2));
+    const pillTop = Math.max(4, Math.min(height - PILL_HEIGHT - 4, top - PILL_HEIGHT - 5));
+    drawPill(ctx, pillLeft, pillTop, pillWidth, copy, palette.blue, palette.badgeBg);
   }
 
   drawUnderlay(target: CanvasRenderingTarget2D): void {
     const data = this.data;
     if (!data || !this.attachedParam) return;
-    const bars = data.bars;
+    const bars = this.bars;
     if (!bars.length) return;
 
     const palette = this.palette();
     const active = data.active_structure;
     const jlaw = active?.jlaw ?? null;
     const overlays = hasChartOverlays(data.overlays) ? data.overlays : null;
+    const { msg } = this.interaction;
 
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       const width = mediaSize.width;
@@ -566,12 +524,13 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
       ctx.save();
 
       // 1. Subtle Right-Edge 24-Bucket VPFR
-      if (this.options.vpfr && overlays && overlays.volume_profile.length > 0) {
-        const shares = overlays.volume_profile.map((b) => parseFiniteDecimal(b.volume_share) ?? 0);
+      const buckets = this.options.vpfr ? volumeProfile(overlays) : [];
+      if (buckets.length > 0) {
+        const shares = buckets.map((b) => parseFiniteDecimal(b.volume_share) ?? 0);
         const maxShare = Math.max(...shares, 0);
         if (maxShare > 0) {
           const maxBarW = Math.min(112, width * 0.24);
-          overlays.volume_profile.forEach((bucket, idx) => {
+          buckets.forEach((bucket, idx) => {
             const share = shares[idx];
             if (share <= 0) return;
             const low = parseFiniteDecimal(bucket.price_low);
@@ -582,15 +541,20 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
             const barW = Math.max(2, (share / maxShare) * maxBarW);
             const yStart = Math.min(yTop, yBottom);
             const barH = Math.max(1.5, Math.abs(yBottom - yTop) - 1);
-            ctx.fillStyle = bucket.is_poc ? palette.vpfrPocFill : palette.vpfrFill;
+            ctx.fillStyle = bucket.is_poc ? palette.vpfrPocFill :
+              bucket.zone_type === 'hvn' ? palette.blueGlow :
+                bucket.zone_type === 'lvn' ? palette.flagFill : palette.vpfrFill;
             ctx.fillRect(width - barW, yStart, barW, barH);
             if (bucket.is_poc) {
               ctx.strokeStyle = palette.gold;
               ctx.lineWidth = 1;
               ctx.setLineDash([3, 3]);
               ctx.beginPath();
-              ctx.moveTo(width - barW, yStart + barH / 2);
-              ctx.lineTo(width, yStart + barH / 2);
+              const yPoc = this.yOfPrice(low !== null && high !== null ? (low + high) / 2 : null);
+              if (yPoc !== null) {
+                ctx.moveTo(width - barW, yPoc);
+                ctx.lineTo(width, yPoc);
+              }
               ctx.stroke();
               ctx.setLineDash([]);
             }
@@ -638,7 +602,7 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
             ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
             ctx.fillStyle = palette.gold;
             ctx.textAlign = 'left';
-            ctx.fillText('+3% 禁追高', left + 6, top + 13);
+            ctx.fillText(msg('+3% 禁追高', '+3% Chase Limit'), left + 6, top + 13);
           }
           ctx.strokeStyle = palette.blue;
           ctx.lineWidth = 1.25;
@@ -651,57 +615,23 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
         }
       }
 
-      // 3. TradingView Long Position R:R Box
-      if (this.options.rr && jlaw?.risk_reward) {
-        const entry = parseFiniteDecimal(jlaw.risk_reward.entry);
-        const stop = parseFiniteDecimal(jlaw.risk_reward.stop);
-        const targetPrice = parseFiniteDecimal(jlaw.risk_reward.target);
-        const yEntry = this.yOfPrice(entry);
-        const yStop = this.yOfPrice(stop);
-        const yTarget = this.yOfPrice(targetPrice);
+      const plan = this.getPlan();
+      if (plan) {
+        const yEntry = this.yOfPrice(plan.entry);
+        const yStop = this.yOfPrice(plan.stop);
+        const yTarget = this.yOfPrice(plan.target);
         if (yEntry !== null && yStop !== null && yTarget !== null) {
           const boxWidth = Math.min(130, Math.max(64, width * 0.16));
           const left = Math.max(8, Math.min(lastBarX - boxWidth * 0.45, width - boxWidth - 4));
-          const right = Math.min(width - 2, left + boxWidth);
-          const w = Math.max(16, right - left);
-
-          // Reward box (green)
-          const rewardTop = Math.min(yTarget, yEntry);
-          const rewardH = Math.max(2, Math.abs(yEntry - yTarget));
           ctx.fillStyle = palette.rewardFill;
-          ctx.fillRect(left, rewardTop, w, rewardH);
-          ctx.strokeStyle = palette.up;
-          ctx.lineWidth = 1;
-          ctx.strokeRect(left, rewardTop, w, rewardH);
-
-          // Risk box (red)
-          const riskTop = Math.min(yEntry, yStop);
-          const riskH = Math.max(2, Math.abs(yStop - yEntry));
+          ctx.fillRect(left, yTarget, boxWidth, yEntry - yTarget);
           ctx.fillStyle = palette.riskFill;
-          ctx.fillRect(left, riskTop, w, riskH);
-          ctx.strokeStyle = palette.down;
-          ctx.lineWidth = 1;
-          ctx.strokeRect(left, riskTop, w, riskH);
-
-          // 3R badge
-          const badgeText = `${jlaw.risk_reward.target_r || '3'}R`;
-          ctx.font = '700 12px Inter, "Segoe UI", sans-serif';
-          const textW = ctx.measureText(badgeText).width;
-          const tagW = textW + 10;
-          const tagH = 18;
-          const tagX = right - tagW - 4;
-          const tagY = rewardTop + 4;
-          ctx.fillStyle = palette.up;
-          ctx.fillRect(tagX, tagY, tagW, tagH);
-          ctx.fillStyle = palette.pillText;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(badgeText, tagX + tagW / 2, tagY + tagH / 2 + 0.5);
+          ctx.fillRect(left, yEntry, boxWidth, yStop - yEntry);
         }
       }
 
       // 4. Qullamaggie Flag Box
-      if (data.lens === 'qullamaggie' && active?.qullamaggie?.flag) {
+      if (this.options.patterns && data.lens === 'qullamaggie' && active?.qullamaggie?.flag) {
         const flag = active.qullamaggie.flag;
         const startIdx = findBarIndex(bars, flag.start_day, true);
         const endIdx = findBarIndex(bars, flag.end_day, true);
@@ -725,12 +655,12 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
           ctx.fillStyle = palette.blue;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'alphabetic';
-          ctx.fillText(`旗形 ${flag.sessions}日`, left + 4, Math.max(14, top - 4));
+          ctx.fillText(msg(`旗形 ${flag.sessions}日`, `Flag ${flag.sessions}D`), left + 4, Math.max(14, top - 4));
         }
       }
 
       // 5. Donchian ATR Stop line
-      if (data.lens === 'donchian_atr' && active?.donchian_atr) {
+      if (this.options.rr && data.lens === 'donchian_atr' && active?.donchian_atr) {
         const yAtrStop = this.yOfPrice(parseFiniteDecimal(active.donchian_atr.atr_stop));
         if (yAtrStop !== null) {
           ctx.strokeStyle = palette.down;
@@ -744,6 +674,36 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
         }
       }
 
+      // 6. AI Reference Zones (independent of system zones; cleared only by user-confirmed action)
+      for (const drawing of this.interaction.aiDrawings) {
+        if (drawing.kind !== 'zone') continue;
+        const yHigh = this.yOfPrice(parseFiniteDecimal(drawing.high));
+        const yLow = this.yOfPrice(parseFiniteDecimal(drawing.low));
+        if (yHigh === null || yLow === null) continue;
+        const top = Math.min(yHigh, yLow);
+        const bandH = Math.max(2, Math.abs(yLow - yHigh));
+        const startX = Math.max(0, width * 0.25);
+        const endX = Math.max(startX + 24, width - 6);
+        ctx.fillStyle = palette.flagFill;
+        ctx.fillRect(startX, top, endX - startX, bandH);
+        ctx.strokeStyle = palette.blue;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(startX, top, endX - startX, bandH);
+        ctx.setLineDash([]);
+        if (drawing.label) {
+          ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
+          ctx.fillStyle = palette.blue;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'top';
+          ctx.fillText(
+            msg(`AI 區間 · ${drawing.label}`, `AI Zone · ${drawing.label}`),
+            Math.max(4, startX + 6),
+            Math.max(4, top + 4),
+          );
+        }
+      }
+
       ctx.restore();
     });
   }
@@ -751,13 +711,14 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
   drawForeground(target: CanvasRenderingTarget2D): void {
     const data = this.data;
     if (!data || !this.attachedParam) return;
-    const bars = data.bars;
+    const bars = this.bars;
     if (!bars.length) return;
 
     const palette = this.palette();
     const active = data.active_structure;
     const jlaw = active?.jlaw ?? null;
     const overlays = hasChartOverlays(data.overlays) ? data.overlays : null;
+    const { msg } = this.interaction;
 
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       const width = mediaSize.width;
@@ -819,8 +780,8 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
           const anchorY = this.yOfPrice(parseFiniteDecimal(firstLeg.high.price));
           if (anchorX !== null && anchorY !== null) {
             const parts: string[] = ['VCP'];
-            if (baseWeeks !== null) parts.push(`${baseWeeks.toFixed(1)}週`);
-            if (baseDepth !== null) parts.push(`深 ${(baseDepth * 100).toFixed(1)}%`);
+            if (baseWeeks !== null) parts.push(msg(`${baseWeeks.toFixed(1)}週`, `${baseWeeks.toFixed(1)}W`));
+            if (baseDepth !== null) parts.push(msg(`深 ${(baseDepth * 100).toFixed(1)}%`, `Depth ${(baseDepth * 100).toFixed(1)}%`));
             const text = parts.join(' · ');
             ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
             const tw = ctx.measureText(text).width;
@@ -975,7 +936,7 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
           ctx.fillStyle = palette.gold;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'bottom';
-          ctx.fillText(`U&R 收回 $${fmtPrice(reclaim!)}`, left + 4, Math.max(15, yReclaim - 3));
+          ctx.fillText(msg(`U&R 收回 $${fmtPrice(reclaim!)}`, `U&R Reclaim $${fmtPrice(reclaim!)}`), left + 4, Math.max(15, yReclaim - 3));
         }
       }
 
@@ -1028,46 +989,147 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
         }
       }
 
-      // 6. Existing Position Cost Line + Floating P&L Badge
-      if (this.position && Number.isFinite(this.position.entryPrice)) {
-        const yCost = this.yOfPrice(this.position.entryPrice);
-        if (yCost !== null) {
-          ctx.strokeStyle = palette.costLine;
-          ctx.lineWidth = 1.4;
-          ctx.setLineDash([6, 4]);
-          ctx.beginPath();
-          ctx.moveTo(0, yCost);
-          ctx.lineTo(width, yCost);
-          ctx.stroke();
-          ctx.setLineDash([]);
+      const pills: PricePill[] = [];
+      const drawLevel = (price: number, color: string, active = false) => {
+        const y = this.yOfPrice(price);
+        if (y === null || y < 0 || y >= height) return;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = active ? 2 : 1.2;
+        ctx.setLineDash(active ? [] : [5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      };
 
-          const pnlPct = this.position.unrealizedPnlPct;
-          const pnlText =
-            pnlPct !== null && Number.isFinite(pnlPct)
-              ? ` · ${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`
-              : '';
-          const badge = `持倉 ${this.position.quantity}股 @ $${fmtPrice(this.position.entryPrice)}${pnlText}`;
-          ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
-          const tw = ctx.measureText(badge).width;
-          const bx = 8;
-          const by = Math.max(6, Math.min(height - 24, yCost - 22));
-          ctx.fillStyle = palette.badgeBg;
-          ctx.fillRect(bx, by, tw + 12, 20);
-          ctx.strokeStyle =
-            pnlPct !== null && pnlPct < 0 ? palette.down : palette.costLine;
-          ctx.lineWidth = 1;
-          ctx.strokeRect(bx, by, tw + 12, 20);
-          ctx.fillStyle =
-            pnlPct !== null && pnlPct < 0
-              ? palette.down
-              : pnlPct !== null && pnlPct > 0
-                ? palette.up
-                : palette.costLine;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(badge, bx + 6, by + 10.5);
+      const plan = this.getPlan();
+      if (plan) {
+        const risk = plan.entry - plan.stop;
+        const ratio = (plan.target - plan.entry) / risk;
+        const ratioLabel = `${Number(Math.max(0.01, ratio).toFixed(2))}R`;
+        const labels = {
+          entry: msg('觀察買點', 'Watch Entry'),
+          stop: msg('停損底線', 'Stop Floor'),
+          target: msg('止盈目標', 'Take Profit'),
+        };
+        for (const level of PLAN_LEVELS) {
+          const price = plan[level];
+          const color = this.planColor(level);
+          const text = `${labels[level]} $${fmtPrice(price)}`;
+          const sizing = level === 'entry' ? this.interaction.sizing : null;
+          const loss = sizing && plan.customized ? sizing.shares * risk : sizing?.maxLossUsd;
+          const companion = sizing && loss !== undefined
+            ? msg(`${sizing.shares}股 · 最大損失 $${fmtPrice(loss)}`, `${sizing.shares} sh · Max loss $${fmtPrice(loss)}`)
+            : undefined;
+          drawLevel(price, color, this.interaction.activeLevel === level);
+          pills.push({ text: level === 'target' ? `${text} · ${ratioLabel}` : text, price, color, companion });
         }
       }
+
+      for (const drawing of this.interaction.aiDrawings) {
+        if (drawing.kind === 'hline') {
+          const price = parseFiniteDecimal(drawing.price);
+          if (price !== null) {
+            drawLevel(price, palette.blue);
+            const tag = drawing.label ? `${msg('AI', 'AI')} · ${drawing.label}` : msg('AI 參考', 'AI Ref');
+            pills.push({ text: `${tag} $${fmtPrice(price)}`, price, color: palette.blue });
+          }
+          continue;
+        }
+        if (drawing.kind === 'trendline') {
+          const idxA = findBarIndex(bars, drawing.start_date, false);
+          const idxB = findBarIndex(bars, drawing.end_date, false);
+          const pA = parseFiniteDecimal(drawing.start_price);
+          const pB = parseFiniteDecimal(drawing.end_price);
+          if (idxA >= 0 && idxB >= 0 && pA !== null && pB !== null) {
+            const xA = this.xOfIndex(idxA);
+            const yA = this.yOfPrice(pA);
+            const xB = this.xOfIndex(idxB);
+            const yB = this.yOfPrice(pB);
+            if (xA !== null && yA !== null && xB !== null && yB !== null) {
+              ctx.strokeStyle = palette.blue;
+              ctx.lineWidth = 1.8;
+              ctx.setLineDash([6, 4]);
+              ctx.beginPath();
+              ctx.moveTo(xA, yA);
+              ctx.lineTo(xB, yB);
+              ctx.stroke();
+              ctx.setLineDash([]);
+              for (const [px, py] of [[xA, yA], [xB, yB]] as const) {
+                ctx.fillStyle = palette.blue;
+                ctx.beginPath();
+                ctx.arc(px, py, 3, 0, Math.PI * 2);
+                ctx.fill();
+              }
+              if (drawing.label) {
+                ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
+                ctx.fillStyle = palette.blue;
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'bottom';
+                ctx.fillText(
+                  msg(`AI 趨勢 · ${drawing.label}`, `AI Trend · ${drawing.label}`),
+                  Math.max(4, Math.min(width - 120, Math.min(xA, xB) + 4)),
+                  Math.max(16, Math.min(yA, yB) - 4),
+                );
+              }
+            }
+          }
+        }
+      }
+
+      for (const line of this.interaction.customLines) {
+        drawLevel(line.price, palette.purple);
+        pills.push({
+          text: `${line.label || msg('自訂價', 'My Line')} $${fmtPrice(line.price)}`,
+          price: line.price,
+          color: palette.purple,
+        });
+      }
+
+      if (this.position && Number.isFinite(this.position.entryPrice)) {
+        const { entryPrice, quantity, unrealizedPnlPct } = this.position;
+        const pnlText = unrealizedPnlPct !== null && Number.isFinite(unrealizedPnlPct)
+          ? ` · ${unrealizedPnlPct >= 0 ? '+' : ''}${unrealizedPnlPct.toFixed(1)}%`
+          : '';
+        drawLevel(entryPrice, palette.costLine);
+        pills.push({
+          text: msg(`持倉 ${quantity}股 @ $${fmtPrice(entryPrice)}${pnlText}`,
+            `Position ${quantity} sh @ $${fmtPrice(entryPrice)}${pnlText}`),
+          price: entryPrice,
+          color: palette.costLine,
+        });
+      }
+
+      if (this.options.vpfr) {
+        const poc = volumeProfile(overlays).find((bucket) => bucket.is_poc);
+        const low = parseFiniteDecimal(poc?.price_low);
+        const high = parseFiniteDecimal(poc?.price_high);
+        if (low !== null && high !== null) {
+          const price = (low + high) / 2;
+          pills.push({ text: `POC $${fmtPrice(price)}`, price, color: palette.gold });
+        }
+      }
+      if (this.options.avwap) {
+        const price = parseFiniteDecimal(jlaw?.anchored_vwap);
+        if (price !== null) pills.push({ text: `AVWAP $${fmtPrice(price)}`, price, color: palette.cyan });
+      }
+      if (this.options.zones && jlaw) {
+        const pivot = parseFiniteDecimal(jlaw.pivot);
+        if (pivot !== null && (!plan || Math.abs(plan.entry - pivot) >= 0.05)) {
+          pills.push({ text: `${msg('觀察突破價', 'Breakout Level')} $${fmtPrice(pivot)}`, price: pivot, color: palette.blue });
+        }
+        for (const zone of jlaw.zones) {
+          const price = parseFiniteDecimal(zone.price);
+          if (price === null) continue;
+          const support = zone.kind === 'support';
+          const label = support ? msg('波段支撐', 'Swing Support') : msg('前高壓力', 'Prior Resistance');
+          pills.push({ text: `${label} $${fmtPrice(price)}`, price, color: support ? palette.up : palette.down });
+        }
+      }
+
+      this.drawPricePills(ctx, width, height, pills);
+      this.drawMeasurement(ctx, width, height);
 
       ctx.restore();
     });

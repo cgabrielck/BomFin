@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
+import { useI18n } from '../../shared/i18n/I18nContext';
 import { deskRequest, type DeskView } from '../../shared/transport/desk';
+import { fetchOpsObservation, type OpsObservationResponse } from '../../shared/transport/session78';
 import { RefreshIcon } from '../../shared/ui/Icons';
 
 function formatErr(error: unknown): string {
@@ -40,7 +42,10 @@ function qualityPill(quality: string): string {
 
 export default function AccountWorkspace() {
   const session = useServerSession();
+  const { msg } = useI18n();
   const [view, setView] = useState<DeskView | null>(null);
+  const [ops, setOps] = useState<OpsObservationResponse | null>(null);
+  const [selectedDayIdx, setSelectedDayIdx] = useState(0);
   const [problem, setProblem] = useState('');
   const [receipt, setReceipt] = useState('');
   const [busy, setBusy] = useState(false);
@@ -53,10 +58,18 @@ export default function AccountWorkspace() {
     if (!paired) {
       hasView.current = false;
       setView(null);
+      setOps(null);
       setProblem('');
       return;
     }
     const controller = new AbortController();
+    fetchOpsObservation(controller.signal)
+      .then((nextOps) => {
+        if (!controller.signal.aborted) setOps(nextOps);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setOps(null);
+      });
     const fetchAccount = (isPoll: boolean) => {
       void deskRequest<DeskView>('/v1/account', undefined, controller.signal)
         .then((next) => {
@@ -516,6 +529,140 @@ export default function AccountWorkspace() {
               </div>
             ) : (
               <p className="tiny muted-copy">沒有本地委託記錄。</p>
+            )}
+          </section>
+        </>
+      )}
+
+      {paired && ops && (
+        <>
+          <section className="aside-panel" data-testid="portfolio-risk-budget">
+            <div className="radar-section-head">
+              <h2>{msg('多策略投資組合風控配額', 'Multi-Strategy Portfolio Risk Budget')}</h2>
+              <span className={`pill ${ops.portfolio_budget.halt_active ? 'down' : 'up'} tabular-nums`}>
+                {ops.portfolio_budget.halt_active
+                  ? msg('全域風控暫停觸發', 'Portfolio Halt Active')
+                  : msg('全域風控額度正常', 'Within Risk Caps')}
+              </span>
+            </div>
+            <div className="options-shield-grid tiny tabular-nums">
+              <div className="options-kpi-card">
+                <div className="muted-copy">{msg('總曝險已用 / 上限', 'Gross Exposure')}</div>
+                <strong>${ops.portfolio_budget.total_used_exposure_usd} / ${ops.portfolio_budget.account_gross_cap_usd}</strong>
+                <div>
+                  {msg('來源', 'Basis')}: {ops.portfolio_budget.basis_source ?? 'preview'}
+                  {ops.portfolio_budget.basis_available === false && ` · ${msg('基準未驗', 'unverified')}`}
+                </div>
+              </div>
+              <div className="options-kpi-card">
+                <div className="muted-copy">{msg('當日虧損 / 1% 停損牆', 'Daily Loss / Halt')}</div>
+                <strong>{ops.portfolio_budget.daily_loss_pct}% / {ops.portfolio_budget.daily_loss_halt_pct}%</strong>
+                <div>HWM DD: {ops.portfolio_budget.high_water_drawdown_pct}% / {ops.portfolio_budget.high_water_drawdown_halt_pct}%</div>
+              </div>
+              <div className="options-kpi-card">
+                <div className="muted-copy">{msg('未確認保留 / 總風險', 'Unknowns / Risk')}</div>
+                <strong>{ops.portfolio_budget.unknown_reservations_count} unknown</strong>
+                <div>${ops.portfolio_budget.total_reserved_risk_usd}</div>
+              </div>
+            </div>
+            <div className="sleeve-list tiny tabular-nums">
+              {ops.portfolio_budget.sleeves.map((s) => (
+                <div key={s.sleeve_id} className="sleeve-row">
+                  <span>
+                    <strong>{s.sleeve_id}</strong> ({s.asset_class}) ·{' '}
+                    <span className={`pill ${s.enabled ? 'up' : 'gray'}`}>
+                      {s.enabled ? msg('已啟用規格', 'Enabled') : msg('預設停用', 'Disabled')}
+                    </span>
+                  </span>
+                  <span>
+                    ${s.used_exposure_usd} / ${s.exposure_cap_usd} · max risk {(Number(s.max_per_trade_risk_ratio) * 100).toFixed(2)}%
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="aside-panel" data-testid="paper-observation-ledger">
+            <div className="radar-section-head">
+              <h2>{msg('20 交易日紙上觀察帳本（本機 Windows 實盤驗收）', '20-Trading-Day Paper Observation Ledger')}</h2>
+              <span className={`pill ${ops.observation.acceptance_ready ? 'up' : 'amber'} tabular-nums`}>
+                {ops.observation.clean_broker_days} / {ops.observation.target_days}{' '}
+                {msg('真實乾淨交易日', 'clean broker days')}
+              </span>
+            </div>
+            <p className="tiny muted-copy tabular-nums">
+              {msg(
+                `模擬演練日不計入 20 日門檻（演練 ${ops.observation.simulated_drill_days} 日 · UNKNOWN 總數 ${ops.observation.unknown_total} · 對帳失敗 ${ops.observation.reconciliation_failures}）· 須 owner 人工簽核`,
+                `Simulated drills excluded (${ops.observation.simulated_drill_days} drills · UNKNOWN=${ops.observation.unknown_total} · recon fails=${ops.observation.reconciliation_failures}) · Owner sign-off required`,
+              )}
+            </p>
+            <div className="observation-day-grid tabular-nums">
+              {Array.from({ length: ops.observation.target_days }, (_, idx) => {
+                const realDays = ops.observation.days.filter((d) => d.provenance === 'broker_paper');
+                const rec = realDays[idx];
+                const stateCls = rec
+                  ? rec.reconciliation_clean && rec.unknown_count === 0
+                    ? 'pass'
+                    : 'warn'
+                  : 'pending';
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    className={`observation-cell ${stateCls} ${selectedDayIdx === idx ? 'selected' : ''}`}
+                    onClick={() => setSelectedDayIdx(idx)}
+                  >
+                    <strong>D{String(idx + 1).padStart(2, '0')}</strong>
+                    <span>{rec ? (stateCls === 'pass' ? msg('通過', 'OK') : msg('阻擋', 'Hold')) : msg('待跑', 'Wait')}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {(() => {
+              const realDays = ops.observation.days.filter((d) => d.provenance === 'broker_paper');
+              const cur = realDays[selectedDayIdx];
+              return cur ? (
+                <p className="tiny notice tabular-nums">
+                  {cur.trading_day} · {cur.strategy_version} · orders={cur.orders_count} · unknown={cur.unknown_count} · ret={cur.daily_return_pct}% vs SPY {cur.spy_return_pct}% · sha256={cur.evidence_sha256.slice(0, 12)}
+                </p>
+              ) : (
+                <p className="tiny muted-copy">
+                  {msg(
+                    `第 ${selectedDayIdx + 1} 個實盤觀察日尚未寫入（目前累計 ${ops.observation.clean_broker_days}/20 日）。`,
+                    `Trading day ${selectedDayIdx + 1} has not been recorded yet (${ops.observation.clean_broker_days}/20).`,
+                  )}
+                </p>
+              );
+            })()}
+          </section>
+
+          <section className="aside-panel" data-testid="ops-sentinel-panel">
+            <div className="radar-section-head">
+              <h2>{msg('本機 Telegram 哨兵 & Windows 備份還原演練', 'Local Telegram Sentinel & Windows Backup Drill')}</h2>
+              <span className={`pill ${ops.sentinel.backup_drill.restore_verified ? 'up' : 'amber'}`}>
+                {msg('備份還原', 'Backup Drill')}: {ops.sentinel.backup_drill.status}
+              </span>
+            </div>
+            <p className="tiny tabular-nums muted-copy">
+              {ops.sentinel.backup_drill.verified_at
+                ? msg(
+                    `最近本地還原檢驗：${ops.sentinel.backup_drill.verified_at} · 涵蓋 ${ops.sentinel.backup_drill.databases.length} 個資料庫`,
+                    `Last local restore verification: ${ops.sentinel.backup_drill.verified_at} · ${ops.sentinel.backup_drill.databases.length} DBs`,
+                  )
+                : msg('尚未執行本地備份還原演練（執行 scripts/local-backup-drill.ps1）。', 'Local backup drill has not run yet.')}
+            </p>
+            {ops.sentinel.recent_alerts.length > 0 ? (
+              <ul className="sentinel-alert-list tiny tabular-nums">
+                {ops.sentinel.recent_alerts.slice(0, 8).map((a) => (
+                  <li key={a.key}>
+                    <strong>{a.code}</strong> · {a.source} · {a.as_of} · <span className="pill gray">{a.status}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="tiny muted-copy">
+                {msg('目前無已排程告警紀錄（警報採零金額、at-most-once 去重發送）。', 'No sentinel alerts queued yet (zero account amounts, at-most-once dispatch).')}
+              </p>
             )}
           </section>
         </>

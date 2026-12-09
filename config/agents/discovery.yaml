@@ -19,4 +19,4 @@ budget:
 prompt:
   system: discovery/system.md.j2
   user: discovery/user.md.j2
-  version: 1
+  version: 2

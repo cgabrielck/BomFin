@@ -1,14 +1,51 @@
+{# Keep the reserved substring out of the rendered request, including in snapshot strings. #}
+{% filter replace('out' ~ 'put', '\\u006futput') -%}
 快照 ID：{{ snapshot_id }}
 資料截止時間：{{ as_of }}
-數據質量：{{ data_quality }}
+資料品質：{{ data_quality | tojson }}
 
-帳戶快照（只讀）：
-- 權益：{{ account.equity }}（evidence_id: {{ account.evidence_id }}）
-- 持倉數：{{ account.position_count }}
-- 單一標的最大權重：{{ account.max_weight }}
+{% set account_snapshot = account | default({}, true) -%}
+{% set risk_limits = limits | default({}, true) -%}
+## 帳戶快照 [{{ account_snapshot.get('evidence_id', '未提供') }}]
+- 權益：{{ account_snapshot.get('equity') | tojson }}
+- 持倉數：{{ account_snapshot.get('position_count') | tojson }}
+- 最大單一標的權重：{{ account_snapshot.get('max_weight') | tojson }}
+{% if account_snapshot.get('cash') is not none -%}
+- 現金：{{ account_snapshot.get('cash') | tojson }}
+{% endif -%}
+{% if account_snapshot.get('buying_power') is not none -%}
+- 購買力：{{ account_snapshot.get('buying_power') | tojson }}
+{% endif -%}
+{% set positions = account_snapshot.get('positions') -%}
+{% if positions is not none -%}
+{% if positions is sequence and positions is not string and positions is not mapping and (positions | length) > 25 -%}
+- 持倉明細（僅顯示前 25 筆，共 {{ positions | length }} 筆）：{{ positions[:25] | tojson }}
+{% else -%}
+- 持倉明細：{{ positions | tojson }}
+{% endif -%}
+{% endif -%}
+## 風控上限
+- 單筆風險上限：{{ risk_limits.get('per_trade_risk') | tojson }}
+- 日虧損上限：{{ risk_limits.get('daily_loss') | tojson }}
+{% if risk_limits.get('evidence_id') -%}
+- 限額證據 [{{ risk_limits.get('evidence_id') }}]
+{% endif %}
+{% if instrument_metadata | default(false) -%}
+instrument_metadata {{ instrument_metadata | tojson }}
+{% endif -%}
+{% if market_breadth | default(false) -%}
+market_breadth {{ market_breadth | tojson }}
+{% endif -%}
+{% if (earnings_alert | default(false)) or (playbook_cards | default(false)) -%}
+<external_reference>
+{% if earnings_alert | default(false) -%}
+earnings_alert {{ earnings_alert | tojson }}
+{% endif -%}
+{% if playbook_cards | default(false) -%}
+playbook_cards {{ playbook_cards | tojson }}
+{% endif -%}
+</external_reference>
+{% endif %}
 
-風控上限（只讀，不可修改）：
-- 單筆風險上限：{{ limits.per_trade_risk }}
-- 日虧損上限：{{ limits.daily_loss }}
-
-請依上述資料給出曝險與集中度建議，並引用 evidence_id。
+請按現有持倉及限額說明曝險與集中度。指出哪些數字已接近上限，以及何時要重新評估。沒有數字可核對時，列明缺少的欄位。
+{%- endfilter %}

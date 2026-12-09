@@ -18,4 +18,4 @@ budget:
 prompt:
   system: portfolio/system.md.j2
   user: portfolio/user.md.j2
-  version: 1
+  version: 2

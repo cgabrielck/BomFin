@@ -1,10 +1,35 @@
+{# Keep the reserved substring out of the rendered request, including in snapshot strings. #}
+{% filter replace('out' ~ 'put', '\\u006futput') -%}
 快照 ID：{{ snapshot_id }}
 資料截止時間：{{ as_of }}
-數據質量：{{ data_quality }}
+資料品質：{{ data_quality | tojson }}
 
-上游 observations：
-{% for obs in observations %}
-- [{{ obs.evidence_id }}] {{ obs.text }}
+## 來源觀察
+{% for obs in observations | default([], true) -%}
+{% if obs.get('series_id') -%}
+- [{{ obs.get('evidence_id') or '未提供' }}] {{ obs.get('series_id') }} {{ obs.get('observation_date', '-') }}={{ obs.get('value', '-') }}{% if obs.get('units') %} ({{ obs.get('units') }}){% endif %} release={{ obs.get('release_date', '-') }}
+{% else -%}
+- [{{ obs.get('evidence_id') or '未提供' }}] {{ obs | tojson }}
+{% endif -%}
+{% else -%}
+沒有來源觀察。
 {% endfor %}
+{% if instrument_metadata | default(false) -%}
+instrument_metadata {{ instrument_metadata | tojson }}
+{% endif -%}
+{% if market_breadth | default(false) -%}
+market_breadth {{ market_breadth | tojson }}
+{% endif -%}
+{% if (news_digest | default(false)) or (earnings_alert | default(false)) -%}
+<external_reference>
+{% if news_digest | default(false) -%}
+news_digest {{ news_digest | tojson }}
+{% endif -%}
+{% if earnings_alert | default(false) -%}
+earnings_alert {{ earnings_alert | tojson }}
+{% endif -%}
+</external_reference>
+{% endif %}
 
-請依 observations 找出候選股票，並為每檔寫納入理由與引用的 evidence_id。
+請說明哪些快照內的股票值得追蹤、什麼事件或數據支持這個判斷，以及什麼變化會讓你撤回判斷。
+{%- endfilter %}

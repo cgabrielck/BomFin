@@ -22,16 +22,33 @@
           "required": ["text", "evidence_id"],
           "properties": {
             "text": {"type": "string", "minLength": 1},
-            "evidence_id": {"type": "string", "format": "uuid"}
+            "evidence_id": {"type": "string", "format": "uuid"},
+            "evidence_label": {"type": "string", "minLength": 1, "maxLength": 120}
           }
         }},
         "missing_data": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "verdict_summary": {"type": "string", "minLength": 1, "maxLength": 400},
+        "horizon": {"type": "string", "minLength": 1, "maxLength": 120},
+        "invalidation": {"type": "string", "minLength": 1, "maxLength": 300},
+        "gap_disclosures": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 240}},
+        "playbook_refs": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["card_id", "content_hash", "evidence_id", "status"],
+          "properties": {
+            "card_id": {"type": "string", "minLength": 1},
+            "content_hash": {"type": "string", "minLength": 1},
+            "evidence_id": {"type": "string", "format": "uuid"},
+            "status": {"enum": ["aligned", "not_met", "insufficient_data"]},
+            "note": {"type": "string", "maxLength": 240}
+          }
+        }},
         "counter_evidence": {"type": "array", "items": {
           "type": "object", "additionalProperties": false,
           "required": ["text", "evidence_id"],
           "properties": {
             "text": {"type": "string", "minLength": 1},
-            "evidence_id": {"type": "string", "format": "uuid"}
+            "evidence_id": {"type": "string", "format": "uuid"},
+            "evidence_label": {"type": "string", "minLength": 1, "maxLength": 120}
           }
         }}
       },

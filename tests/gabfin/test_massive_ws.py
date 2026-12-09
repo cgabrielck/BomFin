@@ -173,3 +173,155 @@ def test_invalid_parameters_rejected_before_send(parameter):
         with pytest.raises(ValueError):
             await session(Wire()).subscribe([parameter])
     asyncio.run(scenario())
+
+
+def test_proxy_subscription_accepted_acknowledges_shared_upstream_stream_and_post_ack_rejection_fails_closed():
+    async def scenario():
+        class SharedProxyWire(Wire):
+            async def send(self, message):
+                self.sent.append(json.loads(message))
+                await self.frames.put(json.dumps({'status': 'ok', 'message': 'subscription accepted'}))
+                await self.frames.put(json.dumps([
+                    {'ev': 'Q', 'sym': 'AAPL', 'bp': 352.1, 'ap': 352.2, 't': 1796786712295},
+                ]))
+
+        wire = SharedProxyWire()
+        async with session(wire) as stream:
+            await asyncio.wait_for(stream.subscribe(['Q.SPY', 'Q.AAPL']), 0.5)
+            assert stream.stats['subscribed_parameters'] == 2
+            received = json.loads(await asyncio.wait_for(stream.receive(), 0.5))
+            assert received[0]['sym'] == 'AAPL'
+            await wire.frames.put(json.dumps({'ev': 'status', 'status': 'not_authorized', 'message': 'denied'}))
+            with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                await asyncio.wait_for(stream.receive(), 0.5)
+        assert wire.closed
+    asyncio.run(scenario())
+
+
+def test_sequential_subscribe_after_proxy_accepted_ignores_late_upstream_ack_for_first_symbol():
+    async def scenario():
+        class SequentialProxyWire(Wire):
+            async def send(self, message):
+                self.sent.append(json.loads(message))
+                if len(self.sent) == 1:
+                    await self.frames.put(json.dumps({'status': 'ok', 'message': 'subscription accepted'}))
+
+        wire = SequentialProxyWire()
+        async with session(wire) as stream:
+            await asyncio.wait_for(stream.subscribe(['Q.SPY']), 0.5)
+            assert stream.stats['subscribed_parameters'] == 1
+            second = asyncio.create_task(stream.subscribe(['Q.MSFT']))
+            try:
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                await wire.frames.put(json.dumps([
+                    {'ev': 'status', 'status': 'success', 'message': 'subscribed to: Q.SPY'},
+                ]))
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                assert not second.done()
+                await wire.frames.put(json.dumps({'status': 'ok', 'message': 'subscription accepted'}))
+                await asyncio.wait_for(second, 0.5)
+                assert stream.stats['subscribed_parameters'] == 2
+            finally:
+                if not second.done():
+                    second.cancel()
+                    await asyncio.gather(second, return_exceptions=True)
+        assert wire.closed
+    asyncio.run(scenario())
+
+
+def test_same_batch_ack_and_rejection_fails_closed_without_adding_parameters():
+    async def scenario():
+        class SameBatchRejectWire(Wire):
+            async def send(self, message):
+                self.sent.append(json.loads(message))
+                await self.frames.put(json.dumps([
+                    {'status': 'ok', 'message': 'subscription accepted'},
+                    {'ev': 'status', 'status': 'not_authorized', 'message': 'denied'},
+                ]))
+
+        wire = SameBatchRejectWire()
+        async with session(wire) as stream:
+            with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                await asyncio.wait_for(stream.subscribe(['Q.SPY']), 0.5)
+            assert stream.stats['subscribed_parameters'] == 0
+            with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                await asyncio.wait_for(stream.receive(), 0.5)
+            with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                await asyncio.wait_for(stream.subscribe(['Q.MSFT']), 0.5)
+        assert wire.closed
+    asyncio.run(scenario())
+
+
+def test_delayed_rejection_after_proxy_accepted_terminates_session_even_during_next_subscribe():
+    async def scenario():
+        class DelayedUpstreamRejectWire(Wire):
+            async def send(self, message):
+                self.sent.append(json.loads(message))
+                if len(self.sent) == 1:
+                    await self.frames.put(json.dumps({'status': 'ok', 'message': 'subscription accepted'}))
+
+        wire = DelayedUpstreamRejectWire()
+        async with session(wire) as stream:
+            await asyncio.wait_for(stream.subscribe(['Q.SPY', 'Q.AAPL']), 0.5)
+            assert stream.stats['subscribed_parameters'] == 2
+            second = asyncio.create_task(stream.subscribe(['Q.MSFT']))
+            try:
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                await wire.frames.put(json.dumps({'ev': 'status', 'status': 'not_authorized', 'message': 'denied'}))
+                with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                    await asyncio.wait_for(second, 0.5)
+            finally:
+                if not second.done():
+                    second.cancel()
+                    await asyncio.gather(second, return_exceptions=True)
+            assert stream.stats['subscribed_parameters'] == 2
+            with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                await asyncio.wait_for(stream.receive(), 0.5)
+            with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                await asyncio.wait_for(stream.subscribe(['Q.QQQ']), 0.5)
+        assert wire.closed
+    asyncio.run(scenario())
+
+
+def test_resubscribing_existing_parameter_after_provider_rejected_still_fails():
+    async def scenario():
+        wire = Wire()
+        async with session(wire) as stream:
+            await asyncio.wait_for(stream.subscribe(['Q.SPY']), 0.5)
+            await wire.frames.put(json.dumps({'ev': 'status', 'status': 'not_authorized', 'message': 'denied'}))
+            with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                await asyncio.wait_for(stream.receive(), 0.5)
+            with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                await asyncio.wait_for(stream.subscribe(['Q.SPY']), 0.5)
+        assert wire.closed
+    asyncio.run(scenario())
+
+
+def test_auth_failed_during_subsequent_subscribe_terminates_session_even_after_upstream_ack():
+    async def scenario():
+        class AuthFailWire(Wire):
+            async def send(self, message):
+                self.sent.append(json.loads(message))
+                if len(self.sent) == 1:
+                    await self.frames.put(json.dumps([
+                        {'ev': 'status', 'status': 'success', 'message': 'subscribed to: Q.SPY'},
+                    ]))
+                else:
+                    await self.frames.put(json.dumps({
+                        'ev': 'status', 'status': 'auth_failed', 'message': 'revoked',
+                    }))
+
+        wire = AuthFailWire()
+        async with session(wire) as stream:
+            await asyncio.wait_for(stream.subscribe(['Q.SPY']), 0.5)
+            with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                await asyncio.wait_for(stream.subscribe(['Q.MSFT']), 0.5)
+            with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                await asyncio.wait_for(stream.receive(), 0.5)
+            with pytest.raises(MassiveWebSocketError, match='provider_rejected'):
+                await asyncio.wait_for(stream.subscribe(['Q.SPY']), 0.5)
+        assert wire.closed
+    asyncio.run(scenario())

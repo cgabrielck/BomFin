@@ -26,6 +26,7 @@ The rules this module holds:
 from datetime import date, timedelta
 import inspect
 import threading
+from uuid import UUID
 
 from gabfin.analysis.sources import TapeBarSource
 from gabfin.contracts.market import Timeframe, TimeUnit
@@ -344,7 +345,8 @@ class DirectoryCapture:
 
     def __init__(self, directory, store, tape_root, *, history=None,
                  calendar=None, account=None, limits=None, quote=None,
-                 observations=None, lookback_days=DEFAULT_LOOKBACK_DAYS):
+                 observations=None, lookback_days=DEFAULT_LOOKBACK_DAYS,
+                 spy_tape_root=None, breadth=None, news=None, earnings=None, playbooks=None):
         self.directory = directory
         self.store = store
         self.tape_root = tape_root
@@ -355,6 +357,11 @@ class DirectoryCapture:
         self.quote = quote
         self.observations = observations
         self.lookback_days = int(lookback_days)
+        self.spy_tape_root = spy_tape_root if spy_tape_root is not None else tape_root
+        self.breadth = breadth
+        self.news = news if callable(news) else getattr(news, 'company_news', None)
+        self.earnings = earnings if callable(earnings) else getattr(earnings, 'earnings', None)
+        self.playbooks = playbooks
         self._lock = threading.Lock()
 
     def __call__(self, instrument_id, *, as_of):
@@ -386,10 +393,29 @@ class DirectoryCapture:
                 quote=_bind_quote(self.quote, instrument_id),
                 account=self.account,
                 limits=self.limits,
+                instrument_metadata=metadata,
+                spy_bars=lambda: self._read_spy_bars(timeframe),
+                breadth=self.breadth,
+                news=self.news,
+                earnings=self.earnings,
+                playbooks=self.playbooks,
             ).capture(instrument_id=instrument_id, symbol=symbol,
                       timeframe=timeframe, as_of=as_of,
                       extra_quality=quality)
         return result['snapshot_id']
+
+    def _read_spy_bars(self, timeframe):
+        # Directory.resolve may query the provider for an unregistered symbol.
+        # Only registered benchmark history from the local tape is needed here.
+        for identity in getattr(self.directory, 'instrument_ids', ()):
+            try:
+                instrument = self.directory.by_id(identity)
+            except KeyError:
+                continue
+            if instrument['symbol'] == 'SPY':
+                source = TapeBarSource(self.spy_tape_root, symbol='SPY', source='massive')
+                return source.bars(UUID(str(identity)), timeframe)
+        return ()
 
     # --- history ---------------------------------------------------------
 

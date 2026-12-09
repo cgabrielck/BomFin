@@ -1,5 +1,20 @@
 # Pending tasks
 
+## Session 6–8（Phase F-1 / F-2 / F-3）工程交付已完成 ＋ 剩餘實盤與真實世界閘門
+
+- **Session 7 & 8（Phase F-2 / F-3）已完成並獲 Gate 7/8 Round 11 `APPROVE`（證據見 [decisions D019](decisions.md) 與 [execution](execution.md) 最新條目）**：完成官方核對 2025–2026 CPI/FOMC 日曆、零前視期權歷史採集／自癒 checkpoint／`v1_exact` vs `v2_adaptive_research` 雙軌研究、Task 7 孤立期權 OMS 與跨袖口組合風控預算、20 日券商紙上觀察帳本、本機 5 庫備份／還原演練與 Sentinel、盤前雷達／Payoff／觀察期 Cockpit API & UI，並已重啟 `GabFinDeskServer`（`19443` PID `37040`；全量確定性 Python `3401 passed, 2 skipped`）。
+- **Session 6（Phase F-1）已完成並獲 Gate 6 `APPROVE`**：`D018` 護欄永久固化、[budget.py](../../services/gabfin/research/budget.py) 活體嚴格唯讀＋原子轉換與 [options_factory.py](../../services/gabfin/strategies/options_factory.py) 預設拒絕工廠。
+- **Session 5A 盤前已備妥（Gate 5A `APPROVE`）**：真實 owner 治理與 `$100,339.17` 風控基準已安裝，`orb_setup.preflight()` `12/12` `ready`、`oms_orders=0`。
+- **Session 5B（股票 ORB 核心主線實盤驗收 — 美股正常開市 `22:30+ HKT` 執行）**：
+  1. 於美股正常盤執行 `.\.venv\Scripts\python.exe -B scripts\probe_g2_live_stream.py --seconds 12 --output docs\audit\artifacts\s05-g2\rth-probe-2026-12-09.json`，驗證雙股票＋現役 `SPY` 期權即時跳動（`<2s`、`missing_ts=0`）與 `g2_rth_qualified`。
+  2. 確認 Alpaca Paper 手動持倉（`LLY`、`MA`）處置決策（保留期間 `position_mismatch` 會安全阻擋新單）並於必要時更新開盤風控基準（`risk-basis.sqlite`）。
+  3. 依 [paper acceptance](../runbooks/paper-acceptance.md) 驗證 `-ExecutorFactory gabfin.ops.orb_setup:orb_executor_factory`、`controls_connected=true` 與全閉環驗收。
+- **Phase F 真實世界剩餘門檻（Session 7 & 8 尚未自動解鎖項）**：
+  1. **多批次歷史期權覆蓋**：續跑 `run_options_coverage_v2.py` 補齊 2022–2025 交易日覆蓋，確認達 `trades>=30` 後方能重新評估 G7（目前 `G7_not_passed`、`holdout_consumed=false`；Massive 歷史 REST 亦不提供歷史 OI）。
+  2. **20 日真實券商紙上觀察**：依序累積 20 個完整 XNYS 正常盤真實 `oms.sqlite`＋收盤快照證據日（目前 `0/20`，`simulated_drill` 嚴格排除）與 owner 人工簽核。
+  3. **Task 7 期權 Level 2 資格核實**：維持 `spy_options_paper` 預設停用（`0/10%`），待 Alpaca Options Level 2 核實與 G7 通過後再另案評估啟用。
+  4. **選配私有遠端存取**：目前 `tailscale_cli_not_installed`；若需 LAN 之外零 Funnel 存取，安裝 Tailscale CLI 後重跑 [setup-local-tailscale.ps1](../../scripts/setup-local-tailscale.ps1)。
+
 ## 美股波段副駕駛、策略回測與 YouTube 知識庫（2026-12-07 — Phase A–D ＋ Rev 3.1 Wave 1A–2C 全部完成）
 
 - **已完成（證據見 `execution.md` 最新條目，全程零消耗 `claudeAgent` CLI）**：Phase A（18 檔 2021–2026 日線與 Baseline 0）、Phase B（5 大頻道 **2,301** 支目錄、**50 篇結構化筆記**、**36 張原子規則卡**［含 16 張 JLaw VCP、4 張 IG/價格行為／AVWAP、16 張 JLaw M.E.T.A./Minervini/Qullamaggie/TraderLion/Quantified Strategies］、`RuleCard.source_urls` 與 `PlaybookIndex` FTS5）、Phase C & Wave 2B（SW-08 含 AVWAP／資金流代理／U&R／冷卻 RS 藍點、SW-09 六套策略含 `avwap_bear_trap_swing`、RS 排序現金分配、Qullamaggie 50 日前序分母修正與 [v2 評分板](../audit/2026-12-07-swing-scoreboard-v2.md)）、Phase D & Rev 3.1 Wave 1A–2C（[chart_annotations.py](../../services/gabfin/strategies/chart_annotations.py)＋`/v1/strategies/{chart-annotations,triage,pinescript}`、`lightweight-charts 5.3.0` 原生 `ISeriesPrimitive` 日／週 K 疊圖、可收合 `ChartInspector`、What-If 部位試算與鍵盤 Triage；Wave 2A 獨立審查 0 P0 / 4 P1 已修復；Wave 2C Python 232 passed + Playwright 42/42 passed）。最終保留集（`2025-12-04`–`2026-12-04`）維持 **0 消耗**，所有策略維持 `G7_not_passed`／`execution_authority='none'`。

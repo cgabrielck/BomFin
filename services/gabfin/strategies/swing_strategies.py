@@ -16,34 +16,40 @@ AVWAP_MIN_HOLD = 2
 SWING_STRATEGY_CATALOG = {
     'stage2_vcp_breakout': {
         'version': 'stage2_vcp_breakout-v1', 'name': 'Stage 2 / VCP', 'risk_tier': 'aggressive',
+        'role': 'strategy', 'standalone_entry': True,
         'description': '強勢股先收縮，越過整理區上緣且放量時觸發。',
         'params': {'breakout': 10, 'holding_limit': 40},
     },
     'qullamaggie_flag_breakout': {
         'version': 'qullamaggie_flag_breakout-v2', 'name': 'Qullamaggie 旗形', 'risk_tier': 'aggressive',
+        'role': 'strategy', 'standalone_entry': True,
         'description': '先有一段漲幅，經縮幅、縮量整理後突破旗形。',
         'params': {'flag_min': 5, 'flag_max': 20, 'trail_period': 21},
         'variants': {'ema10': {'trail_period': 10}},
     },
     'donchian_trend_atr': {
         'version': 'donchian_trend_atr-v1', 'name': 'Donchian / ATR', 'risk_tier': 'aggressive',
+        'role': 'strategy', 'standalone_entry': True,
         'description': 'SPY 在長期均線上時跟進通道突破，以 ATR 追蹤停損。',
         'params': {'entry_period': 20, 'exit_period': 10},
         'variants': {'55_20': {'entry_period': 55, 'exit_period': 20}},
     },
     'rsi2_trend_pullback': {
         'version': 'rsi2_trend_pullback-v1', 'name': 'RSI(2) 趨勢回檔', 'risk_tier': 'defensive',
+        'role': 'strategy', 'standalone_entry': True,
         'description': '在長期上升趨勢中觀察短期超賣，以反彈或持有日數離場。',
         'params': {'rsi_period': 2, 'holding_limit': 10},
     },
     'dual_momentum_rotation': {
         'version': 'dual_momentum_rotation-v1', 'name': '雙動能 ETF 輪動', 'risk_tier': 'defensive',
+        'role': 'strategy', 'standalone_entry': True,
         'description': '月末比較 SPY 和 QQQ 的中長期動能，兩者皆弱時持現金。',
         'params': {'lookback_months': [6, 12], 'allocation': '1.00'},
         'variants': {'cap20': {'allocation': '0.20'}},
     },
     AVWAP_TRAP: {
         'version': 'avwap_bear_trap_swing-v1', 'name': '錨定 VWAP 假跌破收復', 'risk_tier': 'aggressive',
+        'role': 'insight_tag', 'standalone_entry': False,
         'description': '多頭趨勢中收復跌破的支撐及錨定 VWAP，以量價代理確認。',
         'params': {'holding_limit': AVWAP_HOLDING_LIMIT, 'avwap_min_hold': AVWAP_MIN_HOLD,
                    'up_down_volume_min': '1.1', 'clv_min': '0.55', 'stop_buffer_atr': '0.10',

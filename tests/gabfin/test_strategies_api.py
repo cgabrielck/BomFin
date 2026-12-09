@@ -623,3 +623,134 @@ def test_regenerated_local_scoreboard_loads_all_six_strategies(lab):
     assert scoreboard['deployment_gate'] == 'G7_not_passed'
     assert scoreboard['dataset']['holdout_reserved_from'] == '2025-12-04'
     assert scoreboard['dataset']['max_bar_day'] == '2025-11-18'
+
+
+def test_app_mounts_optional_news_routes_only_when_provided(tmp_path):
+    class StubNews:
+        def market_news(self):
+            return {'configured': True, 'reason': None, 'articles': []}
+
+        def company_news(self, symbol):
+            return {'symbol': symbol, 'configured': True, 'reason': None, 'articles': []}
+
+        def earnings(self, symbol):
+            return {'symbol': symbol, 'configured': True, 'events': [], 'next_date': None,
+                    'days_to_earnings': None, 'earnings_risk_flag': False, 'notice': None}
+
+        async def translate_article(self, article_id, target_lang='zh-TW'):
+            return {'article_id': article_id, 'target_lang': target_lang, 'cached': True}
+
+    (tmp_path / 'plain').mkdir(parents=True, exist_ok=True)
+    plain_client, plain_store = _client(tmp_path / 'plain')
+    _pair(plain_client, plain_store)
+    assert plain_client.get('/v1/news/market').status_code == 404
+    assert plain_client.get('/v1/earnings/AAPL').status_code == 404
+
+    (tmp_path / 'wired').mkdir(parents=True, exist_ok=True)
+    news_client, news_store = _client(tmp_path / 'wired', news=StubNews())
+    _pair(news_client, news_store)
+    assert news_client.get('/v1/news/market').status_code == 200
+    assert news_client.get('/v1/earnings/AAPL').json()['symbol'] == 'AAPL'
+
+
+def test_default_preferences_exclude_avwap_tag_but_allow_explicit_enable(lab):
+    _, client, store = lab
+    headers = _pair(client, store)
+    defaults = client.get(f'{PREFIX}/preferences').json()
+    assert AVWAP_TRAP not in defaults['enabled_strategy_ids']
+    assert len(defaults['enabled_strategy_ids']) == 5
+    enabled = client.post(f'{PREFIX}/preferences',
+                          json=PREFS | {'enabled_strategy_ids': [*defaults['enabled_strategy_ids'], AVWAP_TRAP]},
+                          headers=headers)
+    assert enabled.status_code == 200
+    assert AVWAP_TRAP in enabled.json()['enabled_strategy_ids']
+
+
+def test_breadth_route_enforces_auth_and_computes_dual_track_exposure(lab, tmp_path):
+    from gabfin.strategies.breadth import BROAD_INDEX_SYMBOLS
+
+    _, client, store = lab
+    assert client.get(f'{PREFIX}/breadth').status_code == 401
+    token, _ = store.issue_service(actor_id=uuid4(), role=Role.CHAT, scope=[])
+    client.cookies.set('gabfin_session', token)
+    assert client.get(f'{PREFIX}/breadth').status_code == 403
+    client.cookies.clear()
+
+    _pair(client, store)
+    tape = tmp_path / 'dataset/tape'
+    for sym in (*BROAD_INDEX_SYMBOLS, 'XLK', 'AAPL'):
+        _daily_tape(tape, sym, rising=True)
+    response = client.get(f'{PREFIX}/breadth')
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload['execution_authority'] == 'none'
+    assert payload['exposure_cap'] in (0, 25, 50, 100)
+    assert payload['regime'] in ('risk_on', 'selective', 'defensive', 'cash_preservation')
+    assert set(payload['track_a']) == set(BROAD_INDEX_SYMBOLS)
+
+
+def test_chart_annotations_supports_vp_window_session_intraday_and_earnings(tmp_path):
+    from gabfin.api.strategies import StrategyLab
+
+    class StubMarketData:
+        def __init__(self):
+            self.calls = []
+
+        def daily_bars(self, symbol, cutoff):
+            self.calls.append(('daily', symbol))
+            return (), ()
+
+        def intraday_bars(self, symbol, timeframe, *, session='23h', limit=300, now=None):
+            self.calls.append(('intraday', symbol, timeframe, session, limit))
+            return {
+                'configured': True, 'available': True, 'reason': None,
+                'session': session, 'timeframe': timeframe,
+                'candles': [{'time': 1764340200, 'day': '2025-11-28', 'et_date': '2025-11-28',
+                             'et_time': '09:30', 'session_tag': 'rth',
+                             'open': '100', 'high': '102', 'low': '99', 'close': '101', 'volume': '1000'}],
+            }
+
+    class StubNews:
+        def __init__(self):
+            self.calls = []
+
+        def earnings(self, symbol):
+            self.calls.append(symbol)
+            return {
+                'symbol': symbol, 'configured': True, 'events': [],
+                'next_date': '2025-12-05', 'days_to_earnings': 5,
+                'earnings_risk_flag': True, 'notice': f'{symbol} 財報日期為 2025-12-05（美東時間）。',
+            }
+
+    dataset = tmp_path / 'dataset'
+    _daily_tape(dataset / 'tape', 'AAPL', rising=True)
+    _daily_tape(dataset / 'tape', 'SPY', rising=True)
+    market_data = StubMarketData()
+    news_stub = StubNews()
+    service = StrategyLab(dataset, tmp_path / 'preferences.json', clock=lambda: NOW,
+                          market_data=market_data, news_service=news_stub)
+    client, store = _client(tmp_path, strategies=service)
+    _pair(client, store)
+
+    url = f'{PREFIX}/chart-annotations'
+    assert client.get(url, params={'symbol': 'AAPL', 'vp_window': '90'}).status_code == 400
+    assert client.get(url, params={'symbol': 'AAPL', 'session_mode': 'overnight'}).status_code == 400
+
+    # Historical cutoff must not leak live/post-cutoff Finnhub earnings.
+    historical = client.get(url, params={'symbol': 'AAPL', 'cutoff': '2025-11-26'}).json()
+    assert news_stub.calls == []
+    assert 'earnings' not in historical
+    assert '財報日未接入・下單前請核對' in historical['warnings']
+
+    vp120 = client.get(url, params={'symbol': 'AAPL', 'vp_window': '120'}).json()
+    assert news_stub.calls == ['AAPL']
+    assert vp120['earnings']['next_date'] == '2025-12-05'
+    assert 'AAPL 財報日期為 2025-12-05（美東時間）。' in vp120['warnings']
+    assert 36 <= len(vp120['overlays']['volume_profile']) <= 60
+    assert vp120['overlays']['volume_profile'][0]['window_days'] == 120
+
+    intraday = client.get(url, params={'symbol': 'AAPL', 'timeframe': '3hour', 'session_mode': 'rth'}).json()
+    assert intraday['supported_for_timeframe'] is False
+    assert intraday['session_mode'] == 'rth'
+    assert len(intraday['intraday_candles']) == 1
+    assert ('intraday', 'AAPL', '3hour', 'rth', 180) in market_data.calls

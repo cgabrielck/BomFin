@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { PropsWithChildren } from 'react';
+import { useI18n } from '../shared/i18n/I18nContext';
 
 type Status = 'checking' | 'paired' | 'needs_pair';
 interface Session {
@@ -189,24 +190,25 @@ export function useServerSession() {
 
 export function SourceControl() {
   const session = useServerSession();
+  const { msg } = useI18n();
   return (
     <>
-      <label htmlFor="source-mode" className="sr-only">資料模式</label>
+      <label htmlFor="source-mode" className="sr-only">{msg('資料模式', 'Data mode')}</label>
       <select
         id="source-mode"
         className="ctrl-select"
-        aria-label="資料模式"
+        aria-label={msg('資料模式', 'Data mode')}
         value={session.mode}
         onChange={(event) =>
           session.setMode(event.target.value as 'demo' | 'server')
         }
       >
-        <option value="demo">示範資料</option>
-        <option value="server">伺服器行情</option>
+        <option value="demo">{msg('示範資料', 'Demo data')}</option>
+        <option value="server">{msg('伺服器行情', 'Server feed')}</option>
       </select>
       {session.mode === 'server' && session.status === 'paired' && (
         <button type="button" className="btn btn-sm" onClick={() => void session.logout()}>
-          登出
+          {msg('登出', 'Sign out')}
         </button>
       )}
     </>
@@ -215,6 +217,7 @@ export function SourceControl() {
 
 export function PairingPanel() {
   const session = useServerSession();
+  const { msg } = useI18n();
   const [code, setCode] = useState('');
   if (session.mode !== 'server')
     return session.problem ? (
@@ -224,10 +227,13 @@ export function PairingPanel() {
     ) : null;
   if (session.status === 'paired') return null;
   return (
-    <section className="card pairing-panel" aria-label="配對登入">
-      <h2>登入行情工作台</h2>
+    <section className="card pairing-panel" aria-label={msg('配對登入', 'Pair login')}>
+      <h2>{msg('登入行情工作台', 'Sign in to market desk')}</h2>
       <p className="muted-copy">
-        輸入 4 位數 PIN 或本機提供的單次配對碼以連接行情與研究服務，無須輸入券商帳號密碼。
+        {msg(
+          '輸入 4 位數 PIN 或本機提供的單次配對碼以連接行情與研究服務，無須輸入券商帳號密碼。',
+          'Enter your 4-digit PIN or local one-time pairing code to connect quotes and research without broker credentials.',
+        )}
       </p>
       <form
         className="pairing-form"
@@ -238,7 +244,7 @@ export function PairingPanel() {
           void session.pair(value);
         }}
       >
-        <label htmlFor="pair-code">配對碼</label>
+        <label htmlFor="pair-code">{msg('配對碼', 'Pairing code')}</label>
         <input
           id="pair-code"
           className="input"
@@ -253,10 +259,10 @@ export function PairingPanel() {
           className="btn btn-primary"
           disabled={!code || session.status === 'checking'}
         >
-          配對登入
+          {msg('配對登入', 'Pair & sign in')}
         </button>
       </form>
-      {session.status === 'checking' && <p role="status">核對登入狀態…</p>}
+      {session.status === 'checking' && <p role="status">{msg('核對登入狀態…', 'Checking session status…')}</p>}
       {session.problem && <p role="alert">{session.problem}</p>}
     </section>
   );

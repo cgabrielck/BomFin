@@ -19,4 +19,4 @@ budget:
 prompt:
   system: technical/system.md.j2
   user: technical/user.md.j2
-  version: 1
+  version: 2
