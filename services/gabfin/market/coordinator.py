@@ -1,7 +1,7 @@
 """Single-loop market owner: bounded latest state, cursors and explicit gaps."""
 from collections import OrderedDict, deque
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 
@@ -10,7 +10,16 @@ from pydantic import TypeAdapter
 from gabfin.contracts.common import UtcTimestamp
 from gabfin.contracts.events import MarketEvent, BarMarketEvent, QuoteMarketEvent
 from gabfin.contracts.feed import FeedHealth, MarketUpdate, MarketSnapshot, RecoveryGap, RecoveryBatch, MarketCursor
-from gabfin.contracts.market import PositiveCounter, NonNegativeCounter
+from gabfin.contracts.market import (
+    EntitlementStatus,
+    MarketSession,
+    NonNegativeCounter,
+    PositiveCounter,
+    QuoteEntitlements,
+    QuotePoint,
+    QuoteQuality,
+    QuoteSnapshot,
+)
 from gabfin.contracts.subscriptions import SubscriptionKey, SequenceRule
 from gabfin.market.sequences import SequenceTracker
 from gabfin.market.stream import QuoteStream
@@ -34,8 +43,8 @@ def _market_facts(event):
 
 class MarketCoordinator:
     def __init__(self, instrument_ids, *, source, replay_capacity, max_bars, builders=None,
-                 required_channels=('quote',), required_keys=None, sequence_rules=(),
-                 clock=lambda: datetime.now(timezone.utc)):
+                 builder_factory=None, required_channels=('quote',), required_keys=None,
+                 sequence_rules=(), clock=lambda: datetime.now(timezone.utc)):
         ids = tuple(TypeAdapter(UUID).validate_python(value) for value in instrument_ids)
         if not ids or len(ids) > 1000 or len(set(ids)) != len(ids):
             raise ValueError('A finite, unique instrument set is required')
@@ -43,6 +52,7 @@ class MarketCoordinator:
         self._capacity = counter.validate_python(replay_capacity)
         self._max_bars = counter.validate_python(max_bars)
         self._source, self._clock = source, clock
+        self._builder_factory = builder_factory
         if required_keys is not None:
             required_keys = tuple(required_keys)
         self._required_channels = frozenset(required_channels if required_keys is None else
@@ -50,9 +60,8 @@ class MarketCoordinator:
         if not self._required_channels or not self._required_channels <= {'quote', 'trade', 'bar'}:
             raise ValueError('Explicit market channels required')
         self._streams = {identifier: QuoteStream(identifier) for identifier in ids}
-        self._builders = dict(builders or {})
-        if not set(self._builders) <= set(ids):
-            raise ValueError('Unregistered bar builder')
+        self._latest_quotes: dict[UUID, QuoteMarketEvent] = {}
+        self._latest_trades: dict[UUID, tuple[str, QuotePoint]] = {}
         if required_keys is None:
             if 'bar' in self._required_channels:
                 raise ValueError('Native bar coverage requires explicit timeframe keys')
@@ -60,6 +69,18 @@ class MarketCoordinator:
                              for identifier in ids for channel in self._required_channels]
         self._required_keys = {key.identity: SubscriptionKey.model_validate(key.model_dump())
                                for key in required_keys}
+        if builders is not None:
+            self._builders = dict(builders)
+        elif builder_factory is not None:
+            self._builders = {
+                key.instrument_id: built
+                for key in self._required_keys.values()
+                if key.channel == 'trade' and (built := builder_factory(key.instrument_id)) is not None
+            }
+        else:
+            self._builders = {}
+        if not set(self._builders) <= set(ids):
+            raise ValueError('Unregistered bar builder')
         if (not self._required_keys or len(self._required_keys) > 3000
                 or any(key.instrument_id not in ids for key in self._required_keys.values())
                 or any((identifier, 'trade', None) not in self._required_keys for identifier in self._builders)):
@@ -133,8 +154,22 @@ class MarketCoordinator:
         if len(ids) > 1000:
             raise ValueError('A finite instrument set is required')
         self._streams = {identifier: QuoteStream(identifier) for identifier in ids}
+        self._latest_quotes = {}
+        self._latest_trades = {}
         self._required_keys = {key.identity: key for key in keys}
         self._required_channels = frozenset(key.channel for key in keys)
+        if self._builder_factory is not None:
+            self._builders = {
+                key.instrument_id: built
+                for key in keys
+                if key.channel == 'trade' and (built := self._builder_factory(key.instrument_id)) is not None
+            }
+        else:
+            self._builders = {
+                identifier: builder
+                for identifier, builder in self._builders.items()
+                if (identifier, 'trade', None) in self._required_keys
+            }
         self._bars = {}
         self._seen.clear()
         self._sequences = SequenceTracker(self._capacity)
@@ -217,18 +252,48 @@ class MarketCoordinator:
                 self.disconnected('source_sequence_gap')
         updates = []
         if event.kind == 'quote':
-            if self._streams[event.instrument_id].apply(event):
-                updates.append(self._publish(event))
+            prev_quote = self._latest_quotes.get(event.instrument_id)
+            if prev_quote is not None and (
+                event.event_at < prev_quote.event_at or event.dedup_key == prev_quote.dedup_key
+            ):
+                return []
+            self._latest_quotes[event.instrument_id] = event.model_copy(deep=True)
+            published_quote = self._compose_quote_event(event.instrument_id, quote_event=event)
+            if self._streams[event.instrument_id].apply(published_quote):
+                updates.append(self._publish(published_quote))
         elif event.kind == 'trade':
+            has_quote_channel = (event.instrument_id, 'quote', None) in self._required_keys
             builder = self._builders.get(event.instrument_id)
-            if builder is None:
+            if builder is None and not has_quote_channel:
                 raise ValueError('Trade bar builder not configured')
-            try:
-                bars = builder.apply(event)
-            except ValueError:
-                self.disconnected('trade_state_incomplete')
-                raise
-            updates.extend(self._publish_bars(bars))
+            if builder is not None:
+                try:
+                    bars = builder.apply(event)
+                except ValueError as error:
+                    if has_quote_channel and str(error) == 'market_closed':
+                        bars = ()
+                    else:
+                        self.disconnected('trade_state_incomplete')
+                        raise
+                updates.extend(self._publish_bars(bars))
+            if has_quote_channel:
+                trade_point = QuotePoint(
+                    price=event.payload.price,
+                    event_at=event.event_at,
+                    received_at=event.received_at,
+                    available_at=event.available_at,
+                    age_ms=(event.available_at - event.event_at) // timedelta(milliseconds=1),
+                )
+                prev_trade = self._latest_trades.get(event.instrument_id)
+                if prev_trade is None or event.event_at >= prev_trade[1].event_at:
+                    self._latest_trades[event.instrument_id] = (event.dedup_key, trade_point)
+                    published_quote = self._compose_quote_event(
+                        event.instrument_id,
+                        quote_event=self._latest_quotes.get(event.instrument_id),
+                        trigger_trade=event,
+                    )
+                    if self._streams[event.instrument_id].apply(published_quote):
+                        updates.append(self._publish(published_quote))
         else:
             if event.instrument_id in self._builders:
                 raise ValueError('Cannot mix provider bars and trade-built bars')
@@ -240,6 +305,107 @@ class MarketCoordinator:
         if len(self._seen) > self._capacity:
             self._seen.popitem(last=False)
         return updates
+
+    @staticmethod
+    def _rebalance_point(point: QuotePoint | None, as_of: datetime) -> QuotePoint | None:
+        if point is None:
+            return None
+        if point.event_at is None or point.event_at > as_of:
+            age_ms = None
+        else:
+            age_ms = (as_of - point.event_at) // timedelta(milliseconds=1)
+        return point.model_copy(update={'age_ms': age_ms})
+
+    def _compose_quote_event(
+        self,
+        instrument_id: UUID,
+        *,
+        quote_event: QuoteMarketEvent | None,
+        trigger_trade=None,
+    ) -> QuoteMarketEvent:
+        """Compose latest raw quote with latest trade's `last` keeping each point's own timestamp."""
+        trade_entry = self._latest_trades.get(instrument_id)
+        if trade_entry is None:
+            assert quote_event is not None
+            return quote_event
+        trade_dedup, trade_point = trade_entry
+        if quote_event is not None and quote_event.payload.last is not None:
+            q_last = quote_event.payload.last
+            if q_last.event_at is not None and q_last.event_at >= trade_point.event_at:
+                return quote_event
+        if quote_event is None:
+            assert trigger_trade is not None
+            as_of = trade_point.available_at
+            last_pt = self._rebalance_point(trade_point, as_of)
+            payload = QuoteSnapshot(
+                schema_version='1.0',
+                instrument_id=instrument_id,
+                as_of=as_of,
+                feed=self._source,
+                session=MarketSession.UNKNOWN,
+                bid=None,
+                ask=None,
+                last=last_pt,
+                quality=(),
+                entitlements=QuoteEntitlements(status=EntitlementStatus.UNKNOWN, checked_at=None),
+            )
+            return QuoteMarketEvent(
+                schema_version='1.0',
+                kind='quote',
+                event_id=uuid5(NAMESPACE_URL, f'quote-trade:{trade_dedup}'),
+                instrument_id=instrument_id,
+                event_at=trigger_trade.event_at,
+                received_at=trigger_trade.received_at,
+                available_at=max(as_of, trigger_trade.available_at),
+                source=self._source,
+                source_seq=trigger_trade.source_seq,
+                dedup_key=f'merged:none|{trade_dedup}',
+                payload=payload,
+            )
+        base = quote_event.payload
+        as_of = max(base.as_of, trade_point.available_at)
+        bid_pt = self._rebalance_point(base.bid, as_of)
+        ask_pt = self._rebalance_point(base.ask, as_of)
+        last_pt = self._rebalance_point(trade_point, as_of)
+        flags = list(base.quality)
+        for pt in (bid_pt, ask_pt, last_pt):
+            if pt is None:
+                continue
+            if pt.event_at is None and QuoteQuality.INCOMPLETE not in flags:
+                flags.append(QuoteQuality.INCOMPLETE)
+            elif pt.event_at is not None and pt.event_at > as_of and QuoteQuality.CLOCK_SKEW not in flags:
+                flags.append(QuoteQuality.CLOCK_SKEW)
+        if bid_pt is not None and ask_pt is not None and bid_pt.price > ask_pt.price:
+            if QuoteQuality.CROSSED not in flags:
+                flags.append(QuoteQuality.CROSSED)
+        received_at = max(quote_event.received_at, trade_point.received_at)
+        available_at = max(quote_event.available_at, trade_point.available_at, as_of)
+        event_at = max(quote_event.event_at, trade_point.event_at)
+        if event_at > received_at:
+            event_at = received_at
+        dedup_key = f'merged:{quote_event.dedup_key}|{trade_dedup}'
+        payload = base.model_copy(
+            update={
+                'as_of': as_of,
+                'bid': bid_pt,
+                'ask': ask_pt,
+                'last': last_pt,
+                'quality': tuple(flags),
+            }
+        )
+        return QuoteMarketEvent(
+            schema_version='1.0',
+            kind='quote',
+            event_id=uuid5(NAMESPACE_URL, f'quote-merged:{dedup_key}'),
+            instrument_id=instrument_id,
+            event_at=event_at,
+            received_at=received_at,
+            available_at=available_at,
+            source=quote_event.source,
+            source_seq=trigger_trade.source_seq if trigger_trade is not None else quote_event.source_seq,
+            dedup_key=dedup_key,
+            payload=payload,
+        )
 
     def _publish_bars(self, bars):
         updates = []

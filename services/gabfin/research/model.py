@@ -222,9 +222,17 @@ class OpenAICompatibleModel:
         callback, and that callback remains the permission boundary: this
         method decides only what the provider is told it may ask for.
         """
+        images = getattr(request, 'images', ()) or ()
+        user_content: str | list[dict[str, Any]] = request.user
+        if images:
+            user_content = [
+                {'type': 'text', 'text': request.user},
+                *({'type': 'image_url', 'image_url': {'url': url, 'detail': 'auto'}}
+                  for url in images),
+            ]
         messages: list[dict[str, Any]] = [
             {'role': 'system', 'content': request.system},
-            {'role': 'user', 'content': request.user},
+            {'role': 'user', 'content': user_content},
         ]
         total_input = 0
         total_output = 0

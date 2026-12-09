@@ -1,0 +1,23 @@
+{
+  "lookback_days": 14,
+  "max_articles": 30,
+  "earnings_warning_trading_days": 7,
+  "cache_ttl_seconds": 900,
+  "translate_daily_cap": 60,
+  "redirect_timeout_seconds": 3.0,
+  "publisher_aliases": {
+    "reuters.com": "Reuters",
+    "cnbc.com": "CNBC",
+    "marketwatch.com": "MarketWatch",
+    "bloomberg.com": "Bloomberg",
+    "wsj.com": "Wall Street Journal",
+    "barrons.com": "Barron's",
+    "seekingalpha.com": "Seeking Alpha",
+    "finance.yahoo.com": "Yahoo Finance",
+    "investors.com": "Investor's Business Daily",
+    "benzinga.com": "Benzinga",
+    "fool.com": "The Motley Fool",
+    "fxempire.com": "FXEmpire",
+    "finnhub.io": "Finnhub"
+  }
+}

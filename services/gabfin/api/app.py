@@ -40,7 +40,8 @@ class ExactTlsOrigin:
 
 def create_market_app(store, *, allowed_origin, gateway, static_dir: Path | None = None,
                       analysis=None, research=None, universe=None, proposals=None, desk=None, options=None,
-                      chat=None, subscriptions=None, strategies=None):
+                      chat=None, subscriptions=None, strategies=None, news=None,
+                      runtime_dir: Path | None = None, repo_root: Path | None = None):
     """The browser app: pairing, market, analysis and research routes.
 
     `analysis` is optional so that a deployment without a tape or a FRED
@@ -84,9 +85,10 @@ def create_market_app(store, *, allowed_origin, gateway, static_dir: Path | None
     from gabfin.api.desk import desk_router
     app.include_router(desk_router(store,allowed_origin=allowed_origin,desk=desk,
         directory=universe.get('directory') if universe else None,
-        jobs=research.get('jobs') if research else None,chat_service=chat))
+        jobs=research.get('jobs') if research else None,chat_service=chat,runtime_dir=runtime_dir))
     from gabfin.api.options import options_router
-    app.include_router(options_router(store,allowed_origin=allowed_origin,provider=options))
+    app.include_router(options_router(store,allowed_origin=allowed_origin,provider=options,
+        runtime_dir=runtime_dir,repo_root=repo_root))
     if subscriptions is not None:
         from gabfin.api.market_subscriptions import subscription_router
         app.include_router(subscription_router(store, allowed_origin=allowed_origin,
@@ -94,6 +96,9 @@ def create_market_app(store, *, allowed_origin, gateway, static_dir: Path | None
     if strategies is not None:
         from gabfin.api.strategies import strategies_router
         app.include_router(strategies_router(store, allowed_origin=allowed_origin, strategies=strategies))
+    if news is not None:
+        from gabfin.api.news import news_router
+        app.include_router(news_router(store, allowed_origin=allowed_origin, news_service=news))
     if static_dir is not None:
         app.mount('/', StaticFiles(directory=static_dir, html=True), name='desk')
     return app

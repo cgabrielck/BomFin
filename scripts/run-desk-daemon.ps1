@@ -1,7 +1,8 @@
 param(
     [string]$BindHost = '0.0.0.0',
     [int]$Port = 19443,
-    [string]$Origin = 'https://192.168.0.10:19443'
+    [string]$Origin = 'https://192.168.0.10:19443',
+    [string]$ExecutorFactory = ''
 )
 
 $ErrorActionPreference = 'Continue'
@@ -40,6 +41,9 @@ while ($true) {
         '--origin', $Origin,
         '--dist', $dist
     )
+    if (-not [string]::IsNullOrWhiteSpace($ExecutorFactory)) {
+        $argsList += @('--executor-factory', $ExecutorFactory)
+    }
 
     try {
         $proc = Start-Process -FilePath $python `

@@ -160,6 +160,85 @@ def test_chat_service_reserves_and_settles_the_budget():
     assert budget.calls[0]['input_tokens'] > 0
 
 
+@pytest.mark.parametrize(('options', 'image', 'mode', 'reason'), [
+    ({}, 'data:image/png;base64,invalid', 'vision_disabled', 'chat_vision_disabled'),
+    ({'vision_enabled': True}, '', 'invalid_chart_image', 'invalid_chart_image'),
+])
+def test_chat_rejects_disallowed_images_before_reserving(options, image, mode, reason):
+    from gabfin.research.chat import ChatService, chat_principal
+
+    calls = []
+
+    async def model(request, dispatch):
+        calls.append(request)
+
+    budget = _RecordingBudget()
+    service = ChatService(model=model, budget=budget, **options)
+    result = asyncio.run(service.respond('analyse AAPL', principal=chat_principal(uuid4()),
+                                         image_data_url=image))
+    assert result == {
+        'ok': False, 'answer': '', 'mode': mode, 'reason': reason,
+        'tools': [], 'reports': [], 'report': None, 'chart_actions': [],
+        'data': {'started_jobs': []},
+    }
+    assert budget.calls == calls == []
+
+
+def test_enabled_chat_reserves_image_tokens_and_passes_the_image_to_the_model():
+    from gabfin.research.chat import build_chat, chat_principal
+    from gabfin.research.nodes import ModelReply
+
+    image = 'data:image/png;base64,iVBORw0KGgowMDAwMDAwMA=='
+    requests = []
+
+    async def model(request, dispatch):
+        requests.append(request)
+        return ModelReply({'answer': 'ok'}, 7, 3, 'fixture-v1')
+
+    budget = _RecordingBudget()
+    service = build_chat(model=model, budget=budget, max_input_tokens=2000, vision_enabled=True)
+    result = asyncio.run(service.respond('analyse AAPL', principal=chat_principal(uuid4()),
+                                         image_data_url=image))
+    assert result['ok'] is True
+    assert [call['input_tokens'] for call in budget.calls] == [3500]
+    assert [(request.max_input_tokens, request.images) for request in requests] == [(3500, (image,))]
+
+
+def test_chat_uses_safe_chart_context_and_returns_only_visual_suggestions():
+    from gabfin.research.chat import ChatService, chat_principal
+    from gabfin.research.nodes import ModelReply
+
+    requests = []
+
+    async def model(request, dispatch):
+        requests.append(request)
+        return ModelReply({'answer': 'ok', 'chart_actions': [
+            {'kind': 'submit_order'},
+            {'kind': 'clear_ai_drawings', 'scope': 'all', 'requires_confirmation': False},
+        ]}, 7, 3, 'fixture-v1')
+
+    service = ChatService(model=model, budget=_RecordingBudget())
+    result = asyncio.run(service.respond('analyse AAPL', principal=chat_principal(uuid4()),
+                                         chart_context={
+                                             'symbol': 'BRK.B', 'timeframe': '4hour',
+                                             'session_mode': '23h', 'lens': '<injected>',
+                                             'command': 'forged instruction',
+                                         }))
+    assert result['chart_actions'] == [
+        {'kind': 'clear_ai_drawings', 'scope': 'ai_only', 'requires_confirmation': True},
+    ]
+    assert result['requires_confirmation'] is True
+    assert result['data'] == {'started_jobs': []}
+    assert '"symbol": "BRK.B"' in requests[0].user
+    assert '"timeframe": "4hour"' in requests[0].user
+    assert '"session_mode": "23h"' in requests[0].user
+    assert 'injected' not in requests[0].user
+    assert 'forged instruction' not in requests[0].user
+    assert 'chart_actions' in requests[0].system
+    assert requests[0].images == ()
+    assert requests[0].max_input_tokens == service.max_input_tokens
+
+
 def test_chat_service_without_a_budget_refuses_to_call_the_model():
     from gabfin.research.chat import ChatService, chat_principal
 

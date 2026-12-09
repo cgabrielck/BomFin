@@ -1,0 +1,89 @@
+import { useId, useRef, type JSX, type KeyboardEvent, type ReactNode } from 'react';
+import { useI18n } from '../../shared/i18n/I18nContext';
+import { CockpitVerdictBar, type CockpitVerdictBarProps } from './CockpitVerdictBar';
+import { ViewPresetsBar, type ViewPresetsBarProps } from './ViewPresetsBar';
+import type { CockpitTabId } from './types';
+
+const TABS: readonly [CockpitTabId, string, string][] = [
+  ['checkup', '白話健檢', 'Plain checkup'],
+  ['ai', 'AI 重點與風險', 'AI focus and risks'],
+  ['news', '個股新聞', 'Stock news'],
+  ['sizing', '部位試算', 'Position sizing'],
+  ['status', '資料狀態', 'Data status'],
+];
+
+export interface CockpitTabsProps {
+  verdict: CockpitVerdictBarProps;
+  presets: ViewPresetsBarProps;
+  activeTab: CockpitTabId;
+  onTabChange(tab: CockpitTabId): void;
+  panels: Record<CockpitTabId, ReactNode>;
+  children?: ReactNode;
+}
+
+export function CockpitTabs({
+  verdict, presets, activeTab, onTabChange, panels, children,
+}: CockpitTabsProps): JSX.Element {
+  const { msg } = useI18n();
+  const id = useId();
+  const buttons = useRef<Partial<Record<CockpitTabId, HTMLButtonElement>>>({});
+
+  function handleTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let nextIndex: number;
+    switch (event.key) {
+      case 'ArrowRight': nextIndex = (index + 1) % TABS.length; break;
+      case 'ArrowLeft': nextIndex = (index - 1 + TABS.length) % TABS.length; break;
+      case 'Home': nextIndex = 0; break;
+      case 'End': nextIndex = TABS.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    const next = TABS[nextIndex][0];
+    onTabChange(next);
+    buttons.current[next]?.focus();
+  }
+
+  return (
+    <section className="cockpit-workspace">
+      <CockpitVerdictBar {...verdict} />
+      <ViewPresetsBar {...presets} />
+      {children}
+      <div role="tablist" aria-label={msg('個股決策頁籤', 'Stock decision tabs')} className="inspector-action-buttons">
+        {TABS.map(([tab, zh, en], index) => (
+          <button
+            key={tab}
+            ref={(button) => {
+              if (button) buttons.current[tab] = button;
+              else delete buttons.current[tab];
+            }}
+            type="button"
+            role="tab"
+            id={id + '-tab-' + tab}
+            aria-selected={activeTab === tab}
+            aria-controls={id + '-panel-' + tab}
+            tabIndex={activeTab === tab ? 0 : -1}
+            data-testid={'cockpit-tab-' + tab}
+            className={'btn btn-sm ' + (activeTab === tab ? 'btn-primary' : 'btn-secondary')}
+            onClick={() => onTabChange(tab)}
+            onKeyDown={(event) => handleTabKey(event, index)}
+          >
+            {msg(zh, en)}
+          </button>
+        ))}
+      </div>
+      {TABS.map(([tab]) => (
+        <section
+          key={tab}
+          role="tabpanel"
+          id={id + '-panel-' + tab}
+          aria-labelledby={id + '-tab-' + tab}
+          tabIndex={activeTab === tab ? 0 : -1}
+          data-testid={'cockpit-panel-' + tab}
+          hidden={activeTab !== tab}
+        >
+          {panels[tab]}
+        </section>
+      ))}
+    </section>
+  );
+}

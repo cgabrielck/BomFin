@@ -260,10 +260,15 @@ class MassiveMarketAdapter:
         if channel == 'T':
             stamp = datetime.fromtimestamp(int(item['t']) / 1000, tz=timezone.utc)
             trade_id = str(item['i']) if item.get('i') is not None else None
+            raw_seq = item.get('q')
+            if raw_seq is None:
+                raw_seq = item.get('i') if item.get('i') is not None else item['t']
+            source_seq = str(raw_seq)
+            dedup_seq = f':{item["q"]}' if item.get('q') is not None else ''
             return TradeMarketEvent(schema_version='1.0', kind='trade', event_id=uuid4(),
                 instrument_id=identifier, event_at=stamp, received_at=received, available_at=received,
-                source=SOURCE, source_seq=str(item['t']),
-                dedup_key=f'{SOURCE}:{symbol}:T:{item["t"]}:{trade_id}:{item["p"]}:{item["s"]}',
+                source=SOURCE, source_seq=source_seq,
+                dedup_key=f'{SOURCE}:{symbol}:T:{item["t"]}:{trade_id}{dedup_seq}:{item["p"]}:{item["s"]}',
                 payload=TradeTick(schema_version='1.0', instrument_id=identifier,
                     price=Decimal(str(item['p'])), quantity=Decimal(str(item['s'])), trade_id=trade_id))
         return None

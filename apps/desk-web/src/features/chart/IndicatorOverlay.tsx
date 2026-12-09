@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
+import { useI18n, type I18nContextValue } from '../../shared/i18n/I18nContext';
 import type { IndicatorStatus } from '../../shared/contracts/generated';
 import { fetchIndicators } from '../../shared/transport/analysis';
 import {
@@ -38,19 +39,29 @@ import type {
 const TIMEFRAME = '1min';
 const SWING_LIMIT = 260;
 
+const PRESET_LABEL_EN: Record<IndicatorPresetId, string> = {
+  standard: 'Standard',
+  jlaw_vcp: 'JLaw Swing',
+  classic_trend: 'Classic Trend',
+  mean_reversion: 'Mean Reversion',
+};
+
 /** The reason an indicator has no value, in the words of the backend. */
-function statusText(status: IndicatorStatus): string {
+function statusText(status: IndicatorStatus, msg: I18nContextValue['msg']): string {
   const name = status.indicator.toUpperCase();
   if (status.reason === 'insufficient_history') {
     const required = status.required_bars;
     const observed = status.observed_bars;
     if (required !== undefined && observed !== undefined) {
-      return `${name} 需 ${required} 根，現有 ${observed} 根`;
+      return msg(
+        `${name} 需 ${required} 根，現有 ${observed} 根`,
+        `${name} requires ${required} bars, observed ${observed}`,
+      );
     }
-    return `${name} 歷史長度不足`;
+    return msg(`${name} 歷史長度不足`, `${name} insufficient history`);
   }
-  if (status.reason) return `${name}：${status.reason}`;
-  return `${name} 暫無值`;
+  if (status.reason) return `${name}: ${status.reason}`;
+  return msg(`${name} 暫無值`, `${name} unavailable`);
 }
 
 /** The group a status belongs to, so the reason lands under its toggle. */
@@ -101,6 +112,7 @@ export default function IndicatorOverlay({
   candleCoverage,
 }: IndicatorOverlayProps) {
   const session = useServerSession();
+  const { msg } = useI18n();
   const [presetId, setPresetId] = useState<IndicatorPresetId>('standard');
   const [selected, setSelected] = useState<string[]>([]);
   const [swingState, setSwingState] = useState<SwingState>({ phase: 'idle' });
@@ -159,7 +171,7 @@ export default function IndicatorOverlay({
             phase: 'error',
             symbol: normalizedSymbol,
             message:
-              error instanceof Error ? error.message : '日線波段指標暫時不可用',
+              error instanceof Error ? error.message : 'swing indicators unavailable',
           });
         }
       });
@@ -203,9 +215,9 @@ export default function IndicatorOverlay({
 
   if (demo || session.mode !== 'server') {
     return (
-      <section className="indicator-overlay" aria-label="指標疊圖">
-        <div className="indicator-controls indicator-presets" role="group" aria-label="指標預設套組">
-          <span className="tiny">套組：</span>
+      <section className="indicator-overlay" aria-label={msg('指標疊圖', 'Indicator overlay')}>
+        <div className="indicator-controls indicator-presets" role="group" aria-label={msg('指標預設套組', 'Indicator presets')}>
+          <span className="tiny">{msg('套組：', 'Preset: ')}</span>
           {INDICATOR_PRESETS.map((preset) => (
             <button
               key={preset.id}
@@ -215,22 +227,27 @@ export default function IndicatorOverlay({
               data-testid={`indicator-preset-${preset.id}`}
               onClick={() => applyPreset(preset.id)}
             >
-              {preset.label}
+              {msg(preset.label, PRESET_LABEL_EN[preset.id])}
             </button>
           ))}
         </div>
         <p className="tiny" data-testid="indicator-demo">
-          示範資料工作台 · 未接入指標服務
-          {presetId !== 'standard' ? `（${activePreset.label} 需切換至伺服器行情後載入）` : ''}
+          {msg('示範資料工作台 · 未接入指標服務', 'Sample data desk · Indicator service not connected')}
+          {presetId !== 'standard'
+            ? msg(
+                `（${activePreset.label} 需切換至伺服器行情後載入）`,
+                ` (${PRESET_LABEL_EN[activePreset.id]} loads when switched to server feed)`,
+              )
+            : ''}
         </p>
       </section>
     );
   }
   if (session.status !== 'paired') {
     return (
-      <section className="indicator-overlay" aria-label="指標疊圖">
+      <section className="indicator-overlay" aria-label={msg('指標疊圖', 'Indicator overlay')}>
         <p className="tiny" data-testid="indicator-unauthorized">
-          指標服務需要登入；登入後才會顯示。
+          {msg('指標服務需要登入；登入後才會顯示。', 'Sign in to load the indicator service.')}
         </p>
       </section>
     );
@@ -257,9 +274,9 @@ export default function IndicatorOverlay({
     : false;
 
   return (
-    <section className="indicator-overlay" aria-label="指標疊圖">
-      <div className="indicator-controls indicator-presets" role="group" aria-label="指標預設套組">
-        <span className="tiny">套組：</span>
+    <section className="indicator-overlay" aria-label={msg('指標疊圖', 'Indicator overlay')}>
+      <div className="indicator-controls indicator-presets" role="group" aria-label={msg('指標預設套組', 'Indicator presets')}>
+        <span className="tiny">{msg('套組：', 'Preset: ')}</span>
         {INDICATOR_PRESETS.map((preset) => (
           <button
             key={preset.id}
@@ -269,13 +286,13 @@ export default function IndicatorOverlay({
             data-testid={`indicator-preset-${preset.id}`}
             onClick={() => applyPreset(preset.id)}
           >
-            {preset.label}
+            {msg(preset.label, PRESET_LABEL_EN[preset.id])}
           </button>
         ))}
       </div>
 
       <div className="indicator-controls">
-        <span className="tiny">指標：</span>
+        <span className="tiny">{msg('指標：', 'Indicators: ')}</span>
         {INDICATOR_GROUPS.map((group) => (
           <button
             key={group.label}
@@ -298,12 +315,15 @@ export default function IndicatorOverlay({
 
       {needsSwing && swingState.phase === 'loading' && (
         <p role="status" className="tiny" data-testid="swing-indicator-loading">
-          載入 {normalizedSymbol} 日線波段指標…
+          {msg(`載入 ${normalizedSymbol} 日線波段指標…`, `Loading ${normalizedSymbol} daily swing indicators…`)}
         </p>
       )}
       {needsSwing && swingState.phase === 'error' && (
         <p className="tiny" data-testid="swing-indicator-error">
-          波段指標暫無資料：{swingState.message}；不影響既有 K 線與標準指標。
+          {msg(
+            `波段指標暫無資料：${swingState.message}；不影響既有 K 線與標準指標。`,
+            `Swing indicators unavailable (${swingState.message}); existing candles and standard indicators are unaffected.`,
+          )}
         </p>
       )}
       {swingData && (
@@ -322,29 +342,29 @@ export default function IndicatorOverlay({
             className={`pill ${vcpTight ? 'up' : 'gray'}`}
             data-testid="swing-vcp-badge"
           >
-            VCP: {vcpTight ? '收縮達標' : '整理觀察'}
+            VCP: {vcpTight ? msg('收縮達標', 'Tightening met') : msg('整理觀察', 'Observing base')}
             {swingData.checklist.vcp.contracting_legs > 0
-              ? ` (${swingData.checklist.vcp.contracting_legs} 段)`
+              ? msg(` (${swingData.checklist.vcp.contracting_legs} 段)`, ` (${swingData.checklist.vcp.contracting_legs} legs)`)
               : ''}
           </span>
           <span className="tiny">
-            RS vs SPY：<b>{formatRsPct(swingData.checklist.relative_strength_spy)}</b>
+            RS vs SPY: <b>{formatRsPct(swingData.checklist.relative_strength_spy)}</b>
           </span>
           <span className="tiny muted">
-            日線基準：{swingData.as_of}
+            {msg(`日線基準：${swingData.as_of}`, `Daily as of: ${swingData.as_of}`)}
           </span>
         </div>
       )}
 
       {coverage && (
         <p className="tiny" data-testid="indicator-coverage">
-          指標口徑：{coverage}
-          {candleCoverage ? ` · K 線口徑：${candleCoverage}` : ''}
+          {msg('指標口徑：', 'Indicator feed: ')}{coverage}
+          {candleCoverage ? msg(` · K 線口徑：${candleCoverage}`, ` · Candle feed: ${candleCoverage}`) : ''}
         </p>
       )}
 
       {lines.length > 0 && (
-        <p className="tiny chart-indicators" aria-label="指標圖例">
+        <p className="tiny chart-indicators" aria-label={msg('指標圖例', 'Indicator legend')}>
           {lines.map((line) => {
             const last = line.points.at(-1);
             return (
@@ -372,12 +392,12 @@ export default function IndicatorOverlay({
 
       {view.loading && (
         <p role="status" className="tiny">
-          載入指標…
+          {msg('載入指標…', 'Loading indicators…')}
         </p>
       )}
       {view.state.phase === 'missing' && (
         <p className="tiny" data-testid="indicator-missing">
-          {view.state.message}；保留既有 K 線，不以其他標的或估算值補上。
+          {view.state.message}{msg('；保留既有 K 線，不以其他標的或估算值補上。', '; keeping existing candles without substituting or estimating.')}
         </p>
       )}
       {view.state.phase === 'unavailable' && (
@@ -386,7 +406,7 @@ export default function IndicatorOverlay({
           className="state-banner"
           data-testid="indicator-unavailable"
         >
-          {view.state.message}；不顯示上一次的值當成新的。
+          {view.state.message}{msg('；不顯示上一次的值當成新的。', '; stale values are not shown as current.')}
         </p>
       )}
       {view.state.phase === 'invalid' && (
@@ -399,14 +419,14 @@ export default function IndicatorOverlay({
         // take the alert role, which would compete with the alerts that
         // do need a reader's attention.
         <p className="tiny" data-testid="indicator-refused">
-          {view.state.message}；K 線與其他行情不受影響。
+          {view.state.message}{msg('；K 線與其他行情不受影響。', '; candles and quotes are unaffected.')}
         </p>
       )}
       {shown.length > 0 && (
         <ul className="indicator-statuses" data-testid="indicator-statuses">
           {shown.map((status) => (
             <li key={`${status.indicator}:${JSON.stringify(status.params)}`}>
-              {statusText(status)}
+              {statusText(status, msg)}
             </li>
           ))}
         </ul>
@@ -416,7 +436,7 @@ export default function IndicatorOverlay({
         statuses.length === 0 &&
         swingLines.length === 0 && (
           <p className="tiny" data-testid="indicator-empty">
-            這段時間框架沒有可計算的指標序列。
+            {msg('這段時間框架沒有可計算的指標序列。', 'No indicator series available for this timeframe.')}
           </p>
         )}
     </section>

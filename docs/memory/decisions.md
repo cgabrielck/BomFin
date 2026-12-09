@@ -175,3 +175,31 @@
 - Consequence: `FeedSupervisor` 必須綁定所屬 epoch 並在 `apply` 傳入；`recover()` 以當前 epoch 補缺。未綁定 coordinator（純 unit test、e2e fixture 無 `GenerationOwner`）維持原行為不需改呼叫端。
 - Evidence: `tests/gabfin/test_market_dynamic_blockers.py::test_a_late_event_from_an_old_generation_cannot_update_the_new_epoch`、`tests/gabfin/test_market_coordinator.py` 的 epoch-scoped admission 測試。
 
+## D018 — Session 5A 實盤行情、SQLite 唯讀隔離與治理對齊護欄
+
+- Status: accepted 2026-12-09（Session 5A ＋ Gate 5A 四輪審查收斂，並於 Session 6 依 Gate 6 複核補齊活體帳本語義）。
+- Choice: 建立並鎖定以下 6 項實盤／離峰執行護欄：
+  1. **Massive 共享代理 WS ACK 與拒絕狀態機**：`ws.py` 接受 `{"status":"ok","message":"subscription accepted"}` 時必以 `_unconfirmed` 追蹤未獲上游具名 `subscribed to:` 的代號；同批 `[ACK, error]`、代理後延遲拒絕及任意 `auth_failed` 一律 fail-closed 終止連線（`provider_rejected`），且 `subscribe()` 須先於 `if not added` 檢查 `_terminal`。
+  2. **Massive 快照奈秒時間戳隔離**：`MassiveORBIngress._quote()` 支援 `ticker.lastQuote`（`p`/`P`/`t` ns），巢狀 `lastQuote`/`last_quote` 缺失自有時間戳時**嚴禁**回退外層 `ticker.updated`，逾 2 秒維持拒絕。
+  3. **標的釘選與外部持倉唯讀分離**：`orb_setup.py` 以 `APPROVED_SYMBOL='SPY'` 釘選對齊 `config/spy-orb-paper.json`；`AlpacaPaperBroker.symbol_lookup` 限 `UUID -> 'SPY'`，外部既有持倉（`LLY`/`MA`）僅由唯讀 `build_instrument_lookup` 解析供誠實對帳，保留 `AccountReconciler` `position_mismatch`、不削弱平盤或風控邊界。
+  4. **SQLite 離線靜態巡檢 vs 活體跨行程帳本唯讀與寫鎖護欄（對齊 D016）**：
+     - **離線靜態巡檢（`orb_setup.py` `preflight()`）**：無 `-wal` 時採 `?mode=ro&immutable=1`、有 `-wal` 時採 `?mode=ro`（注意：依 SQLite WAL 官方語義，若存在並發寫者於連線間關閉並移除 `-wal` 之競態，`?mode=ro` 仍可能重建 `-wal`/`-shm`，故 `immutable=1` 僅限靜態離線巡檢使用，不對並發寫者宣稱絕對零側檔）；路徑去重加 `os.path.samefile` 擋硬連結；`_archive_sqlite_bundles` 全庫同持 `BEGIN EXCLUSIVE` ＋ `wal_checkpoint(TRUNCATE)`，Windows 交接 `CreateFileW(FILE_SHARE_DELETE)` 至全數搬移／回滾結束。
+     - **活體跨行程共享帳本**：
+       - `DeskBridge` 依 `D016` 於共享 reader（`services/gabfin/ops/account_publisher.py`）使用 `?mode=ro` 與連線逾時，不取寫鎖、不執行 `PRAGMA journal_mode=WAL` 或 DDL、亦不使用 `immutable=1`。
+       - `ModelBudget`（`services/gabfin/research/budget.py`）於所有讀路徑嚴禁 `immutable=1`，統一使用 `?mode=ro` ＋ `pragma busy_timeout=5000` ＋ `pragma query_only=ON`，並於連線時驗證檔案非 symlink 且兩張必備表（`model_budget_reservations`、`model_budget_periods`）完整存在；檔案缺失、symlink、缺任一表或檔案損壞時一律 fail closed 拋出 `sqlite3.DatabaseError`（含 `OperationalError`），絕不回傳滿額或 `cost_state='known'`；所有狀態轉換（`settle`／`mark_unknown`／`release`）均於 `BEGIN IMMEDIATE` 寫鎖內重新核驗 `expected_statuses`，杜絕 `release()` 覆寫 `unknown` 保留額度。
+  5. **政策完整性與雙重 clean-OMS 閘門**：`provision_orb_runtime` 初裝與重跑均先驗 `approval_digest`、非未來 `approved_at`、ORB `risk_bounds` 與 `_verify_clean_oms_ledger`，禁止覆寫衝突 digest；`preflight()` 嚴格唯讀不建庫。
+  6. **探針嚴格型別與白名單錯誤輸出**：`probe_g2_live_stream.py` 拒收非 `bool` 真值、`NaN`/`inf`/`-0.0`/`OverflowError`，保留次毫秒負延遲、過濾非訂閱代號並以封閉原因碼白名單輸出例外。
+- Rationale & Watchpoints: 離峰實測顯示 Massive 報價約 `10–13s` 延遲且美股帳戶尚有手動 `LLY`/`MA` 持倉。Session 5B 美股正盤須實測：(1) 股票與期權 WS 實盤幀時效 `<2s`、`missing_ts=0`；(2) 處理帳戶既有手動持倉解除 `position_mismatch`；(3) 啟動受控 Paper Executor（`-ExecutorFactory`）完成端對端驗證，此前絕不靜默放行進場。
+- Evidence: [orb_setup.py](../../services/gabfin/ops/orb_setup.py)、[ws.py](../../services/gabfin/providers/massive/ws.py)、[probe_g2_live_stream.py](../../scripts/probe_g2_live_stream.py)、[budget.py](../../services/gabfin/research/budget.py)、[test_research_budget.py](../../tests/gabfin/test_research_budget.py)；16 組目標測試 `157 passed` 與 Gate 5A `APPROVE`。
+
+## D019 — Session 7 & 8 零前視期權研究、Task 7 孤立期權 OMS 與 20 日實盤證據帳本
+
+- Status: accepted 2026-12-09（Session 7 & 8 ＋ Gate 7/8 Round 11 Codex `gpt-6.2-sol` 唯讀核准）。
+- Choice:
+  1. **官方核對事件與 XNYS 時段日曆防竄改**：新增 [event_calendar_2025_2026_verified.json](../../config/options/event_calendar_2025_2026_verified.json)（16 FOMC＋23 CPI 核對 Fed/BLS 官方日期，修正 2025-05-13 與 2025-08-12）及 [xnys_calendar_2020_2027.json](../../config/options/xnys_calendar_2020_2027.json)（1,778 個正常盤／DST／半日市窗格），並保留既有 `event_calendar.json` 為 `unverified`。[options_events.py](../../services/gabfin/strategies/options_events.py) 採用檔案 SHA-256 內容快取鍵防禦等長同 `mtime_ns` 竄改。
+  2. **零前視期權歷史採集、Checkpoint 自癒與雙軌回測**：[options_history_producer.py](../../services/gabfin/strategies/options_history_producer.py) 強制 T-1 常規盤延遲成交量（`>=100`）、開盤 `[open, open+5m]` 與收盤 `[close-5m, close]` 雙邊整數掛量、`as_of` 合約請求＋分頁循環偵測、未到期持倉延續（嚴驗 `session_day` 與 OCC 格式），以及經 [rest.py](../../services/gabfin/providers/massive/rest.py) 傳遞 `max_attempts` 計入 503 重試的硬預算上限。[options_research.py](../../services/gabfin/strategies/options_research.py) 與 [run_options_coverage_v2.py](../../scripts/run_options_coverage_v2.py) 共用統一 `is_session_quotes_valid()` 與 `Fraction(rec[2]) == Fraction(spot)`（及有限正數 `Decimal` `Bar.open`）護欄，並以 `v1_exact`（0.5%、RV<30、7–30 DTE）對照 `v2_adaptive_research`（1.0%、Call<35 / Put<65、14–45 DTE），硬鎖 cutoff `<= 2025-11-18`（holdout `2025-12-04`–`2026-12-04` 零消耗）。
+  3. **Task 7 孤立期權 OMS 與跨袖口組合風控預算**：[options_order.py](../../services/gabfin/oms/options_order.py) 以獨立資料表隔離（不更動股票 `oms.sqlite`），強制 Level 2 fail-closed 拒絕、Long-only Limit/Day、不被輪詢覆寫的原子 `cancel_pending` 鎖、T-1 自動減倉及 `OPEXP`/`OPASN`/`OPEXC`＋NTA 跨頁衝突拒收；[portfolio_budget.py](../../services/gabfin/risk/portfolio_budget.py) 以 `Fraction`/`Decimal` 檢查雙袖口配額（反方向衝突、`UNKNOWN` 保留阻擋、1% 日虧 / 5% HWM 暫停），並與紅線 `options_factory.py` 維持嚴格隔離。
+  4. **20 日實盤觀察帳本與 Cockpit API／UI**：[paper_observer.py](../../services/gabfin/ops/paper_observer.py) 以 `?mode=ro` 核對同日 `oms_orders` 與收盤後 `oms_account_captures`（`broker_evidence_sha256`，零明文帳號落盤）、要求完整 XNYS 正常盤窗口、支援盤中暫定紀錄於收盤後升級同時凍結定案／異常紀錄，並排除 `simulated_drill` 計入 `20/20`；`/v1/{strategies/radar,options/analytics,ops/observation}` 全採認證保護＋`Cache-Control: no-store`＋`execution_authority='none'`，讀取 `risk-basis.sqlite` 嚴驗 8 欄型別、缺漏／毀損一律 fail-closed。
+- Consequence & Watchpoints: 有界探針誠實呈現 `G7_not_passed`（`80 req` 於第 1 日耗盡、`completed_sessions=0`、`trades=0`）、真實券商紙上觀察日為 `0/20`、Massive 歷史 REST 不提供歷史未平倉量，且 Tailscale CLI 尚未安裝；完成多批次全期覆蓋通過 G7、`20/20` 實盤觀察與核實 Level 2 前，期權袖口維持停用與研究用途。
+- Evidence: 全量確定性 Python `tests/gabfin tests/providers` **3,401 passed, 2 skipped**；Playwright `session78-cockpit.spec.ts --repeat-each=3` **3 passed**；Gate 7/8 Round 11（Codex `gpt-6.2-sol`）判 **`VERDICT: APPROVE`**。
+

@@ -20,7 +20,7 @@ Two facts are kept apart on purpose:
 """
 from __future__ import annotations
 
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 #: The US market's local time zone. The offsets around the regular
@@ -99,3 +99,49 @@ class CalendarSession:
 
     def __call__(self) -> str:
         return self.at()
+
+
+def calendar_snapshot_from_exchange(
+    calendar,
+    *,
+    start_day: date,
+    end_day: date,
+    calendar_id: str = 'XNYS',
+    version: str = 'exchange-calendars-4.13.3',
+):
+    """Build a bounded UTC CalendarSnapshot (pre/regular/post) from an exchange calendar."""
+    from gabfin.contracts.feed import CalendarSnapshot, SessionWindow
+
+    if calendar is None or end_day < start_day:
+        raise ValueError('Valid exchange calendar and date range required')
+    labels = calendar.sessions_in_range(start_day.isoformat(), end_day.isoformat())
+    windows: list[SessionWindow] = []
+    for label in labels:
+        opens = calendar.session_open(label)
+        closes = calendar.session_close(label)
+        if opens is None or closes is None:
+            continue
+        opens = (opens.to_pydatetime() if hasattr(opens, 'to_pydatetime') else opens).astimezone(timezone.utc)
+        closes = (closes.to_pydatetime() if hasattr(closes, 'to_pydatetime') else closes).astimezone(timezone.utc)
+        if not closes > opens:
+            continue
+        local_day = opens.astimezone(NEW_YORK).date()
+        pre_start = datetime.combine(local_day, PRE_MARKET, tzinfo=NEW_YORK).astimezone(timezone.utc)
+        post_end = datetime.combine(local_day, POST_MARKET, tzinfo=NEW_YORK).astimezone(timezone.utc)
+        if pre_start < opens:
+            windows.append(SessionWindow(schema_version='1.0', session='pre_market', start=pre_start, end=opens))
+        windows.append(SessionWindow(schema_version='1.0', session='regular', start=opens, end=closes))
+        if closes < post_end:
+            windows.append(SessionWindow(schema_version='1.0', session='post_market', start=closes, end=post_end))
+    base_start = datetime.combine(start_day, time(0), tzinfo=timezone.utc)
+    base_end = datetime.combine(end_day + timedelta(days=1), time(0), tzinfo=timezone.utc)
+    coverage_start = min(base_start, windows[0].start) if windows else base_start
+    coverage_end = max(base_end, windows[-1].end) if windows else base_end
+    return CalendarSnapshot(
+        schema_version='1.0',
+        calendar_id=calendar_id,
+        version=version,
+        coverage_start=coverage_start,
+        coverage_end=coverage_end,
+        windows=tuple(windows),
+    )

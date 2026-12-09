@@ -5,7 +5,12 @@ import {
   fetchChartAnnotations,
   type ChartAnnotationsResponse,
   type Lens,
+  type SessionMode,
+  type VpWindow,
 } from '../../shared/transport/strategies';
+import { useI18n } from '../../shared/i18n/I18nContext';
+import type { ChartTimeframeMode } from '../cockpit/types';
+import type { ChartInteractionProps } from './chart-interactions';
 import { useMarketSubscription } from '../market/useMarketSubscription';
 import IndicatorOverlay from './IndicatorOverlay';
 import type { IndicatorLine } from './indicator-lines';
@@ -15,15 +20,19 @@ const ChartCanvas = lazy(() => import('./ChartCanvas'));
 const SwingChartCanvas = lazy(() => import('./SwingChartCanvas'));
 const TIMEFRAME = { count: 1, unit: 'minute' as const };
 
-export type ChartTimeframeMode = '1m' | '1day' | '1week';
+export type { ChartTimeframeMode } from '../cockpit/types';
 
-const TIMEFRAME_TABS: ReadonlyArray<{ id: ChartTimeframeMode; label: string }> = [
-  { id: '1m', label: '1m 分K' },
-  { id: '1day', label: 'D 日K' },
-  { id: '1week', label: 'W 週K' },
-];
+const QUICK_FRAMES = ['1m', '5min', '15min', '1hour', '4hour', '1day', '1week'] as const;
+const INTRADAY_FRAMES = [
+  '1min', '2min', '3min', '5min', '10min', '15min', '20min', '30min', '45min',
+  '60min', '1hour', '2hour', '3hour', '4hour',
+] as const;
 
-export interface ChartPanelProps {
+type HistoricalResult =
+  | { key: string; data: ChartAnnotationsResponse }
+  | { key: string; error: string };
+
+export interface ChartPanelProps extends ChartInteractionProps {
   instrumentId: string;
   symbol?: string;
   hidden?: boolean;
@@ -55,27 +64,39 @@ export default function ChartPanel({
   positionOverlay = null,
   inspectorCollapsed,
   onToggleInspector,
+  sessionMode: controlledSessionMode,
+  onSessionModeChange,
+  vpWindow: controlledVpWindow,
+  onVpWindowChange,
+  ...interactions
 }: ChartPanelProps) {
   const session = useServerSession();
+  const { msg } = useI18n();
   const [internalTimeframe, setInternalTimeframe] = useState<ChartTimeframeMode>('1m');
   const [internalLens, setInternalLens] = useState<Lens>('jlaw_vcp');
-  const [internalSwingData, setInternalSwingData] = useState<ChartAnnotationsResponse | null>(null);
-  const [internalSwingLoading, setInternalSwingLoading] = useState(false);
-  const [internalSwingError, setInternalSwingError] = useState('');
+  const [internalSessionMode, setInternalSessionMode] = useState<SessionMode>('23h');
+  const [internalVpWindow, setInternalVpWindow] = useState<VpWindow>();
+  const [historicalResult, setHistoricalResult] = useState<HistoricalResult | null>(null);
 
   const activeTimeframe = controlledTimeframe ?? internalTimeframe;
   const setTimeframe = onTimeframeChange ?? setInternalTimeframe;
   const activeLens = controlledLens ?? internalLens;
   const setLens = onLensChange ?? setInternalLens;
-
-  const isSwingMode = activeTimeframe === '1day' || activeTimeframe === '1week';
+  const sessionMode = controlledSessionMode ?? internalSessionMode;
+  const vpWindow = controlledVpWindow ?? internalVpWindow ?? 60;
+  const isHistorical = activeTimeframe !== '1m';
+  const isIntraday = isHistorical && activeTimeframe !== '1day' && activeTimeframe !== '1week';
   const paired = session.mode === 'server' && session.status === 'paired';
   const normalizedSymbol = symbol?.trim().toUpperCase() ?? '';
-  const isControlledSwing = controlledSwingData !== undefined || controlledSwingLoading !== undefined;
+  // Parents that pass controlled swingData/swingLoading own historical fetches
+  // across daily, weekly, and intraday timeframes (including session_mode/vp_window).
+  const useParentData =
+    controlledSwingData !== undefined || controlledSwingLoading !== undefined;
+  const fetchHistorical = isHistorical && !useParentData && paired && Boolean(normalizedSymbol);
+  const requestKey = JSON.stringify([normalizedSymbol, activeLens, activeTimeframe, sessionMode, vpWindow]);
 
-  // Keep 1m subscription active when in 1m mode (default).
   const keys: SubscriptionKey[] =
-    hidden || isSwingMode
+    hidden || isHistorical
       ? []
       : [{ instrument_id: instrumentId, channel: 'bar', timeframe: TIMEFRAME }];
   const market = useMarketSubscription(keys);
@@ -88,57 +109,74 @@ export default function ChartPanel({
     [snapshot?.bars],
   );
 
-  // Standalone fallback fetch when ChartPanel is used without parent-managed swing data.
   useEffect(() => {
-    if (isControlledSwing || !isSwingMode || !paired || !normalizedSymbol) {
-      return;
-    }
+    if (!fetchHistorical) return;
     const controller = new AbortController();
-    setInternalSwingLoading(true);
-    setInternalSwingError('');
+    setHistoricalResult(null);
     fetchChartAnnotations(
       normalizedSymbol,
-      { lens: activeLens, timeframe: activeTimeframe, limit: 180 },
+      { lens: activeLens, timeframe: activeTimeframe, limit: 180, session_mode: sessionMode, vp_window: vpWindow },
       controller.signal,
     )
-      .then((response) => {
-        if (!controller.signal.aborted) {
-          setInternalSwingData(response);
-          setInternalSwingLoading(false);
-        }
+      .then((data) => {
+        if (!controller.signal.aborted) setHistoricalResult({ key: requestKey, data });
       })
       .catch((failure: unknown) => {
         if (!controller.signal.aborted) {
-          setInternalSwingData(null);
-          setInternalSwingError(
-            failure instanceof Error ? failure.message : '本機日／週線因果資料暫時無法讀取',
-          );
-          setInternalSwingLoading(false);
+          setHistoricalResult({ key: requestKey, error: failure instanceof Error ? failure.message : '' });
         }
       });
     return () => controller.abort();
-  }, [isControlledSwing, isSwingMode, paired, normalizedSymbol, activeLens, activeTimeframe]);
+  }, [fetchHistorical, requestKey, normalizedSymbol, activeLens, activeTimeframe, sessionMode, vpWindow]);
 
-  const swingData = isControlledSwing ? (controlledSwingData ?? null) : internalSwingData;
-  const swingLoading = isControlledSwing ? Boolean(controlledSwingLoading) : internalSwingLoading;
-  const swingError = isControlledSwing ? (controlledSwingError ?? '') : internalSwingError;
+  const activeResult = historicalResult?.key === requestKey ? historicalResult : null;
+  const fallbackError = msg('本機日／週線因果資料暫時無法讀取', 'Local chart data is temporarily unavailable');
+  const swingData = useParentData ? controlledSwingData ?? null :
+    activeResult && 'data' in activeResult ? activeResult.data : null;
+  const swingLoading = useParentData ? Boolean(controlledSwingLoading) : fetchHistorical && !activeResult;
+  const swingError = useParentData ? controlledSwingError ?? '' :
+    activeResult && 'error' in activeResult ? activeResult.error || fallbackError : '';
+
+  function timeframeLabel(frame: ChartTimeframeMode): string {
+    switch (frame) {
+      case '1m': return msg('1m 即時K', '1m Live');
+      case '1day': return msg('D 日K', 'D Daily');
+      case '1week': return msg('W 週K', 'W Weekly');
+      default: return frame.replace('min', 'm').replace('hour', 'H');
+    }
+  }
 
   return (
     <div className="chart-content">
       <div className="chart-mode-bar">
-        <div className="timeframe-segments" role="group" aria-label="K 線時框">
-          {TIMEFRAME_TABS.map((tab) => (
+        <div className="timeframe-segments" role="group" aria-label={msg('K 線時框', 'Chart timeframe')} style={{ flexWrap: 'wrap' }}>
+          {QUICK_FRAMES.map((frame) => (
             <button
-              key={tab.id}
+              key={frame}
               type="button"
-              className={`timeframe-btn ${activeTimeframe === tab.id ? 'active' : ''}`}
-              aria-pressed={activeTimeframe === tab.id}
-              data-testid={`tf-${tab.id}`}
-              onClick={() => setTimeframe(tab.id)}
+              className={`timeframe-btn ${activeTimeframe === frame ? 'active' : ''}`}
+              aria-pressed={activeTimeframe === frame}
+              data-testid={`tf-${frame}`}
+              onClick={() => setTimeframe(frame)}
             >
-              {tab.label}
+              {timeframeLabel(frame)}
             </button>
           ))}
+          <select
+            className="ctrl-select"
+            aria-label={msg('更多盤中時框', 'More intraday timeframes')}
+            data-testid="tf-intraday-more"
+            value={isIntraday ? activeTimeframe : ''}
+            onChange={(event) => {
+              const frame = INTRADAY_FRAMES.find((value) => value === event.target.value);
+              if (frame) setTimeframe(frame);
+            }}
+          >
+            <option value="" disabled>{msg('更多', 'More')}</option>
+            {INTRADAY_FRAMES.map((frame) => (
+              <option key={frame} value={frame}>{timeframeLabel(frame)}</option>
+            ))}
+          </select>
         </div>
         {onToggleInspector && (
           <button
@@ -148,12 +186,12 @@ export default function ChartPanel({
             data-testid="inspector-collapse-toggle"
             onClick={onToggleInspector}
           >
-            {inspectorCollapsed ? '展開側欄' : '收合側欄'}
+            {inspectorCollapsed ? msg('展開側欄', 'Expand inspector') : msg('收合側欄', 'Collapse inspector')}
           </button>
         )}
       </div>
 
-      {isSwingMode ? (
+      {isHistorical ? (
         !paired || market.demo ? (
           <div
             role="status"
@@ -161,16 +199,32 @@ export default function ChartPanel({
             data-testid="swing-chart-unpaired"
           >
             <div>
-              <strong>日／週線波段圖表需要本機登入連線</strong>
+              <strong>{isIntraday
+                ? msg('盤中圖表需要本機登入連線', 'Sign in to the local desk for intraday charts')
+                : msg('日／週線波段圖表需要本機登入連線', 'Sign in to the local desk for daily and weekly charts')}</strong>
               <p>
-                需連線已登入工作台以讀取本機日／週線因果資料；示範模式不合成日線或週線 K 棒。
+                {isIntraday
+                  ? msg('需連線已登入工作台以讀取真實盤中 K 線。', 'Sign in to the local desk to load source-backed intraday candles.')
+                  : msg('需連線已登入工作台以讀取本機日／週線因果資料；示範模式不合成日線或週線 K 棒。',
+                    'Sign in to the local desk to load source-backed daily or weekly candles.')}
               </p>
             </div>
           </div>
         ) : (
-          <Suspense fallback={<p role="status" className="tiny">載入波段圖表…</p>}>
+          <Suspense fallback={<p role="status" className="tiny">{msg('載入波段圖表…', 'Loading chart…')}</p>}>
             <SwingChartCanvas
+              {...interactions}
               symbol={normalizedSymbol || instrumentId}
+              sessionMode={sessionMode}
+              onSessionModeChange={(next) => {
+                if (controlledSessionMode === undefined) setInternalSessionMode(next);
+                onSessionModeChange?.(next);
+              }}
+              vpWindow={vpWindow}
+              onVpWindowChange={(next) => {
+                if (controlledVpWindow === undefined) setInternalVpWindow(next);
+                onVpWindowChange?.(next);
+              }}
               timeframe={activeTimeframe}
               lens={activeLens}
               onLensChange={setLens}
@@ -184,32 +238,32 @@ export default function ChartPanel({
       ) : (
         <>
           {market.demo && bars.length > 0 && (
-            <p className="chart-label">合成 K 線示範 · 非市場歷史資料</p>
+            <p className="chart-label">{msg('合成 K 線示範 · 非市場歷史資料', 'Synthetic candles · Demo data')}</p>
           )}
-          {stale && <p className="chart-label">離線情境 · 僅保留最後示範資料</p>}
+          {stale && <p className="chart-label">{msg('離線情境 · 僅保留最後示範資料', 'Offline · Last available demo data')}</p>}
           {!market.demo && (
             <p className="chart-label">
               <span>
-                K 線通道：
+                {msg('K 線通道：', 'Candle feed: ')}
                 {market.error
-                  ? '未接入／未獲授權'
+                  ? msg('未接入／未獲授權', 'Unavailable or unauthorized')
                   : market.streamStatus === 'connected'
-                    ? '已連線'
+                    ? msg('已連線', 'Connected')
                     : market.streamStatus === 'needs_pair'
-                      ? '等待登入'
-                      : '連線未確認'}{' '}
-                · 缺口：
+                      ? msg('等待登入', 'Awaiting sign-in')
+                      : msg('連線未確認', 'Connection unconfirmed')}{' '}
+                · {msg('缺口：', 'Gap: ')}
                 {snapshot?.gap || snapshot?.health.gap_pending
-                  ? '未補齊'
+                  ? msg('未補齊', 'Pending')
                   : snapshot
-                    ? '未記錄'
-                    : '未知'}
+                    ? msg('未記錄', 'None recorded')
+                    : msg('未知', 'Unknown')}
               </span>
             </p>
           )}
 
           {bars.length > 0 ? (
-            <Suspense fallback={<p role="status" className="tiny">載入圖表…</p>}>
+            <Suspense fallback={<p role="status" className="tiny">{msg('載入圖表…', 'Loading chart…')}</p>}>
               <ChartCanvas
                 key={`${instrumentId}:${market.resetId}:${snapshot?.health.source}`}
                 bars={bars}
@@ -223,16 +277,16 @@ export default function ChartPanel({
             </Suspense>
           ) : (
             <div className="empty chart-placeholder">
-              <strong>尚無可靠 K 線資料</strong>
+              <strong>{msg('尚無可靠 K 線資料', 'Reliable candles are unavailable')}</strong>
               <p>
                 {market.error
-                  ? '此週期尚未接入、未獲授權或資料驗證失敗。'
-                  : '沒有具來源的 bar，圖表保持空白。'}{' '}
-                不用 quote 拼 K 線或成交量。
+                  ? msg('此週期尚未接入、未獲授權或資料驗證失敗。', 'This timeframe is unavailable, unauthorized, or failed validation.')
+                  : msg('沒有具來源的 bar，圖表保持空白。', 'The chart is empty while source-backed bars are unavailable.')}{' '}
+                {msg('不用 quote 拼 K 線或成交量。', 'Candles and volume require bar data.')}
               </p>
               {market.loading && !hidden && (
                 <p role="status" className="tiny">
-                  等待 K 線資料…
+                  {msg('等待 K 線資料…', 'Waiting for candles…')}
                 </p>
               )}
             </div>
@@ -248,11 +302,11 @@ export default function ChartPanel({
 
           {bars.length > 0 && (
             <p className="chart-attribution tiny">
-              圖表：
+              {msg('圖表：', 'Chart: ')}
               <a
                 href="https://www.tradingview.com/"
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
               >
                 TradingView Lightweight Charts™
               </a>{' '}

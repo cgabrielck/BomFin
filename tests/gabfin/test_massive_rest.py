@@ -94,3 +94,29 @@ def test_initial_absolute_urls_are_rejected_before_transport():
     client = rest.MassiveRestClient(config(), transport=lambda request: pytest.fail('transport called'))
     with pytest.raises(rest.MassiveRestError, match='invalid_path'):
         client.get('https://elsewhere.example.test/data')
+
+
+def test_get_max_attempts_caps_503_retries():
+    rest = module()
+    calls = []
+
+    def transport(request):
+        calls.append(request)
+        return rest.Response(503, {})
+
+    client = rest.MassiveRestClient(config(), transport=transport, sleeper=lambda _: None)
+    with pytest.raises(rest.MassiveRestError) as caught_1:
+        client.get('/v3/snapshot/options/SPY', max_attempts=1)
+    assert caught_1.value.status == 503
+    assert len(calls) == 1
+    assert client.stats['requests'] == 1
+
+    with pytest.raises(rest.MassiveRestError) as caught_2:
+        client.get('/v3/snapshot/options/SPY', max_attempts=2)
+    assert caught_2.value.status == 503
+    assert len(calls) == 3
+    assert client.stats['requests'] == 3
+
+    for bad in (0, -1, True):
+        with pytest.raises(ValueError):
+            client.get('/v3/snapshot/options/SPY', max_attempts=bad)

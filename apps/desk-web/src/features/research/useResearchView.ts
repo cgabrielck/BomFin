@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useI18n, type Lang } from '../../shared/i18n/I18nContext';
+import { zhTW } from '../../shared/i18n/zh-TW';
+import { messageFor, researchMessages } from './reportPresentation';
 import {
   ResearchInvalid,
   ResearchMissing,
@@ -32,6 +35,16 @@ export type ResearchPhase =
   | { phase: 'ready'; status: ResearchStatus }
   | { phase: 'refused'; message: string }
   | { phase: 'unavailable'; message: string };
+
+type PhaseError = 'refused' | 'unavailable';
+type PhaseState =
+  | Exclude<ResearchPhase, { phase: PhaseError }>
+  | { phase: PhaseError; problem: ResearchProblem };
+
+interface ResearchProblem {
+  key: keyof typeof zhTW.research.problem;
+  detail?: string;
+}
 
 /** How often a running job is asked about itself. */
 const POLL_INTERVAL_MS = 1500;
@@ -77,12 +90,14 @@ export function useResearchView(
   enabled: boolean,
   instrumentId: string | null,
   onSessionRequired: () => void,
+  awaitingInstrument = false,
 ): ResearchView {
-  const [phase, setPhase] = useState<ResearchPhase>({ phase: 'idle' });
+  const { lang } = useI18n();
+  const [phase, setPhase] = useState<PhaseState>({ phase: 'idle' });
   const [jobs, setJobs] = useState<ResearchJob[]>([]);
   const [active, setActive] = useState<ResearchJobDetail | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<ResearchProblem | null>(null);
   const [watched, setWatched] = useState<string | null>(null);
   const generation = useRef(0);
   const expire = useRef(onSessionRequired);
@@ -131,12 +146,12 @@ export function useResearchView(
     setActive(null);
     setWatched(null);
     setProblem(null);
-  }, [instrumentId]);
+  }, [instrumentId, awaitingInstrument]);
 
   // The job being watched is polled until it settles. The poll is
   // abandoned when the question changes or the session goes away.
   useEffect(() => {
-    if (!watched || !enabled) return;
+    if (!watched || !enabled || awaitingInstrument) return;
     const controller = new AbortController();
     const current = ++generation.current;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -168,7 +183,7 @@ export function useResearchView(
           detail.status === 'running'
         ) {
           if (Date.now() - started > POLL_DEADLINE_MS) {
-            setProblem('研究工作仍在進行，但已停止自動更新；請重新整理。');
+            setProblem({ key: 'pollTimeout' });
             return;
           }
           timer = setTimeout(() => void poll(), POLL_INTERVAL_MS);
@@ -180,15 +195,7 @@ export function useResearchView(
           expire.current();
           return;
         }
-        setProblem(
-          error instanceof ResearchUnavailable
-            ? error.message
-            : error instanceof ResearchMissing
-              ? '研究工作已不存在'
-              : error instanceof ResearchInvalid
-                ? error.message
-                : '研究工作無法讀取',
-        );
+        setProblem(requestProblem(error, 'readFailed', 'jobMissing'));
       }
     };
     void poll();
@@ -198,7 +205,7 @@ export function useResearchView(
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [watched, enabled, expire]);
+  }, [watched, enabled, awaitingInstrument, expire]);
 
   const start = useCallback(
     async (target: string, role: ResearchRole | null) => {
@@ -221,9 +228,7 @@ export function useResearchView(
           expire.current();
           return;
         }
-        if (error instanceof ResearchUnavailable) setProblem(error.message);
-        else if (error instanceof ResearchInvalid) setProblem(error.message);
-        else setProblem('研究工作無法建立');
+        setProblem(requestProblem(error, 'createFailed', 'createFailed'));
       } finally {
         if (current === generation.current) setSubmitting(false);
       }
@@ -242,133 +247,99 @@ export function useResearchView(
     setProblem(null);
   }, []);
 
-  // Open the newest successful report for this instrument without starting
-  // another paid job. A manual selection remains selected until reset.
+  // Open the newest successful report in the current scope.
+  const latest = awaitingInstrument ? undefined : jobs.find((job) =>
+    job.status === 'completed' && matchesInstrument(job, instrumentId),
+  );
   useEffect(() => {
-    if (!enabled || !instrumentId || watched || active) return;
-    const latest = jobs.find(job => job.status === 'completed'
-      && (!instrumentId || !job.instrument_id || job.instrument_id === instrumentId));
-    if (latest) setWatched(latest.job_id);
-  }, [enabled, instrumentId, jobs, watched, active]);
+    if (enabled && !watched && !active && latest) setWatched(latest.job_id);
+  }, [enabled, latest, watched, active]);
 
   return {
-    phase,
+    phase: 'problem' in phase
+      ? { phase: phase.phase, message: problemText(phase.problem, lang) }
+      : phase,
     loading: phase.phase === 'loading',
-    jobs: jobs.filter(job => !instrumentId || !job.instrument_id || job.instrument_id === instrumentId),
-    active,
+    jobs: awaitingInstrument ? [] : jobs.filter((job) => matchesInstrument(job, instrumentId)),
+    active: !awaitingInstrument && active && matchesInstrument(active, instrumentId) ? active : null,
     submitting,
-    problem,
+    problem: problem ? problemText(problem, lang) : null,
     start,
     watch,
     reset,
   };
 }
 
-/**
- * Turn a failure into a phase.
- *
- * A refusal is not a research failure: the session authority decided
- * it, so the desk treats it as an expiry and the reader is told the
- * session may be gone.
- */
-function refusal(
-  error: unknown,
-  onSessionRequired: () => void,
-): ResearchPhase {
+function matchesInstrument(job: ResearchJob, instrumentId: string | null): boolean {
+  return !instrumentId || !job.instrument_id || job.instrument_id === instrumentId;
+}
+
+/** Session refusals follow the desk's expiry path. */
+function refusal(error: unknown, onSessionRequired: () => void): PhaseState {
   if (error instanceof ResearchSessionRequired) {
     onSessionRequired();
-    return { phase: 'refused', message: error.message };
+    return { phase: 'refused', problem: { key: 'refused', detail: error.message } };
   }
+  return { phase: 'unavailable', problem: requestProblem(error, 'unavailable', 'phaseMissing') };
+}
+
+function requestProblem(
+  error: unknown,
+  fallback: ResearchProblem['key'],
+  missing: ResearchProblem['key'],
+): ResearchProblem {
   if (error instanceof ResearchUnavailable)
-    return { phase: 'unavailable', message: error.message };
-  if (error instanceof ResearchMissing)
-    return { phase: 'unavailable', message: '研究工作不存在' };
+    return { key: 'unavailable', detail: error.message };
   if (error instanceof ResearchInvalid)
-    return { phase: 'unavailable', message: error.message };
-  return { phase: 'unavailable', message: '研究服務暫時不可用' };
+    return { key: 'rejected', detail: error.message };
+  return { key: error instanceof ResearchMissing ? missing : fallback };
 }
 
-/** The label a job status reads as. */
-export function statusLabel(status: ResearchJobStatus): string {
-  switch (status) {
-    case 'queued':
-      return '排隊中';
-    case 'running':
-      return '執行中';
-    case 'completed':
-      return '已完成';
-    case 'failed':
-      return '失敗';
-  }
+function localizedServerDetail(detail: string, lang: Lang): string | undefined {
+  if (lang === 'zh-TW') return detail;
+  const messages = researchMessages(lang);
+  const translation = Object.keys(messages.serverMessage).find((key) =>
+    messageFor(zhTW.research.serverMessage, key) === detail,
+  );
+  if (translation) return messageFor(messages.serverMessage, translation);
+  return /\p{Script=Han}/u.test(detail) ? undefined : detail;
 }
 
-/** The label a role reads as. */
-export function roleLabel(role: ResearchRole | null): string {
-  switch (role) {
-    case 'discovery':
-      return '探索';
-    case 'technical':
-      return '技術';
-    case 'portfolio':
-      return '投資組合';
-    default:
-      return '全流程';
-  }
+function problemText(problem: ResearchProblem, lang: Lang): string {
+  const fallback = researchMessages(lang).problem[problem.key];
+  return problem.detail ? localizedServerDetail(problem.detail, lang) ?? fallback : fallback;
 }
 
-/**
- * Why the research plane cannot run, in the reader's words.
- *
- * The server sends a stable reason token. A token is not an
- * explanation: `budget_not_configured` tells a reader nothing they can
- * act on, and it says nothing about whether the model itself is set.
- * Each token therefore maps to a sentence that names the piece that is
- * actually missing.
- *
- * The distinction that matters most: a budget refusal means the model
- * *is* configured and an owner has not approved a spend cap. Reporting
- * that as "the AI is not configured" blames the wrong thing and hides
- * the one action that would fix it. An unknown token is shown as
- * itself rather than guessed at.
- */
-export function unconfiguredReasonText(reason: string | null): string {
-  switch (reason) {
-    case 'budget_not_configured':
-      return '研究模型已設定，但尚未設定模型預算授權，因此不會呼叫模型。';
-    case 'cap_not_configured':
-      return '研究模型已設定，但尚未批准每月預算上限，因此不會呼叫模型。';
-    case 'price_unknown':
-      return '研究模型已設定，但價格表未涵蓋這個模型，因此不會呼叫模型。';
-    case 'model_not_configured':
-      return '尚未設定研究模型的供應商，現在無法執行研究。';
-    case 'capture_not_configured':
-      return '研究模型已設定，但缺少行情與歷史資料來源，因此無法產生快照。';
-    case 'no_instruments':
-      return '目前沒有可研究的標的，先選一檔股票才能發起研究。';
-    default:
-      return reason
-        ? `研究服務尚未就緒（原因：${reason}）。`
-        : '伺服器沒有設定研究模型，現在無法執行研究。';
-  }
+export function statusLabel(status: ResearchJobStatus, lang: Lang = 'zh-TW'): string {
+  return researchMessages(lang).status[status];
 }
 
-/**
- * The short label the readiness badge shows.
- *
- * A budget refusal is deliberately *not* reported as "AI 未配置": the
- * model is set, and the badge would be describing the wrong thing.
- */
-export function unconfiguredBadgeText(reason: string | null): string {
+export function roleLabel(role: ResearchRole | null, lang: Lang = 'zh-TW'): string {
+  return messageFor(researchMessages(lang).role, role ?? '') ?? researchMessages(lang).role.all;
+}
+
+export function unconfiguredReasonText(reason: string | null, lang: Lang = 'zh-TW'): string {
+  const messages = researchMessages(lang).setupReason;
+  if (!reason) return messages.noReason;
+  const knownReason = messageFor(messages, reason);
+  if (knownReason) return knownReason;
+  const detail = localizedServerDetail(reason, lang);
+  return detail ? messages.unknown.replace('{reason}', () => detail) : messages.unreported;
+}
+
+/** Budget refusals have their own badge even when the model is configured. */
+export function unconfiguredBadgeText(reason: string | null, lang: Lang = 'zh-TW'): string {
+  const messages = researchMessages(lang).setupBadge;
   switch (reason) {
     case 'budget_not_configured':
     case 'cap_not_configured':
     case 'price_unknown':
-      return '預算未批准';
+      return messages.budget;
     case 'capture_not_configured':
-      return '資料來源未接通';
+      return messages.capture;
     case 'no_instruments':
-      return '沒有可研究標的';
+      return messages.instruments;
     default:
-      return 'AI 未配置';
+      return messages.model;
   }
 }

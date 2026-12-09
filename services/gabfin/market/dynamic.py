@@ -74,6 +74,7 @@ class DynamicSubscriptions:
                  quota: Callable[[], QuotaSnapshot],
                  session: Callable[[], str],
                  supported=(), max_snapshot_age: timedelta = timedelta(minutes=3),
+                 derived_keys: Callable[[tuple[SubscriptionKey, ...]], tuple[SubscriptionKey, ...]] | None = None,
                  clock=lambda: datetime.now(timezone.utc)):
         self._owner = owner
         self._registry = registry
@@ -83,6 +84,7 @@ class DynamicSubscriptions:
         self._session = session
         self._supported = tuple(supported)
         self._max_snapshot_age = max_snapshot_age
+        self._derived_keys = derived_keys
         self._clock = clock
         self._book = DemandBook()
         self._last_plan: SubscriptionSchedule | None = None
@@ -363,14 +365,20 @@ class DynamicSubscriptions:
     def publish(self, gateway) -> tuple[SubscriptionKey, ...]:
         """Tell the read surface which keys the owner actually holds.
 
-        Only the owner's own keys are published. A key the owner does
-        not hold is never readable, and a key the owner released is
+        Only the owner's own keys (and any keys deterministically derived
+        from them, such as trade-built bars) are published. A key the owner
+        does not hold is never readable, and a key the owner released is
         withdrawn from the read surface.
         """
         owned = self._owner.owned_keys
-        owned_identities = {key.identity for key in owned}
+        derived = tuple(self._derived_keys(owned)) if self._derived_keys is not None else ()
+        by_identity = {}
+        for key in (*owned, *derived):
+            by_identity.setdefault(key.identity, key)
+        published = tuple(by_identity.values())
+        published_identities = set(by_identity)
         for identity in list(gateway.registered):
-            if identity not in owned_identities:
+            if identity not in published_identities:
                 gateway.unregister_keys([gateway.registered[identity]])
-        gateway.register_keys(owned)
+        gateway.register_keys(published)
         return owned

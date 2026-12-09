@@ -12,9 +12,11 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import json
 from pathlib import Path
+import re
 from time import monotonic
 from typing import Any, TypedDict
 from uuid import UUID
@@ -35,6 +37,7 @@ class ModelRequest:
     user: str
     max_output_tokens: int
     max_input_tokens: int = 20000
+    images: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,63 @@ class ModelReply:
 
 class ToolDenied(PermissionError):
     pass
+
+
+_LONG_DECIMAL_RE = re.compile(r'^-?[0-9]+\.[0-9]{5,}(?:[eE][+-]?[0-9]+)?$')
+
+
+def _format_compact_decimal(text: str) -> str:
+    if not _LONG_DECIMAL_RE.fullmatch(text):
+        return text
+    try:
+        num = Decimal(text)
+    except InvalidOperation:
+        return text
+    if not num.is_finite():
+        return text
+    if num == 0:
+        return '0'
+    if abs(num) < Decimal('0.01'):
+        rendered = format(num, '.4g')
+        if 'e' not in rendered and 'E' not in rendered and '.' in rendered:
+            rendered = rendered.rstrip('0').rstrip('.')
+        return rendered
+    try:
+        quantized = num.quantize(Decimal('0.0001'), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return text
+    return format(quantized, 'f').rstrip('0').rstrip('.')
+
+
+def _compact_prompt_numbers(value: Any) -> Any:
+    if isinstance(value, str):
+        return _format_compact_decimal(value)
+    if isinstance(value, (list, tuple)):
+        return [_compact_prompt_numbers(item) for item in value]
+    if isinstance(value, Mapping):
+        return {key: _compact_prompt_numbers(item) for key, item in value.items()}
+    return value
+
+
+def _position_sort_key(position: Any) -> tuple[int, Decimal]:
+    if isinstance(position, Mapping):
+        raw = position.get('market_value')
+        if raw is not None:
+            try:
+                val = Decimal(str(raw))
+                if val.is_finite():
+                    return (0, -abs(val))
+            except InvalidOperation:
+                pass
+    return (1, Decimal(0))
+
+
+def _sort_positions_by_value(account: Mapping[str, Any]) -> dict[str, Any]:
+    copied = dict(account)
+    positions = copied.get('positions')
+    if isinstance(positions, list) and positions:
+        copied['positions'] = sorted(positions, key=_position_sort_key)
+    return copied
 
 
 def research_cache_key(*, role: str, card_dump: dict, system: str, user: str,
@@ -125,15 +185,34 @@ class ResearchRuntime:
         # Separate role-local context: never pass another model's messages.
         keys = {'discovery': ('observations',), 'technical': ('bars', 'indicators'),
                 'portfolio': ('account', 'limits'), 'postmortem': ('outcomes', 'wiki')}[role]
+        optional_defaults = {
+            'discovery': {'market_breadth': None, 'news_digest': [], 'earnings_alert': None, 'instrument_metadata': None},
+            'technical': {'swing_analysis': None, 'volume_profile': None, 'quote': None,
+                          'news_digest': [], 'earnings_alert': None,
+                          'playbook_cards': [], 'instrument_metadata': None},
+            'portfolio': {'market_breadth': None, 'earnings_alert': None, 'playbook_cards': [], 'instrument_metadata': None},
+            'postmortem': {},
+        }[role]
         from gabfin.research.tools import model_context
-        context = model_context({key: payload['context'][key] for key in keys})
+        raw_role_context = {key: payload['context'][key] for key in (*keys, *optional_defaults)
+                            if key in payload['context']}
+        context = model_context(raw_role_context)
         quality = list(payload['data_quality'])
-        if role == 'technical' and context != {key: payload['context'][key] for key in keys}:
-            quality.append('model_history_windowed: latest 10 bars; latest indicator point; indicator values computed from full frozen history')
-        if role == 'discovery' and context != {key: payload['context'][key] for key in keys}:
-            quality.append('model_history_windowed: latest 12 published macro observations')
-        prompt_context = {**context, 'snapshot_id': str(snapshot), 'as_of': payload['as_of'],
+        if role == 'technical' and context != raw_role_context:
+            quality.append('model_history_windowed: latest 60 bars; latest 20 indicator points; indicator values computed from full frozen history')
+        if role == 'discovery' and context != raw_role_context:
+            quality.append('model_history_windowed: latest 40 published macro observations')
+        enriched = {
+            key: (context[key] if context.get(key) is not None else deepcopy(default))
+            for key, default in optional_defaults.items()
+        }
+        prompt_context = {**context, **enriched, 'snapshot_id': str(snapshot), 'as_of': payload['as_of'],
                           'data_quality': quality}
+        for compact_key in ('bars', 'indicators', 'swing_analysis', 'volume_profile', 'quote'):
+            if compact_key in prompt_context and prompt_context[compact_key] is not None:
+                prompt_context[compact_key] = _compact_prompt_numbers(prompt_context[compact_key])
+        if role == 'portfolio' and isinstance(prompt_context.get('account'), Mapping):
+            prompt_context['account'] = _sort_positions_by_value(prompt_context['account'])
         system = render_prompt(card, 'system', {
             'tools': card.tools, 'output_schema': json.dumps(self.output_schemas[role])})
         user = render_prompt(card, 'user', prompt_context)

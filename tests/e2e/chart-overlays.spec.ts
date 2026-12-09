@@ -469,6 +469,36 @@ async function setupCommonRoutes(
     }
     return route.fulfill({ json: mockDailyAnnotations(symbol, lens) });
   });
+  await page.route('**/v1/strategies/breadth', (route) =>
+    route.fulfill({
+      json: {
+        execution_authority: 'none',
+        cutoff_day: '2026-10-12',
+        track_a: {
+          SPY: {
+            close: '545.20',
+            sma50: '552.10',
+            sma200: '560.40',
+            above_sma50: false,
+            above_sma200: false,
+            sma50_slope_positive: false,
+          },
+        },
+        track_b: {
+          sectors: [],
+          sector_pct_above_sma50: '0.27',
+          sector_pct_above_sma200: '0.36',
+          reference_symbols: ['SPY', 'QQQ'],
+          reference_pct_above_sma50: '0.25',
+        },
+        regime: 'defensive',
+        exposure_cap: 25,
+        degraded: false,
+        missing_symbols: [],
+        coverage_ratio: '1.0',
+      },
+    }),
+  );
   await page.route('**/v1/strategies/triage', async (route) => {
     if (route.request().method() === 'GET') {
       return route.fulfill({

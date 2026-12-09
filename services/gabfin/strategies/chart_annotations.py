@@ -12,6 +12,7 @@ from gabfin.indicators.swing import (
 )
 from gabfin.strategies.swing_replay import Position, ReplayConfig, replay_equities
 from gabfin.strategies.swing_strategies import _stage2_checks, decide_entry, decide_exit
+from gabfin.strategies.volume_profile import PROFILE_SHARE_UNITS, _allocate_units, rolling_volume_profile
 
 LENS_STRATEGIES = {
     'jlaw_vcp': 'stage2_vcp_breakout',
@@ -22,7 +23,7 @@ LENS_STRATEGIES = {
 }
 SWING_TIMEFRAMES = frozenset({'1day', '1week'})
 INTRADAY_TIMEFRAMES = frozenset({'1min', '2min', '3min', '5min', '10min', '15min',
-                                '20min', '30min', '45min', '60min', '1hour', '2hour', '4hour'})
+                                '20min', '30min', '45min', '60min', '1hour', '2hour', '3hour', '4hour'})
 TIMEFRAMES = SWING_TIMEFRAMES | INTRADAY_TIMEFRAMES
 EARNINGS_NOTICE = '財報日未接入・下單前請核對'
 HOLDOUT_REPLAY_NOTICE = '最終保留區歷史訊號回放已遮蔽以維持 0 消耗'
@@ -33,8 +34,6 @@ PINE_CAVEAT = (
     'GabFin 的因果樞紐、成交量缺口、XNYS 完整週、型態與回放成交以本機結果為準。'
 )
 PROFILE_BUCKETS = 24
-# Fixed decimal shares with largest-remainder allocation sum to exactly one.
-PROFILE_SHARE_UNITS = 10 ** 12
 
 
 def _number(value: D | None) -> str | None:
@@ -63,15 +62,8 @@ def volume_profile(bars: Sequence[SwingBar], *, cutoff_day: date) -> list[dict]:
             index = min(PROFILE_BUCKETS - 1, int((typical_price(bar) - low) / step)) if step else 0
             if bar.volume is not None:
                 buckets[max(0, index)] += bar.volume
-        total = sum(map(Fraction, buckets))
-        poc = max(range(PROFILE_BUCKETS), key=buckets.__getitem__) if total else None
-        shares = [0] * PROFILE_BUCKETS
-        if total:
-            weights = [Fraction(volume) * PROFILE_SHARE_UNITS / total for volume in buckets]
-            shares = [int(weight) for weight in weights]
-            order = sorted(range(PROFILE_BUCKETS), key=lambda i: weights[i] - shares[i], reverse=True)
-            for i in order[:PROFILE_SHARE_UNITS - sum(shares)]:
-                shares[i] += 1
+        poc = max(range(PROFILE_BUCKETS), key=buckets.__getitem__) if any(buckets) else None
+        shares = _allocate_units([Fraction(volume) for volume in buckets], PROFILE_SHARE_UNITS)
         return [
             {'price_low': _number(low + i * step),
              'price_high': _number(high if i == PROFILE_BUCKETS - 1 else low + (i + 1) * step),
@@ -376,7 +368,10 @@ def _daily_view(symbol, lens, bars, points, sessions, limit, *, replay_end_befor
 def build_chart_annotations(symbol: str, bars: Sequence[SwingBar], spy_bars: Sequence[SwingBar] = (), *,
                             lens: str = 'jlaw_vcp', timeframe: str = '1day', limit: int = 180,
                             cutoff_day: date | None = None, replay_end_before: date | None = None,
-                            calendar=None) -> dict:
+                            calendar=None, vp_window: int | None = None,
+                            earnings_notice: str | None = None, earnings_event: dict | None = None,
+                            intraday_candles: Sequence[dict] | None = None,
+                            session_mode: str | None = None) -> dict:
     """Build a prefix-locked chart from finalized bars. The limit counts plotted bars."""
     if lens not in LENS_STRATEGIES or timeframe not in TIMEFRAMES or limit < 1:
         raise ValueError('Unknown chart lens, timeframe or invalid window limit')
@@ -384,8 +379,16 @@ def build_chart_annotations(symbol: str, bars: Sequence[SwingBar], spy_bars: Seq
     result = {'symbol': symbol, 'lens': lens, 'timeframe': timeframe, 'cutoff_day': _day(cutoff_day),
               'price_scale': None, 'supported_for_timeframe': supported, 'bars': [], 'warnings': [],
               'active_structure': None, 'historical_setups': [], 'overlays': {}, 'execution_authority': 'none'}
+    if earnings_event is not None:
+        result['earnings'] = earnings_event
     if not supported:
-        return result | {'warnings': [INTRADAY_NOTICE]}
+        result['warnings'] = [INTRADAY_NOTICE]
+        if intraday_candles is not None or session_mode is not None:
+            result['intraday_candles'] = list(intraday_candles) if intraday_candles is not None else []
+            result['session_mode'] = session_mode
+        return result
+    if vp_window not in (None, 60, 120):
+        raise ValueError('Chart volume profile window must be 60 or 120 sessions')
     bars = tuple(bar for bar in bars if cutoff_day is None or bar.day <= cutoff_day)
     if not bars and cutoff_day is None:
         return result | {'warnings': ['沒有已收盤日 K']}
@@ -403,7 +406,8 @@ def build_chart_annotations(symbol: str, bars: Sequence[SwingBar], spy_bars: Seq
     sessions = tuple(label.date() for label in calendar.sessions_in_range(first.day, last.day))
     if not {bar.day for bar in bars}.issubset(sessions):
         raise ValueError('Daily bar is outside the XNYS calendar')
-    result.update(cutoff_day=_day(last.day), price_scale=last.price_scale, warnings=[EARNINGS_NOTICE])
+    notice = EARNINGS_NOTICE if earnings_notice is None else earnings_notice
+    result.update(cutoff_day=_day(last.day), price_scale=last.price_scale, warnings=[notice])
     visible = bars[-limit:]
     with localcontext(SWING_CONTEXT):
         if timeframe == '1week':
@@ -450,8 +454,12 @@ def build_chart_annotations(symbol: str, bars: Sequence[SwingBar], spy_bars: Seq
                 symbol, lens, bars, points, sessions, limit, replay_end_before=replay_end_before,
             )
             result.update(active_structure=active, historical_setups=setups, overlays=overlays,
-                          warnings=[EARNINGS_NOTICE, *warnings])
-        result['overlays']['volume_profile'] = volume_profile(visible, cutoff_day=last.day)
+                          warnings=[notice, *warnings])
+        rolling = rolling_volume_profile(bars, cutoff_day=last.day, window_days=vp_window or 60)
+        result['overlays']['rolling_volume_profile'] = rolling
+        result['overlays']['volume_profile'] = (
+            volume_profile(visible, cutoff_day=last.day) if vp_window is None else rolling
+        )
     return result
 
 

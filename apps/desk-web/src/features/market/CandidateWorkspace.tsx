@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { fetchCandidateView, resolveSymbols } from '../../shared/transport/universe';
 import type { CandidateView, Resolution } from '../../shared/transport/universe';
+import { PreMarketRadarSection } from './PreMarketRadarSection';
 
 function statusMeta(row: Resolution): { label: string; tone: 'up' | 'gray' | 'amber' | 'down' } {
   if (row.status === 'resolved') return { label: '已註冊', tone: 'up' };
@@ -21,9 +22,11 @@ function statusMeta(row: Resolution): { label: string; tone: 'up' | 'gray' | 'am
 export default function CandidateWorkspace({
   paired,
   openResearch,
+  openChart,
 }: {
   paired: boolean;
   openResearch: (id: string, symbol: string) => void;
+  openChart?: (symbol: string) => void;
 }) {
   const [view, setView] = useState<CandidateView>({ candidates: [] });
   const candidates = view.candidates;
@@ -83,6 +86,8 @@ export default function CandidateWorkspace({
           <p>候選附來源及時間；清單解析不代表投資建議或已完成 AI 研究。</p>
         </div>
       </div>
+
+      <PreMarketRadarSection paired={paired} onOpenChart={(sym) => openChart?.(sym)} />
 
       {error && (
         <div role="alert" className="state-banner">

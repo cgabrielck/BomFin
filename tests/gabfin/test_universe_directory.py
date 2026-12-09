@@ -60,3 +60,59 @@ def test_batch_provider_error_does_not_erase_other_results():
     rows = resolve_batch('MSFT DENIED AAPL', lookup)
     assert [row['status'] for row in rows] == ['resolved', 'unavailable', 'resolved']
     assert rows[1]['reason'] == 'provider_unavailable'
+
+
+def test_provider_metadata_is_persisted_without_changing_identity(tmp_path):
+    from gabfin.universe.directory import InstrumentDirectory
+    from uuid import NAMESPACE_URL, uuid5
+
+    state = tmp_path / 'directory.sqlite'
+    fields = {
+        'primary_exchange': 'XNAS', 'sic_description': 'Services', 'sic_code': '7372',
+        'market_cap': 123456789, 'type': 'CS', 'currency_name': 'usd',
+        'list_date': '1986-03-13', 'description': 'x' * 600,
+    }
+    directory = InstrumentDirectory(state, lookup=lambda symbol: {
+        'ticker': symbol, 'name': 'Microsoft', 'market': 'stocks', 'locale': 'us',
+        'active': True, **fields, 'ignored': 'unrelated',
+    })
+    row = directory.resolve('MSFT')
+    assert row == {
+        'symbol': 'MSFT', 'instrument_id': str(uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:MSFT')),
+        'name': 'Microsoft', 'source': 'massive_reference', **fields, 'description': 'x' * 500,
+    }
+    assert InstrumentDirectory(state).resolve('MSFT') == row
+
+
+def test_refresh_backfills_seeded_row_and_preserves_identity_after_reopen(tmp_path):
+    from gabfin.universe.directory import InstrumentDirectory
+
+    state = tmp_path / 'directory.sqlite'
+    identity = uuid4()
+    records = {'ticker': 'AAPL', 'market': 'stocks', 'locale': 'us', 'active': True,
+               'currency_name': 'usd', 'primary_exchange': 'XNAS'}
+    directory = InstrumentDirectory(state, lookup=lambda symbol: records)
+    directory.seed('AAPL', identity)
+    original = directory.resolve('AAPL')
+
+    updated = directory.refresh_metadata('AAPL')
+    assert updated == {**original, 'currency_name': 'usd', 'primary_exchange': 'XNAS'}
+    assert InstrumentDirectory(state).by_id(identity) == updated
+
+    records.update(active=False, primary_exchange='XNYS')
+    assert directory.refresh_metadata('AAPL') is None
+    assert directory.resolve('AAPL') == updated
+    assert directory.refresh_metadata('MSFT') is None
+
+
+def test_provider_currency_accepts_case_insensitive_usd(tmp_path):
+    from gabfin.universe.directory import InstrumentDirectory
+
+    currency = ['USD']
+    directory = InstrumentDirectory(tmp_path / 'directory.sqlite', lookup=lambda symbol: {
+        'ticker': symbol, 'market': 'stocks', 'locale': 'us', 'active': True,
+        'currency_name': currency[0],
+    })
+    assert directory.resolve('AAPL')['symbol'] == 'AAPL'
+    currency[0] = 'GBP'
+    assert directory.resolve('MSFT') is None

@@ -34,6 +34,7 @@ class MassiveWebSocket:
         self._control = asyncio.Lock()
         self._ack = None
         self._awaited = set()
+        self._unconfirmed = set()
         self._terminal = None
         self._ended = asyncio.Event()
         self.closed = False
@@ -86,22 +87,27 @@ class MassiveWebSocket:
                     if not isinstance(item, dict):
                         continue
                     status, message = item.get('status'), str(item.get('message', '')).lower()
-                    if status in ('error', 'auth_failed', 'not_authorized'):
-                        if self._ack is not None and not self._ack.done():
-                            self._ack.set_result('subscription_rejected')
-                        else:
+                    if status == 'auth_failed':
+                        self._fail('provider_rejected')
+                        return
+                    if status in ('error', 'not_authorized'):
+                        if self._unconfirmed or self._ack is None or self._ack.done():
                             self._fail('provider_rejected')
                             return
-                    elif (self._ack is not None and not self._ack.done()
-                          and status in ('ok', 'success')
-                          and (message == 'subscribed' or message.startswith('subscribed to:'))):
-                        if message == 'subscribed':
-                            self._ack.set_result(None)
-                        else:
-                            confirmed = {part.strip().upper() for part in message.split(':', 1)[1].split(',')}
+                        self._ack.set_result('subscription_rejected')
+                    elif status in ('ok', 'success') and message.startswith('subscribed to:'):
+                        confirmed = {part.strip().upper() for part in message.split(':', 1)[1].split(',')}
+                        self._unconfirmed -= confirmed
+                        if self._ack is not None and not self._ack.done():
                             self._awaited -= confirmed
                             if not self._awaited:
                                 self._ack.set_result(None)
+                    elif (self._ack is not None and not self._ack.done()
+                          and status in ('ok', 'success')
+                          and message in ('subscribed', 'subscription accepted')):
+                        if message == 'subscription accepted':
+                            self._unconfirmed.update(self._awaited)
+                        self._ack.set_result(None)
         except asyncio.CancelledError:
             raise
         except asyncio.QueueFull:
@@ -127,21 +133,21 @@ class MassiveWebSocket:
         if any(not isinstance(item, str) or not _PARAMETER.fullmatch(item) for item in parameters):
             raise ValueError('Invalid Massive subscription parameter')
         async with self._control:
+            if self._socket is None or self._terminal:
+                raise MassiveWebSocketError(self._terminal or 'not_connected')
             added = set(parameters) - self._parameters
             if len(self._parameters | added) > self._config.max_subscriptions:
                 raise ValueError('Massive subscription capacity exceeded')
             if not added:
                 return
-            if self._socket is None or self._terminal:
-                raise MassiveWebSocketError(self._terminal or 'not_connected')
             self._awaited = set(added)
             self._ack = asyncio.get_running_loop().create_future()
             try:
                 await self._socket.send(json.dumps({'action': 'subscribe', 'params': ','.join(sorted(added))}))
                 async with asyncio.timeout(10):
                     reason = await self._ack
-                if reason:
-                    raise MassiveWebSocketError(reason)
+                if reason or self._terminal:
+                    raise MassiveWebSocketError(reason or self._terminal)
                 self._parameters.update(added)
             except (asyncio.CancelledError, TimeoutError):
                 # A late ACK must never be attributed to the next command.

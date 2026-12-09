@@ -30,7 +30,7 @@ def strategy_artifact():
 
 def compose_orb_paper(*,store,governance,policy,approval_lookup,basis,state,broker,
                       account_id,broker_account_id,owner,session_id,instrument,clock,
-                      market_adapter,market_source,desk_bridge):
+                      market_adapter,market_source,desk_bridge,instrument_lookup=None):
     now=clock()
     config=getattr(broker,'config',None)
     if not isinstance(config,PaperConfig):raise ValueError('paper_broker_required')
@@ -66,7 +66,7 @@ def compose_orb_paper(*,store,governance,policy,approval_lookup,basis,state,brok
         return 'regular' if bounds and bounds[0]<=at<bounds[1] else 'unknown'
     rt=compose_paper_runtime(store=store,risk=risk,clock=clock,governance=governance,broker=broker,
         account_id=account_id,broker_account_id=broker_account_id,session_id=session_id,owner=owner,
-        instrument_lookup=lambda symbol:instrument if symbol=='SPY' else None,
+        instrument_lookup=instrument_lookup or (lambda symbol:instrument if symbol=='SPY' else None),
         quote_source=quotes,session_source=session,entry_source=lambda:[],max_quote_age=timedelta(seconds=2),
         desk_bridge=desk_bridge,desk_owner_id=governance.owner_id)
     builder=ORBContextBuilder(engine=rt.engine,basis=basis,broker_account_id=broker_account_id,

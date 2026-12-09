@@ -464,6 +464,7 @@ def test_the_status_route_says_a_deployment_without_a_model_is_read_only(tmp_pat
     assert body['configured'] is False
     assert body['reason'] == 'chat_not_configured'
     assert body['mode'] == 'read_only'
+    assert body['vision_enabled'] is False
 
 
 def test_the_status_route_says_a_configured_deployment_can_use_the_model(tmp_path):
@@ -536,6 +537,109 @@ def test_a_chat_turn_that_may_not_be_paid_for_never_reaches_the_provider(tmp_pat
     assert body['ok'] is False
     assert body['reason'] == 'budget_exhausted'
     assert calls == []
+
+
+def test_chat_route_passes_a_large_valid_chart_image_and_returns_safe_actions(tmp_path):
+    import base64
+
+    from gabfin.research.chat import CHAT_TOOLS, build_chat
+
+    image_bytes = b'\x89PNG\r\n\x1a\n' + b'0' * 13000
+    image = 'data:image/png;base64,' + base64.b64encode(image_bytes).decode('ascii')
+    requests = []
+
+    def transport(request):
+        requests.append(json.loads(request.body))
+        return _response({
+            'choices': [{'message': {'content': json.dumps({
+                'answer': 'ok', 'chart_actions': [
+                    {'kind': 'submit_order'},
+                    {'kind': 'clear_ai_drawings', 'scope': 'all'},
+                ],
+            })}}],
+            'usage': {'prompt_tokens': 5, 'completion_tokens': 3},
+        })
+
+    service = build_chat(budget=_Budget(allow=True), model_config=_model_config(),
+                         transport=transport, vision_enabled=True)
+    client, headers, _ = _client(tmp_path, chat_service=service)
+    assert client.get('/v1/chat', headers=headers).json()['vision_enabled'] is True
+    response = client.post('/v1/chat', json={
+        'message': 'analyse the chart', 'image_data_url': image,
+        'chart_context': {'symbol': 'BRK.B', 'timeframe': '5min', 'lens': 'jlaw_vcp', 'session_mode': 'rth'},
+    }, headers=headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body['chart_actions'] == [
+        {'kind': 'clear_ai_drawings', 'scope': 'ai_only', 'requires_confirmation': True},
+    ]
+    assert body['requires_confirmation'] is True
+    assert body['data'] == {'started_jobs': []}
+    user_content = requests[0]['messages'][1]['content']
+    assert '"lens": "jlaw_vcp"' in user_content[0]['text']
+    assert user_content[1] == {'type': 'image_url', 'image_url': {'url': image, 'detail': 'auto'}}
+    assert [item['function']['name'] for item in requests[0]['tools']] == list(CHAT_TOOLS)
+
+
+@pytest.mark.parametrize(('configured', 'vision_enabled', 'expected'), [
+    (False, True, 'chat_vision_disabled'),
+    (True, False, 'chat_vision_disabled'),
+    (True, True, 'Invalid chart image'),
+])
+def test_chat_route_refuses_images_before_any_budget_or_model_call(
+    tmp_path, configured, vision_enabled, expected,
+):
+    from gabfin.research.chat import ChatService
+
+    calls = []
+
+    async def model(request, dispatch):
+        calls.append(request)
+
+    budget = _Budget(allow=True)
+    service = ChatService(model=model if configured else None, budget=budget,
+                          vision_enabled=vision_enabled)
+    client, headers, _ = _client(tmp_path, chat_service=service)
+    response = client.post('/v1/chat', json={'message': 'chart', 'image_data_url': 'invalid'},
+                           headers=headers)
+    assert response.status_code == (422 if configured and vision_enabled else 400)
+    assert response.json() == {'detail': expected}
+    assert budget.calls == calls == []
+
+
+@pytest.mark.parametrize('vision_enabled', [False, True])
+def test_chat_route_keeps_the_exact_text_only_limit(tmp_path, vision_enabled):
+    from gabfin.research.chat import ChatService
+    from gabfin.research.nodes import ModelReply
+
+    async def model(request, dispatch):
+        return ModelReply({'answer': 'ok'}, 7, 3, 'served-v1')
+
+    budget = _Budget(allow=True)
+    service = ChatService(model=model, budget=budget, vision_enabled=vision_enabled)
+    client, headers, _ = _client(tmp_path, chat_service=service)
+    post_headers = {**headers, 'content-type': 'application/json'}
+
+    for obj in ({'message': 'ok'}, {'message': 'ok', 'image_data_url': None}):
+        payload = json.dumps(obj).encode('ascii').ljust(16384)
+        assert client.post('/v1/chat', content=payload, headers=post_headers).status_code == 200
+        response = client.post('/v1/chat', content=payload + b' ', headers=post_headers)
+        assert response.status_code == 413
+        assert response.json() == {'detail': 'Request too large'}
+
+    image_payload = b'{"message":"ok","image_data_url":"invalid"}'
+    oversized = image_payload.ljust(524289 if vision_enabled else 16385)
+    assert client.post('/v1/chat', content=oversized, headers=post_headers).status_code == 413
+    assert len(budget.calls) == 2
+
+
+@pytest.mark.parametrize('context', [{'symbol': 'brk.b'}, {'session_mode': 'all'}, {'order_id': '1'}])
+def test_chat_route_rejects_invalid_chart_context(tmp_path, context):
+    client, headers, _ = _client(tmp_path)
+    response = client.post('/v1/chat', json={'message': 'chart', 'chart_context': context},
+                           headers=headers)
+    assert response.status_code == 422
+    assert response.json() == {'detail': 'Invalid request'}
 
 
 def test_the_chat_ceiling_still_excludes_execution_after_the_production_path():
