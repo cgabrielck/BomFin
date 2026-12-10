@@ -18,7 +18,9 @@ class MassiveWebSocketError(RuntimeError):
 def _connect(url: str, key: str):
     import websockets
     return websockets.connect(url + '?' + urlencode({'key': key}),
-                              open_timeout=10, close_timeout=5, max_size=2**22, compression=None)
+                              open_timeout=10, close_timeout=5,
+                              ping_interval=30, ping_timeout=60,
+                              max_size=2**22, compression=None)
 
 
 class MassiveWebSocket:
@@ -28,9 +30,10 @@ class MassiveWebSocket:
         self._config = config
         self._connect = connect or _connect
         self._connection = self._socket = self._reader = None
+        self._last_transport: asyncio.BaseTransport | None = None
         self._used = False
         self._parameters = set()
-        self._pending = asyncio.Queue(maxsize=4096)
+        self._pending = asyncio.Queue(maxsize=16384)
         self._control = asyncio.Lock()
         self._ack = None
         self._awaited = set()
@@ -52,6 +55,9 @@ class MassiveWebSocket:
             entering = asyncio.ensure_future(self._connection.__aenter__())
             try:
                 self._socket = await asyncio.shield(entering)
+                transport = getattr(self._socket, 'transport', None)
+                if isinstance(transport, asyncio.BaseTransport):
+                    self._last_transport = transport
             except asyncio.CancelledError:
                 # Acquisition may finish after cancellation. Its owner must still
                 # close an acquired context before the supervisor can release it.
@@ -60,7 +66,14 @@ class MassiveWebSocket:
                 except Exception:
                     self.closed = True
                 else:
-                    await self._connection.__aexit__(None, None, None)
+                    transport = getattr(self._socket, 'transport', None)
+                    if isinstance(transport, asyncio.BaseTransport):
+                        self._last_transport = transport
+                    try:
+                        await asyncio.wait_for(self._connection.__aexit__(None, None, None), 5.0)
+                    except BaseException:
+                        self.force_abort()
+                        raise
                     self._socket = None
                     self.closed = True
                 raise
@@ -117,22 +130,49 @@ class MassiveWebSocket:
         except Exception:
             self._fail('receive_failed')
 
+    def force_abort(self) -> bool:
+        """Synchronously abort a real asyncio transport if graceful close failed."""
+        transport = self._last_transport
+        if isinstance(transport, asyncio.BaseTransport):
+            try:
+                transport.abort()
+            except Exception:
+                pass
+            self.closed = True
+            return True
+        return self.closed
+
     async def __aexit__(self, exc_type, exc, tb):
         self._fail('session_closed')
-        if self._reader is not None:
-            self._reader.cancel()
-            await asyncio.gather(self._reader, return_exceptions=True)
         socket = self._socket
         self._socket = None
+        transport = getattr(socket, 'transport', None)
+        if isinstance(transport, asyncio.BaseTransport):
+            self._last_transport = transport
+        try:
+            if self._reader is not None:
+                self._reader.cancel()
+                await asyncio.gather(self._reader, return_exceptions=True)
+        except BaseException:
+            self.force_abort()
+            raise
         if self._connection is not None:
+            closing = asyncio.ensure_future(self._connection.__aexit__(None, None, None))
             try:
-                await asyncio.wait_for(self._connection.__aexit__(None, None, None), 8.0)
-            except Exception:
-                transport = getattr(socket, 'transport', None)
-                if isinstance(transport, asyncio.BaseTransport):
-                    transport.abort()
-                    self.closed = True
+                await asyncio.wait_for(asyncio.shield(closing), 5.0)
+            except BaseException as close_exc:
+                aborted = self.force_abort()
+                closing.cancel()
+                try:
+                    await asyncio.gather(closing, return_exceptions=True)
+                except BaseException:
+                    pass
+                if aborted:
+                    if isinstance(close_exc, asyncio.CancelledError):
+                        raise
                     return False
+                if isinstance(close_exc, asyncio.CancelledError):
+                    raise
                 raise MassiveWebSocketError('close_failed') from None
         self.closed = True
         return False

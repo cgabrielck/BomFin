@@ -31,7 +31,7 @@ class BarBuilder:
             raise ValueError('Only fixed second/minute trade bars are supported')
         self._duration = timedelta(seconds=timeframe.count * (60 if timeframe.unit == 'minute' else 1))
         self._id, self._source = instrument_id, source
-        self._calendar = calendar.model_copy(deep=True)
+        self._calendar = calendar
         self._session_starts = tuple(window.start for window in calendar.windows)
         self._timeframe = timeframe
         self._policy = corporate_action_policy
@@ -156,7 +156,7 @@ class BarBuilder:
         else:
             bucket = dict(trades=dict(old['trades']) if old else {}, session=window.session,
                           end=bucket_end)
-            bucket['trades'][identity] = event.model_copy(deep=True)
+            bucket['trades'][identity] = event
             bar = self._render(start, bucket, status=status, revision=revision, available_at=capture)
         # Determine evictions without mutating state; a rejected input is atomic.
         evict = []
@@ -181,7 +181,7 @@ class BarBuilder:
                 _, _, dedup_key = self._identities.pop(key)
                 del self._dedup_keys[dedup_key]
         if fast_stats is not None:
-            old['trades'][identity] = event.model_copy(deep=True)
+            old['trades'][identity] = event
             old['stats'] = fast_stats
             old['bar'] = bar
         else:
@@ -189,7 +189,7 @@ class BarBuilder:
             self._buckets[start] = bucket
         self._identities[identity] = (start, fingerprint, event.dedup_key)
         self._dedup_keys[event.dedup_key] = identity
-        updates.append(bar.model_copy(deep=True))
+        updates.append(bar)
         return updates
 
     def advance(self, watermark) -> list[Bar]:
@@ -201,9 +201,9 @@ class BarBuilder:
             if bucket['end'] <= watermark and bucket['bar'].status == BarStatus.FORMING:
                 bar = bucket['bar'].model_copy(update={'status': BarStatus.FINAL, 'revision': 0, 'available_at': watermark})
                 bucket['bar'] = bar
-                updates.append(bar.model_copy(deep=True))
+                updates.append(bar)
         self._watermark = watermark
         return updates
 
     def snapshot(self) -> tuple[Bar, ...]:
-        return tuple(bucket['bar'].model_copy(deep=True) for _, bucket in sorted(self._buckets.items()))
+        return tuple(bucket['bar'] for _, bucket in sorted(self._buckets.items()))

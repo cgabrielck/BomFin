@@ -196,17 +196,46 @@ export function subscribeMarket(
 ) {
   let socket: WebSocket | undefined,
     timer: ReturnType<typeof setTimeout> | undefined,
+    probeInterval: ReturnType<typeof setInterval> | undefined,
     stopped = false,
-    attempts = 0;
+    attempts = 0,
+    lastFrameAt = Date.now(),
+    probing = false,
+    currentPosition: { epoch: string; cursor: number } | undefined;
+
+  const scheduleReconnect = () => {
+    if (stopped || signal.aborted) return;
+    if (timer !== undefined) clearTimeout(timer);
+    const base = Math.min(10000, 300 * 2 ** Math.min(attempts, 5));
+    const delay = Math.round(base * (0.85 + Math.random() * 0.3));
+    attempts++;
+    timer = setTimeout(() => {
+      timer = undefined;
+      open();
+    }, delay);
+  };
+
   const open = () => {
     if (stopped || signal.aborted) return;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
     onStatus(attempts ? 'recovering' : 'connecting');
     let position: { epoch: string; cursor: number } | undefined;
-    socket = new WebSocket(
+    currentPosition = undefined;
+    lastFrameAt = Date.now();
+    const ws = new WebSocket(
       new URL('/market/stream', location.origin.replace('https:', 'wss:')),
     );
-    socket.onopen = () => socket?.send(JSON.stringify({ version: 1, keys }));
-    socket.onmessage = (event) => {
+    socket = ws;
+    ws.onopen = () => {
+      if (socket !== ws || stopped || signal.aborted) return;
+      lastFrameAt = Date.now();
+      ws.send(JSON.stringify({ version: 1, keys }));
+    };
+    ws.onmessage = (event) => {
+      if (socket !== ws || stopped || signal.aborted) return;
       const mono=performance.now(),wall=Date.now();
       try {
         if (typeof event.data !== 'string' || event.data.length > 1048576)
@@ -214,7 +243,7 @@ export function subscribeMarket(
         const frame = parseFrame(JSON.parse(event.data), keys);
         if (frame.kind === 'error') {
           onStatus('recovering');
-          socket?.close();
+          ws.close();
           return;
         }
         if (frame.kind === 'snapshot') {
@@ -230,20 +259,24 @@ export function subscribeMarket(
             frame.payload.sequence !== position.cursor + 1
           ) {
             onStatus('recovering');
-            socket?.close();
+            ws.close();
             return;
           }
           position.cursor = frame.payload.sequence;
         }
+        currentPosition = position;
+        attempts = 0;
+        lastFrameAt = Date.now();
         onFrame(frame,beginQuoteTrace(frame.payload,mono,wall,keys));
         onStatus('connected');
       } catch {
         onStatus('error');
-        socket?.close();
+        ws.close();
       }
     };
-    socket.onclose = async (event) => {
-      if (stopped || signal.aborted) return;
+    ws.onclose = async (event) => {
+      if (socket !== ws || stopped || signal.aborted) return;
+      currentPosition = undefined;
       if (event.code === 1008) {
         onStatus('unauthorized');
         return;
@@ -266,16 +299,84 @@ export function subscribeMarket(
       } catch {
         if (stopped || signal.aborted) return;
       }
-      if (attempts < 3) {
-        timer = setTimeout(open, 250 * 2 ** attempts);
-        attempts++;
-      }
+      scheduleReconnect();
     };
-    socket.onerror = () => onStatus('disconnected');
+    ws.onerror = () => {
+      if (socket !== ws || stopped || signal.aborted) return;
+      onStatus('disconnected');
+    };
   };
+
+  // Non-destructive 30s silent-stall watchdog: only closes WS if the server's
+  // epoch/cursor advanced while our socket saw no frames (avoids false closes
+  // during legitimately quiet after-hours/weekend sessions).
+  probeInterval = setInterval(() => {
+    if (
+      stopped ||
+      signal.aborted ||
+      probing ||
+      !socket ||
+      socket.readyState !== WebSocket.OPEN ||
+      !currentPosition ||
+      (typeof document !== 'undefined' && document.visibilityState !== 'visible') ||
+      Date.now() - lastFrameAt < 30_000
+    ) {
+      return;
+    }
+    const probeSocket = socket;
+    const baseline = { ...currentPosition };
+    probing = true;
+    void fetchSnapshot(keys, AbortSignal.any([signal, AbortSignal.timeout(5000)]))
+      .then((snap) => {
+        if (stopped || signal.aborted || socket !== probeSocket) return;
+        if (snap.epoch !== baseline.epoch || snap.cursor > baseline.cursor) {
+          onStatus('recovering');
+          probeSocket.close();
+          return;
+        }
+        lastFrameAt = Date.now();
+      })
+      .catch((err) => {
+        if (stopped || signal.aborted) return;
+        if (err instanceof SessionRequired) {
+          stopped = true;
+          onStatus('unauthorized');
+          probeSocket.close();
+        }
+      })
+      .finally(() => {
+        probing = false;
+      });
+  }, 10_000);
+
+  const wakeNow = () => {
+    if (stopped || signal.aborted) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+      attempts = 0;
+      open();
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', wakeNow);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', wakeNow);
+  }
+
   const close = () => {
     stopped = true;
-    if (timer) clearTimeout(timer);
+    if (timer !== undefined) clearTimeout(timer);
+    if (probeInterval !== undefined) clearInterval(probeInterval);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', wakeNow);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', wakeNow);
+    }
     socket?.close();
     signal.removeEventListener('abort', close);
   };

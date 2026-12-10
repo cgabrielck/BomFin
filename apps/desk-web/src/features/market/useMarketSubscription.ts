@@ -57,6 +57,9 @@ export function useMarketSubscription(
     if (!selected.length) return;
     const controller = new AbortController();
     let cancelStream: (() => void) | undefined,
+      fallbackTimer: ReturnType<typeof setInterval> | undefined,
+      streamStatus: StreamStatus = 'connecting',
+      fallbackInFlight = false,
       scheduled = 0,
       snapshot: MarketSnapshot | undefined,
       resetId = '';
@@ -220,6 +223,7 @@ export function useMarketSubscription(
           controller.signal,
           (status) => {
             if (controller.signal.aborted) return;
+            streamStatus = status;
             if (status === 'unauthorized') {
               snapshot = undefined;
               expire.current();
@@ -240,6 +244,43 @@ export function useMarketSubscription(
             }));
           },
         );
+        fallbackTimer = setInterval(() => {
+          if (
+            controller.signal.aborted ||
+            fallbackInFlight ||
+            (typeof document !== 'undefined' && document.visibilityState !== 'visible')
+          ) {
+            return;
+          }
+          const needsRefresh =
+            streamStatus === 'disconnected' ||
+            streamStatus === 'recovering' ||
+            streamStatus === 'unavailable' ||
+            snapshot?.health.connected === false;
+          if (!needsRefresh) return;
+          fallbackInFlight = true;
+          void transport
+            .fetchSnapshot(selected, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]))
+            .then((fresh) => {
+              if (controller.signal.aborted) return;
+              const prevEpoch = snapshot?.epoch;
+              snapshot = fresh;
+              if (prevEpoch && prevEpoch !== fresh.epoch) {
+                resetId = `${fresh.epoch}:${++resetCounter.current}`;
+              }
+              trace = snapshotTrace(fresh);
+              publish();
+            })
+            .catch((err) => {
+              if (controller.signal.aborted) return;
+              if (err instanceof Error && err.name === 'SessionRequired') {
+                expire.current();
+              }
+            })
+            .finally(() => {
+              fallbackInFlight = false;
+            });
+        }, 10_000);
       })
       .catch((error) =>
         fail(
@@ -250,6 +291,7 @@ export function useMarketSubscription(
       );
     return () => {
       controller.abort();
+      if (fallbackTimer !== undefined) clearInterval(fallbackTimer);
       cancelStream?.();
       if (scheduled) cancelAnimationFrame(scheduled);
     };

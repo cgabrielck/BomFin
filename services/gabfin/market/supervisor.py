@@ -18,7 +18,7 @@ class FeedSupervisor:
                 raise ValueError('Finite positive lifecycle limits required')
         self.market, self._factory = market, factory
         self._event_sink = event_sink
-        self._keys = tuple(key.model_copy(deep=True) for key in keys)
+        self._keys = tuple(keys)
         if not self._keys:
             raise ValueError('Explicit subscriptions required')
         self._source = market.snapshot().health.source
@@ -44,7 +44,7 @@ class FeedSupervisor:
                     await asyncio.to_thread(self._event_sink, event)
             self.market.apply(event, epoch=self._epoch)
             if event.kind == 'quote':
-                self._cycle_quotes[event.instrument_id] = event.model_copy(deep=True)
+                self._cycle_quotes[event.instrument_id] = event
 
     async def _subscribe(self, feed):
         capabilities = await feed.capabilities()

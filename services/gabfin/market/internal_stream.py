@@ -129,6 +129,23 @@ class InternalMarketServer:
         writer.write(data)
         await asyncio.wait_for(writer.drain(), min(self._write_timeout, remaining) if remaining is not None else self._write_timeout)
 
+    async def _send_batch(self, writer, frames, *, remaining=None):
+        if not frames:
+            return
+        timeout = min(self._write_timeout, remaining) if remaining is not None else self._write_timeout
+        buffered = 0
+        for frame in frames:
+            data = frame.model_dump_json().encode() + b'\n'
+            if len(data) > self._frame_bytes:
+                raise ValueError('frame_capacity')
+            writer.write(data)
+            buffered += len(data)
+            if buffered >= 65536:
+                await asyncio.wait_for(writer.drain(), timeout)
+                buffered = 0
+        if buffered > 0:
+            await asyncio.wait_for(writer.drain(), timeout)
+
     @staticmethod
     def _resume_key(hello):
         return (sha256(hello.token.get_secret_value().encode()).digest(),
@@ -197,14 +214,27 @@ class InternalMarketServer:
                     if loop.time() - auth_checked_at >= 0.5 or remaining <= 1.0:
                         remaining = await self._authorize_async(hello)
                         auth_checked_at = loop.time()
+                    chunk_frames = []
+                    chunk_last_pos = None
                     for update in updates:
+                        if update.event is not None and update.event.instrument_id not in hello.instrument_ids:
+                            update = update.model_copy(update={'event': None})
+                        chunk_frames.append(UpdateFrame(version=1, kind='update', payload=update))
+                        chunk_last_pos = update.position
+                        if len(chunk_frames) >= 64:
+                            if loop.time() - auth_checked_at >= 0.5 or remaining <= 1.0:
+                                remaining = await self._authorize_async(hello)
+                                auth_checked_at = loop.time()
+                            await self._send_batch(writer, chunk_frames, remaining=remaining)
+                            position = chunk_last_pos
+                            self._checkpoint(resume_key, position)
+                            chunk_frames.clear()
+                    if chunk_frames:
                         if loop.time() - auth_checked_at >= 0.5 or remaining <= 1.0:
                             remaining = await self._authorize_async(hello)
                             auth_checked_at = loop.time()
-                        if update.event is not None and update.event.instrument_id not in hello.instrument_ids:
-                            update = update.model_copy(update={'event': None})
-                        await self._send(writer, UpdateFrame(version=1, kind='update', payload=update), remaining=remaining)
-                        position = update.position
+                        await self._send_batch(writer, chunk_frames, remaining=remaining)
+                        position = chunk_last_pos
                         self._checkpoint(resume_key, position)
         except SnapshotRequired:
             error = 'snapshot_required'

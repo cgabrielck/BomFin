@@ -8,7 +8,7 @@ from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 from pydantic import TypeAdapter
 
 from gabfin.contracts.common import UtcTimestamp
-from gabfin.contracts.events import MarketEvent, BarMarketEvent, QuoteMarketEvent
+from gabfin.contracts.events import MarketEvent, BarMarketEvent, QuoteMarketEvent, TradeMarketEvent
 from gabfin.contracts.feed import FeedHealth, MarketUpdate, MarketSnapshot, RecoveryGap, RecoveryBatch, MarketCursor
 from gabfin.contracts.market import (
     EntitlementStatus,
@@ -36,6 +36,74 @@ class SnapshotRequired(ValueError):
 
 def _market_facts(event):
     """Capture clocks may differ for the same fact; source facts may not."""
+    if isinstance(event, QuoteMarketEvent):
+        p = event.payload
+        bid = None if p.bid is None else (p.bid.price, p.bid.event_at)
+        ask = None if p.ask is None else (p.ask.price, p.ask.event_at)
+        last = None if p.last is None else (p.last.price, p.last.event_at)
+        return (
+            'quote',
+            event.schema_version,
+            event.instrument_id,
+            event.event_at,
+            event.source,
+            event.source_seq,
+            event.dedup_key,
+            p.schema_version,
+            p.instrument_id,
+            p.feed,
+            p.session,
+            bid,
+            ask,
+            last,
+            p.quality,
+            p.entitlements.status,
+            p.entitlements.capability_snapshot_id,
+        )
+    if isinstance(event, TradeMarketEvent):
+        p = event.payload
+        return (
+            'trade',
+            event.schema_version,
+            event.instrument_id,
+            event.event_at,
+            event.source,
+            event.source_seq,
+            event.dedup_key,
+            p.schema_version,
+            p.instrument_id,
+            p.price,
+            p.quantity,
+            p.trade_id,
+        )
+    if isinstance(event, BarMarketEvent):
+        p = event.payload
+        return (
+            'bar',
+            event.schema_version,
+            event.instrument_id,
+            event.event_at,
+            event.source,
+            event.source_seq,
+            event.dedup_key,
+            p.schema_version,
+            p.instrument_id,
+            p.source,
+            p.timeframe.count,
+            p.timeframe.unit,
+            p.session,
+            p.start,
+            p.end,
+            p.open,
+            p.high,
+            p.low,
+            p.close,
+            p.volume,
+            p.status,
+            p.revision,
+            p.corporate_action_policy,
+            p.event_at,
+        )
     local = {'event_id', 'as_of', 'received_at', 'available_at', 'age_ms', 'checked_at'}
     def strip(value):
         if isinstance(value, dict):
@@ -208,7 +276,7 @@ class MarketCoordinator:
                               processed_at=self.now(), event=event, health=self._health, gap=self._gap)
         self._history.append(update)
         self._changed.set()
-        return update.model_copy(deep=True)
+        return update
 
     def apply(self, event, *, epoch=None) -> list[MarketUpdate]:
         """Admit an observation, unless its producer belongs to a past epoch.
@@ -261,7 +329,7 @@ class MarketCoordinator:
                 event.event_at < prev_quote.event_at or event.dedup_key == prev_quote.dedup_key
             ):
                 return []
-            self._latest_quotes[event.instrument_id] = event.model_copy(deep=True)
+            self._latest_quotes[event.instrument_id] = event
             published_quote = self._compose_quote_event(event.instrument_id, quote_event=event)
             if self._streams[event.instrument_id].apply(published_quote):
                 updates.append(self._publish(published_quote))
@@ -424,7 +492,7 @@ class MarketCoordinator:
         return updates
 
     def advance(self, at):
-        at = TypeAdapter(UtcTimestamp).validate_python(at)
+        at = _UTC_TIMESTAMP.validate_python(at)
         if at > self.now():
             raise ValueError('Cannot finalize bars in the future')
         updates = []
@@ -451,20 +519,20 @@ class MarketCoordinator:
             if bar.start <= oldest[-1]:
                 return False
             del self._bars[oldest]
-        self._bars[key] = event.model_copy(deep=True)
+        self._bars[key] = event
         return True
 
     @property
     def recovery_gap(self):
-        return self._gap.model_copy(deep=True) if self._gap is not None else None
+        return self._gap
 
     def heartbeat(self, at, *, cutover=None):
-        at = TypeAdapter(UtcTimestamp).validate_python(at)
+        at = _UTC_TIMESTAMP.validate_python(at)
         if at > self.now() or (self._health.heartbeat_at is not None and at < self._health.heartbeat_at):
             raise ValueError('Invalid heartbeat time')
         next_gap = self._gap
         if self._gap is not None and self._gap.end is None:
-            end = at if cutover is None else TypeAdapter(UtcTimestamp).validate_python(cutover)
+            end = at if cutover is None else _UTC_TIMESTAMP.validate_python(cutover)
             if end > at:
                 raise ValueError('Connection cannot start after its heartbeat')
             start = self._gap.start
@@ -618,7 +686,7 @@ class MarketCoordinator:
             raise ValueError('Unregistered snapshot instruments')
         quotes = tuple(event for identifier in sorted(ids, key=str)
                        if (event := self._streams[identifier].snapshot()) is not None)
-        bars = tuple(event.model_copy(deep=True) for event in self._bars.values() if event.instrument_id in ids)
+        bars = tuple(event for event in self._bars.values() if event.instrument_id in ids)
         return MarketSnapshot(schema_version='1.0', epoch=self._position.epoch, cursor=self._position.sequence,
                               as_of=self.now(), quotes=quotes, bars=bars, health=self._health, gap=self._gap)
 
@@ -628,7 +696,7 @@ class MarketCoordinator:
         oldest = self._history[0].sequence if self._history else self._position.sequence + 1
         if epoch != self._position.epoch or cursor > self._position.sequence or cursor < oldest - 1:
             raise SnapshotRequired('snapshot_required')
-        return tuple(update.model_copy(deep=True) for update in self._history if update.sequence > cursor)
+        return tuple(update for update in self._history if update.sequence > cursor)
 
     async def wait_for_update(self, epoch, cursor=None, *, timeout):
         pending = self.replay(epoch, cursor)

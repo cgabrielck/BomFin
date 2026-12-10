@@ -1078,25 +1078,31 @@ async def serve(args) -> int:
             authorities=SimpleNamespace(policy=None,calendar=None,budget=_budget_ready)
         probes=dependency_probes(market,research['jobs'],authorities)
         probes.update(getattr(args,'health_probes',{}))
+        def _publish_health_sync(api_started: bool):
+            import sqlite3
+            from contextlib import closing
+            try:
+                with closing(sqlite3.connect((runtime/'sessions.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
+                    db.execute('SELECT 1').fetchone()
+                report(runtime,'database','healthy')
+            except sqlite3.Error:
+                report(runtime,'database','unavailable',reason='database_probe_failed')
+            report(runtime,'api','healthy' if api_started else 'unavailable')
+            # Operator callbacks must include freshness/rights/calendar and
+            # job deadlines/budget respectively. No HTTP/process-only proof.
+            probe_health(runtime,'market',probes.get('market',lambda:None))
+            probe_health(runtime,'research',probes.get('research',lambda:None))
+
         async def health_loop():
             loop = asyncio.get_running_loop()
+            last_health_write = 0.0
             last_feed_check = 0.0
             last_feed_heal = 0.0
             while True:
-                import sqlite3
-                from contextlib import closing
-                try:
-                    with closing(sqlite3.connect((runtime/'sessions.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
-                        db.execute('SELECT 1').fetchone()
-                    report(runtime,'database','healthy')
-                except sqlite3.Error:
-                    report(runtime,'database','unavailable',reason='database_probe_failed')
-                report(runtime,'api','healthy' if server.started else 'unavailable')
-                # Operator callbacks must include freshness/rights/calendar and
-                # job deadlines/budget respectively. No HTTP/process-only proof.
-                probe_health(runtime,'market',probes.get('market',lambda:None))
-                probe_health(runtime,'research',probes.get('research',lambda:None))
                 now_mono = loop.time()
+                if now_mono - last_health_write >= 2.0 or last_health_write == 0.0:
+                    last_health_write = now_mono
+                    await asyncio.to_thread(_publish_health_sync, bool(server.started))
                 if (
                     subscriptions is not None
                     and now_mono - last_feed_check >= 5.0

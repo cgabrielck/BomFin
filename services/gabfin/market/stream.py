@@ -38,7 +38,6 @@ class QuoteStream:
         except (ValueError, TypeError, OverflowError):
             self.rejected += 1
             return False
-        event = event.model_copy(deep=True)
         self._latest = event
         if self._pending is not None:
             self.coalesced += 1
@@ -48,7 +47,7 @@ class QuoteStream:
         return True
 
     def snapshot(self) -> QuoteMarketEvent | None:
-        return self._latest.model_copy(deep=True) if self._latest is not None else None
+        return self._latest
 
     @property
     def pending_count(self) -> int:
@@ -67,7 +66,7 @@ class QuoteStream:
                 if self._pending is not None:
                     value = self._pending
                     self._pending = None
-                    yield value.model_copy(deep=True)
+                    yield value
                 elif self._closed:
                     return
                 else:

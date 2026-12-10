@@ -135,9 +135,11 @@ class MassiveMarketAdapter:
             self._limit = limit if limit is not None else 0
         self._requested = ()
         self._parameters = set()
-        self._queue = asyncio.Queue(maxsize=4096)
+        self._queue = asyncio.Queue(maxsize=16384)
         self._ended = asyncio.Event()
         self._task = None
+        self._session = None
+        self._exiting_session = False
         self._ready = None
         self._cleanup = None
         self._session_closed = True
@@ -210,8 +212,17 @@ class MassiveMarketAdapter:
     async def close(self):
         self._closed = True
         if self.running:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
+            if self._exiting_session:
+                try:
+                    await asyncio.wait_for(asyncio.shield(self._task), 3.0)
+                except (TimeoutError, asyncio.TimeoutError, Exception):
+                    pass
+            if self.running:
+                self._task.cancel()
+                await asyncio.gather(self._task, return_exceptions=True)
+        if not self._session_closed and self._session is not None and hasattr(self._session, 'force_abort'):
+            if self._session.force_abort():
+                self._session_closed = True
         self._ended.set()
         self._health = self._health.model_copy(update={'connected': False})
         self._cleanup = FeedCleanup(schema_version='1.0', source=SOURCE,
@@ -276,60 +287,65 @@ class MassiveMarketAdapter:
     async def _run(self):
         from gabfin.providers.massive.ws import MassiveWebSocket
         session = MassiveWebSocket(self._config, connect=self._connect)
+        self._session = session
+        self._exiting_session = False
         entered = False
         try:
             async with session:
                 entered = True
                 self._session_closed = False
-                self._health = self._health.model_copy(update={'connection_started_at': datetime.now(timezone.utc)})
-                await session.subscribe(sorted(self._parameters))
-                self._health = self._health.model_copy(update={'connected': True,
-                    'heartbeat_at': datetime.now(timezone.utc)})
-                self._ready.set_result(True)
-                while True:
-                    raw_msg = json.loads(await session.receive())
-                    items = list(raw_msg) if isinstance(raw_msg, list) else [raw_msg]
-                    if hasattr(session, 'drain_pending'):
-                        for extra in session.drain_pending(16):
-                            extra_msg = json.loads(extra)
-                            if isinstance(extra_msg, list):
-                                items.extend(extra_msg)
-                            else:
-                                items.append(extra_msg)
-                    q_counts: dict[str, int] = {}
-                    last_valid_q_idx: dict[str, int] = {}
-                    for idx, item in enumerate(items):
-                        if not isinstance(item, dict) or item.get('ev') != 'Q':
-                            continue
-                        sym = item.get('sym')
-                        if sym not in self._reverse:
-                            continue
-                        q_counts[sym] = q_counts.get(sym, 0) + 1
-                        if item.get('bp') is not None or item.get('ap') is not None:
-                            last_valid_q_idx[sym] = idx
-                    received_now = datetime.now(timezone.utc)
-                    accepted_any = False
-                    for idx, item in enumerate(items):
-                        if (
-                            isinstance(item, dict)
-                            and item.get('ev') == 'Q'
-                            and q_counts.get(item.get('sym'), 0) > 1
-                            and (item.get('bp') is not None or item.get('ap') is not None)
-                            and idx < last_valid_q_idx.get(item.get('sym'), -1)
-                        ):
-                            continue
-                        try:
-                            event = self._event(item, received_now)
-                        except (KeyError, ValueError, TypeError, InvalidOperation, OverflowError):
-                            event = None
-                        if event is None:
-                            self._rejected += 1
-                            continue
-                        self._queue.put_nowait(event)
-                        self._accepted += 1
-                        accepted_any = True
-                    if accepted_any:
-                        self._health = self._health.model_copy(update={'heartbeat_at': received_now})
+                try:
+                    self._health = self._health.model_copy(update={'connection_started_at': datetime.now(timezone.utc)})
+                    await session.subscribe(sorted(self._parameters))
+                    self._health = self._health.model_copy(update={'connected': True,
+                        'heartbeat_at': datetime.now(timezone.utc)})
+                    self._ready.set_result(True)
+                    while True:
+                        raw_msg = json.loads(await session.receive())
+                        items = list(raw_msg) if isinstance(raw_msg, list) else [raw_msg]
+                        if hasattr(session, 'drain_pending'):
+                            for extra in session.drain_pending(64):
+                                extra_msg = json.loads(extra)
+                                if isinstance(extra_msg, list):
+                                    items.extend(extra_msg)
+                                else:
+                                    items.append(extra_msg)
+                        q_counts: dict[str, int] = {}
+                        last_valid_q_idx: dict[str, int] = {}
+                        for idx, item in enumerate(items):
+                            if not isinstance(item, dict) or item.get('ev') != 'Q':
+                                continue
+                            sym = item.get('sym')
+                            if sym not in self._reverse:
+                                continue
+                            q_counts[sym] = q_counts.get(sym, 0) + 1
+                            if item.get('bp') is not None or item.get('ap') is not None:
+                                last_valid_q_idx[sym] = idx
+                        received_now = datetime.now(timezone.utc)
+                        accepted_any = False
+                        for idx, item in enumerate(items):
+                            if (
+                                isinstance(item, dict)
+                                and item.get('ev') == 'Q'
+                                and q_counts.get(item.get('sym'), 0) > 1
+                                and (item.get('bp') is not None or item.get('ap') is not None)
+                                and idx < last_valid_q_idx.get(item.get('sym'), -1)
+                            ):
+                                continue
+                            try:
+                                event = self._event(item, received_now)
+                            except (KeyError, ValueError, TypeError, InvalidOperation, OverflowError):
+                                event = None
+                            if event is None:
+                                self._rejected += 1
+                                continue
+                            self._queue.put_nowait(event)
+                            self._accepted += 1
+                            accepted_any = True
+                        if accepted_any:
+                            self._health = self._health.model_copy(update={'heartbeat_at': received_now})
+                finally:
+                    self._exiting_session = True
         except asyncio.CancelledError:
             raise
         except Exception:

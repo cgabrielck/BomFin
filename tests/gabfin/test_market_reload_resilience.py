@@ -316,3 +316,248 @@ def test_event_ledger_insert_or_ignore_detects_conflicts(tmp_path):
     assert ledger.append_batch([evt1, evt2]) == 0
     with pytest.raises(ValueError, match='Event identity conflict'):
         ledger.append_batch([conflict_same_dedup])
+
+
+def test_massive_ws_cancelled_during_aexit_aborts_real_transport_and_recovers():
+    class FakeBaseTransport(asyncio.BaseTransport):
+        def __init__(self):
+            super().__init__()
+            self.aborted = False
+
+        def abort(self):
+            self.aborted = True
+
+    exiting = asyncio.Event()
+
+    class HangingExitSocket:
+        def __init__(self, transport: FakeBaseTransport):
+            self.transport = transport
+            self.frames = asyncio.Queue()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            exiting.set()
+            await asyncio.sleep(30)
+            return False
+
+        async def send(self, message):
+            await self.frames.put(json.dumps({'status': 'ok', 'message': 'subscribed'}))
+
+        async def recv(self):
+            return await self.frames.get()
+
+    async def scenario():
+        cfg = MassiveConfig(base_url='https://proxy.example.test', api_key='fixture')
+        transport = FakeBaseTransport()
+        ws = MassiveWebSocket(cfg, connect=lambda url, key: HangingExitSocket(transport))
+
+        async def runner():
+            async with ws:
+                pass
+
+        task = asyncio.create_task(runner())
+        await asyncio.wait_for(exiting.wait(), 2.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert transport.aborted is True
+        assert ws.closed is True
+
+    asyncio.run(scenario())
+
+
+def test_adapter_close_gracefully_waits_for_exiting_session_and_force_aborts():
+    class FakeBaseTransport(asyncio.BaseTransport):
+        def __init__(self):
+            super().__init__()
+            self.aborted = False
+
+        def abort(self):
+            self.aborted = True
+
+    exiting = asyncio.Event()
+    finish_exit = asyncio.Event()
+
+    class RealTransportSocket:
+        def __init__(self, transport: FakeBaseTransport):
+            self.transport = transport
+            self.frames = asyncio.Queue()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            exiting.set()
+            await finish_exit.wait()
+            return False
+
+        async def send(self, message):
+            await self.frames.put(json.dumps({'status': 'ok', 'message': 'subscribed'}))
+
+        async def recv(self):
+            item = await self.frames.get()
+            if item is None:
+                raise ConnectionResetError('upstream drop')
+            return item
+
+    async def scenario():
+        cfg = MassiveConfig(base_url='https://proxy.example.test', api_key='fixture')
+        transport = FakeBaseTransport()
+        sock = RealTransportSocket(transport)
+        adapter = MassiveMarketAdapter(symbols={ID: 'AAPL'}, config=cfg, _connect=lambda *_: sock)
+        await adapter.subscribe([KEY])
+        await sock.frames.put(None)
+        await asyncio.wait_for(exiting.wait(), 2.0)
+        close_task = asyncio.create_task(adapter.close())
+        await asyncio.sleep(0.05)
+        finish_exit.set()
+        await asyncio.wait_for(close_task, 2.0)
+        assert adapter.cleanup is not None
+        assert adapter.cleanup.context_closed is True
+        assert adapter.cleanup.release_confirmed is True
+
+        # Verify fake Wire without asyncio.BaseTransport STILL fails closed
+        class FailingFakeWire:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                raise RuntimeError('opaque close error')
+
+            async def send(self, message):
+                pass
+
+            async def recv(self):
+                await asyncio.sleep(30)
+
+        # Subscribe succeeds on Wire that answers ACK then fails __aexit__
+        ack_q = asyncio.Queue()
+
+        class AckThenFailCloseWire(FailingFakeWire):
+            async def send(self, message):
+                await ack_q.put(json.dumps({'status': 'ok', 'message': 'subscribed'}))
+
+            async def recv(self):
+                return await ack_q.get()
+
+        bad_adapter = MassiveMarketAdapter(
+            symbols={ID: 'AAPL'}, config=cfg, _connect=lambda *_: AckThenFailCloseWire()
+        )
+        await bad_adapter.subscribe([KEY])
+        await bad_adapter.close()
+        assert bad_adapter.cleanup is not None
+        assert bad_adapter.cleanup.release_confirmed is False
+        assert bad_adapter.cleanup.context_closed is False
+
+    asyncio.run(scenario())
+
+
+def test_zero_deepcopy_coordinator_throughput_and_immutability():
+    import time
+    from pydantic import ValidationError
+    from gabfin.contracts.events import QuoteMarketEvent, TradeMarketEvent
+    from gabfin.contracts.market import (
+        EntitlementStatus,
+        MarketSession,
+        QuoteEntitlements,
+        QuotePoint,
+        QuoteSnapshot,
+        TradeTick,
+    )
+    from gabfin.market.coordinator import MarketCoordinator
+
+    def make_quote(ts, price_str, dedup_key, *, received=None, age_ms=0):
+        rec = received or ts
+        pt = QuotePoint(
+            price=Decimal(price_str),
+            event_at=ts,
+            received_at=rec,
+            available_at=rec,
+            age_ms=age_ms,
+        )
+        return QuoteMarketEvent(
+            schema_version='1.0',
+            kind='quote',
+            event_id=uuid4(),
+            instrument_id=ID,
+            event_at=ts,
+            received_at=rec,
+            available_at=rec,
+            source='test-feed',
+            source_seq=None,
+            dedup_key=dedup_key,
+            payload=QuoteSnapshot(
+                schema_version='1.0',
+                instrument_id=ID,
+                as_of=rec,
+                feed='test-feed',
+                session=MarketSession.UNKNOWN,
+                bid=pt,
+                ask=pt,
+                last=None,
+                quality=(),
+                entitlements=QuoteEntitlements(status=EntitlementStatus.UNKNOWN, checked_at=None),
+            ),
+        )
+
+    clock = [NOW + timedelta(seconds=3000)]
+    market = MarketCoordinator(
+        [ID],
+        source='test-feed',
+        required_channels=('quote', 'trade'),
+        replay_capacity=4096,
+        max_bars=64,
+        clock=lambda: clock[0],
+    )
+    t0 = time.perf_counter()
+    for i in range(1000):
+        ts = NOW + timedelta(milliseconds=i + 1)
+        q = make_quote(ts, f'{100 + i * 0.01:.2f}', f'perf-q-{i}')
+        market.apply(q)
+        tr = TradeMarketEvent(
+            schema_version='1.0',
+            kind='trade',
+            event_id=uuid4(),
+            instrument_id=ID,
+            event_at=ts,
+            received_at=ts,
+            available_at=ts,
+            source='test-feed',
+            source_seq=str(i + 1),
+            dedup_key=f'perf-t-{i}',
+            payload=TradeTick(
+                schema_version='1.0',
+                instrument_id=ID,
+                price=Decimal(f'{100 + i * 0.01:.2f}'),
+                quantity=Decimal('10'),
+                trade_id=f'tr-{i}',
+            ),
+        )
+        market.apply(tr)
+    apply_elapsed = time.perf_counter() - t0
+    t1 = time.perf_counter()
+    replayed = market.replay(market.epoch, 0)
+    replay_elapsed = time.perf_counter() - t1
+
+    assert len(replayed) >= 1500
+    assert apply_elapsed < 2.0, f'apply too slow: {apply_elapsed:.3f}s'
+    assert replay_elapsed < 0.2, f'replay too slow: {replay_elapsed:.3f}s'
+
+    # Frozen immutability guarantees safe reference sharing without deepcopy
+    snap = market.snapshot()
+    with pytest.raises((ValidationError, TypeError, AttributeError)):
+        snap.quotes[0].source = 'tampered'
+
+    # _market_facts still ignores capture clocks while rejecting source fact conflicts
+    ts0 = NOW + timedelta(milliseconds=1)
+    dup_diff_clock = make_quote(
+        ts0, '100.00', 'perf-q-0', received=ts0 + timedelta(seconds=5), age_ms=5000
+    )
+    assert market.apply(dup_diff_clock) == []
+    conflict = make_quote(
+        ts0, '999.99', 'perf-q-0', received=ts0 + timedelta(seconds=5), age_ms=5000
+    )
+    with pytest.raises(ValueError, match='event_identity_conflict'):
+        market.apply(conflict)
