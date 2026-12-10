@@ -259,6 +259,55 @@ class MarketCoordinator:
         self._publish()
         return self._position.epoch
 
+    def extend_coverage(self, added_keys) -> tuple[SubscriptionKey, ...]:
+        """Register additional subscription keys in place without resetting epoch or state."""
+        keys = tuple(
+            SubscriptionKey.model_validate(key.model_dump(mode='python'))
+            if isinstance(key, SubscriptionKey)
+            else SubscriptionKey.model_validate(key)
+            for key in added_keys
+        )
+        new_keys = tuple(key for key in keys if key.identity not in self._required_keys)
+        if not new_keys:
+            return ()
+        if not frozenset(key.channel for key in new_keys) <= {'quote', 'trade', 'bar'}:
+            raise ValueError('Explicit market channels required')
+        new_iids = set(self._streams) | {key.instrument_id for key in new_keys}
+        if len(new_iids) > 1000 or len(self._required_keys) + len(new_keys) > 3000:
+            raise ValueError('Invalid required subscription coverage')
+        for key in new_keys:
+            if key.instrument_id not in self._streams:
+                self._streams[key.instrument_id] = QuoteStream(key.instrument_id)
+            self._required_keys[key.identity] = key
+            if (
+                key.channel == 'trade'
+                and self._builder_factory is not None
+                and key.instrument_id not in self._builders
+            ):
+                built = self._builder_factory(key.instrument_id)
+                if built is not None:
+                    self._builders[key.instrument_id] = built
+        self._required_channels = frozenset(k.channel for k in self._required_keys.values())
+        return new_keys
+
+    def rollback_coverage(self, added_keys) -> None:
+        """Undo a prior extend_coverage call if upstream hot-subscribe failed."""
+        touched_iids = set()
+        for key in added_keys:
+            self._required_keys.pop(key.identity, None)
+            touched_iids.add(key.instrument_id)
+        remaining_iids = {key.instrument_id for key in self._required_keys.values()}
+        for iid in touched_iids:
+            if iid not in remaining_iids:
+                self._streams.pop(iid, None)
+                self._latest_quotes.pop(iid, None)
+                self._latest_trades.pop(iid, None)
+                self._builders.pop(iid, None)
+            elif (iid, 'trade', None) not in self._required_keys:
+                self._builders.pop(iid, None)
+        if self._required_keys:
+            self._required_channels = frozenset(k.channel for k in self._required_keys.values())
+
     def declare_sequence_rules(self, rules):
         declarations = tuple(SequenceRule.model_validate(rule.model_dump()) for rule in rules)
         values = {rule.channel_identity: rule.semantics for rule in declarations}

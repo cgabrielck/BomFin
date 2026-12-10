@@ -404,6 +404,21 @@ class DynamicSubscriptions:
         async def _switch() -> GenerationState:
             try:
                 owner_state = self._owner.state
+                if (
+                    target
+                    and current
+                    and self._owner.is_live
+                    and {key.identity for key in current} < {key.identity for key in target}
+                    and hasattr(self._owner, 'extend')
+                ):
+                    try:
+                        extended = await self._owner.extend(target)
+                    except Exception:
+                        extended = None
+                    if extended is not None:
+                        if on_applied is not None:
+                            on_applied()
+                        return extended
                 if current or (owner_state.generation > 0 and not owner_state.released):
                     self._owner.stop_current()
                     await self._owner.wait_closed()

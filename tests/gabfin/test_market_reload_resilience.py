@@ -561,3 +561,205 @@ def test_zero_deepcopy_coordinator_throughput_and_immutability():
     )
     with pytest.raises(ValueError, match='event_identity_conflict'):
         market.apply(conflict)
+
+
+def test_dynamic_subscriptions_hot_extends_without_disconnecting_ws():
+    from gabfin.contracts.market import Instrument
+    from gabfin.market.coordinator import MarketCoordinator
+
+    aapl = ID
+    tsla = uuid4()
+    nvda = uuid4()
+    catalog = InstrumentCatalog([
+        Instrument(schema_version='1.0', instrument_id=aapl, asset_class='equity',
+                   vendor_symbols={'massive': 'AAPL'}, currency='USD', tick_size='0.01', lot_size='1'),
+        Instrument(schema_version='1.0', instrument_id=tsla, asset_class='equity',
+                   vendor_symbols={'massive': 'TSLA'}, currency='USD', tick_size='0.01', lot_size='1'),
+        Instrument(schema_version='1.0', instrument_id=nvda, asset_class='equity',
+                   vendor_symbols={'massive': 'NVDA'}, currency='USD', tick_size='0.01', lot_size='1'),
+    ])
+    symbols_by_id = {aapl: 'AAPL', tsla: 'TSLA', nvda: 'NVDA'}
+    connects = []
+    sent_messages = []
+    fail_on_param = {'value': None}
+
+    class MultiplexWire:
+        def __init__(self, idx: int):
+            self.idx = idx
+            self.frames = asyncio.Queue()
+            self.closed = False
+
+        async def __aenter__(self):
+            connects.append(self.idx)
+            return self
+
+        async def __aexit__(self, *args):
+            self.closed = True
+            return False
+
+        async def send(self, message):
+            sent_messages.append((self.idx, message))
+            payload = json.loads(message)
+            params = [p.strip() for p in payload.get('params', '').split(',') if p.strip()]
+            if fail_on_param['value'] and any(fail_on_param['value'] in p for p in params):
+                fail_on_param['value'] = None
+                await self.frames.put(json.dumps({'status': 'error', 'message': 'rejected'}))
+                return
+            for p in params:
+                await self.frames.put(json.dumps({'status': 'success', 'message': f'subscribed to: {p}'}))
+
+        async def recv(self):
+            return await self.frames.get()
+
+    wires: list[MultiplexWire] = []
+
+    def connect_wire(url, key):
+        wire = MultiplexWire(len(wires) + 1)
+        wires.append(wire)
+        return wire
+
+    async def scenario():
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
+        cfg = MassiveConfig(base_url='https://fixture.test', api_key='fixture', max_subscriptions=32)
+        market = MarketCoordinator(
+            [aapl],
+            source='massive',
+            required_channels=('quote', 'trade'),
+            replay_capacity=256,
+            max_bars=32,
+        )
+        caps = FeedCapabilities(
+            schema_version='1.0', source='massive', asset_classes=('equity',),
+            sessions=('regular',), latency_label='unknown', max_subscriptions=32,
+            history_limits=(), checked_at=now, permission_errors=(),
+        )
+
+        def adapter_factory(keys):
+            syms = {k.instrument_id: symbols_by_id[k.instrument_id] for k in keys}
+            return MassiveMarketAdapter(
+                symbols=syms,
+                config=cfg,
+                _connect=connect_wire,
+                symbol_lookup=lambda iid: symbols_by_id.get(iid),
+            )
+
+        owner = GenerationOwner(
+            market=market, factory=adapter_factory,
+            heartbeat_timeout=60, retry_delay=0.05, backfill_timeout=5,
+        )
+        from gabfin.contracts.market import AssetClass
+        pool = default_registry().profile('massive').pool_of(AssetClass.EQUITY)
+        subscriptions = DynamicSubscriptions(
+            owner=owner, registry=default_registry(), catalog=catalog,
+            capabilities=lambda: caps,
+            quota=lambda: QuotaSnapshot(slots={pool: 32}, checked_at=now),
+            session=lambda: 'regular',
+            supported=[
+                ChannelSupport('quote', asset_class='equity', session='regular'),
+                ChannelSupport('trade', asset_class='equity', session='regular'),
+            ],
+            clock=lambda: now,
+        )
+        gateway = MarketGateway(lambda ids: None, registered_keys=[], source='massive')
+        owner_id = uuid4()
+
+        # 1. Start generation 1 with AAPL
+        for ch in ('quote', 'trade'):
+            subscriptions.record(
+                Demand(schema_version='1.0', demand_id=uuid4(),
+                       key=SubscriptionKey(instrument_id=aapl, channel=ch, timeframe=None),
+                       priority='holding', owner=owner_id, expires_at=now + timedelta(hours=1)),
+                owner=owner_id,
+            )
+        await subscriptions.apply(on_applied=lambda: subscriptions.publish(gateway))
+        # Wait briefly for feed subscribe ACK to flip connected=True
+        for _ in range(40):
+            if owner.feed is not None and owner.feed.health.connected:
+                break
+            await asyncio.sleep(0.02)
+        assert owner.state.generation == 1
+        assert len(connects) == 1
+        epoch1 = market.epoch
+
+        # 2. Hot-extend with TSLA: MUST stay generation 1, same epoch, 1 WS connection
+        for ch in ('quote', 'trade'):
+            subscriptions.record(
+                Demand(schema_version='1.0', demand_id=uuid4(),
+                       key=SubscriptionKey(instrument_id=tsla, channel=ch, timeframe=None),
+                       priority='watchlist', owner=owner_id, expires_at=now + timedelta(hours=1)),
+                owner=owner_id,
+            )
+        await subscriptions.apply(on_applied=lambda: subscriptions.publish(gateway))
+        assert owner.state.generation == 1
+        assert market.epoch == epoch1
+        assert len(connects) == 1
+        assert wires[0].closed is False
+        assert {k.instrument_id for k in gateway.registered.values()} == {aapl, tsla}
+
+        # Emit TSLA quote on the SAME open wire #1 and verify MarketCoordinator receives it
+        ts_ms = int((datetime.now(timezone.utc) - timedelta(milliseconds=50)).timestamp() * 1000)
+        await wires[0].frames.put(json.dumps([
+            {'ev': 'Q', 'sym': 'TSLA', 'bp': 350.10, 'ap': 350.20, 't': ts_ms},
+        ]))
+        for _ in range(40):
+            snap = market.snapshot([tsla])
+            if snap.quotes:
+                break
+            await asyncio.sleep(0.02)
+        assert len(market.snapshot([tsla]).quotes) == 1
+        assert market.snapshot([tsla]).quotes[0].payload.bid.price == Decimal('350.1')
+
+        # 3. Simulate failed hot-extend when adding NVDA -> MUST gracefully fall back to replace()
+        fail_on_param['value'] = 'NVDA'
+        for ch in ('quote', 'trade'):
+            subscriptions.record(
+                Demand(schema_version='1.0', demand_id=uuid4(),
+                       key=SubscriptionKey(instrument_id=nvda, channel=ch, timeframe=None),
+                       priority='watchlist', owner=owner_id, expires_at=now + timedelta(hours=1)),
+                owner=owner_id,
+            )
+        await subscriptions.apply(on_applied=lambda: subscriptions.publish(gateway))
+        assert owner.state.generation == 2
+        for _ in range(40):
+            if len(connects) == 2:
+                break
+            await asyncio.sleep(0.02)
+        assert len(connects) == 2
+        assert wires[0].closed is True
+        assert {k.instrument_id for k in gateway.registered.values()} == {aapl, tsla, nvda}
+        await owner.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_startup_preseed_includes_directory_instruments(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+    from gabfin.universe.directory import InstrumentDirectory
+
+    spec = importlib.util.spec_from_file_location(
+        'desk_server_mod', Path(__file__).resolve().parents[2] / 'scripts' / 'desk-server.py'
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    candidates = SimpleNamespace(universe_at=lambda now: ())
+    directory = InstrumentDirectory(tmp_path / 'instruments.sqlite')
+    aapl_id, tsla_id, nvda_id, msft_id = uuid4(), uuid4(), uuid4(), uuid4()
+    directory.seed('AAPL', aapl_id)
+    directory.seed('TSLA', tsla_id)
+    directory.seed('NVDA', nvda_id)
+    directory.seed('MSFT', msft_id)
+
+    picked = mod._collect_preseed_instrument_ids(
+        candidates, directory, excluded_ids={aapl_id}, now_utc=NOW, limit=20
+    )
+    assert set(picked) == {tsla_id, nvda_id, msft_id}
+    assert aapl_id not in picked
+
+    capped = mod._collect_preseed_instrument_ids(
+        candidates, directory, excluded_ids={aapl_id}, now_utc=NOW, limit=2
+    )
+    assert len(capped) == 2

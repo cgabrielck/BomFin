@@ -180,6 +180,46 @@ class GenerationOwner:
 
     # --- Replacing the generation --------------------------------------
 
+    async def extend(self, keys) -> GenerationState | None:
+        """Hot-extend the live generation when target is a strict superset of owned keys.
+
+        Returns None when hot extension is unsupported or cannot complete cleanly,
+        allowing the caller to fall back to verified release + replace.
+        """
+        async with self._lock:
+            target = _ordered(keys)
+            if not self.is_live or not self._owned:
+                return None
+            current_ids = self._identities(self._owned)
+            target_ids = self._identities(target)
+            if not (current_ids < target_ids):
+                return None
+            feed = self._feed
+            if feed is None or not hasattr(feed, 'extend'):
+                return None
+            added = tuple(key for key in target if key.identity not in current_ids)
+            extend_cov = getattr(self._market, 'extend_coverage', None)
+            rollback_cov = getattr(self._market, 'rollback_coverage', None)
+            added_cov = ()
+            if extend_cov is not None:
+                added_cov = extend_cov(added)
+            try:
+                ok = await feed.extend(added)
+            except Exception:
+                ok = False
+            except BaseException:
+                if rollback_cov is not None and added_cov:
+                    rollback_cov(added_cov)
+                raise
+            if not ok or self._feed is not feed or not self.is_live:
+                if rollback_cov is not None and added_cov:
+                    rollback_cov(added_cov)
+                return None
+            if self._supervisor is not None and hasattr(self._supervisor, 'extend_keys'):
+                self._supervisor.extend_keys(added)
+            self._owned = target
+            return self.state
+
     async def replace(self, keys) -> GenerationState:
         """Move to a new generation over a new key set.
 

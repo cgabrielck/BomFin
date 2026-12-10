@@ -117,7 +117,7 @@ class MassiveMarketAdapter:
     Option aggregates are deliberately unavailable until separately verified.
     """
 
-    def __init__(self, *, symbols, config, _connect=None, license_observation=None):
+    def __init__(self, *, symbols, config, _connect=None, license_observation=None, symbol_lookup=None):
         import re
         if not symbols or len(set(symbols.values())) != len(symbols):
             raise ValueError('Unique explicit Massive symbols required')
@@ -126,6 +126,7 @@ class MassiveMarketAdapter:
             raise ValueError('Invalid Massive instrument mapping')
         self._symbols = dict(symbols)
         self._reverse = {s: i for i, s in symbols.items()}
+        self._symbol_lookup = symbol_lookup
         self._config, self._connect = config, _connect
         self._license = license_observation
         self._limit = config.max_subscriptions
@@ -202,6 +203,71 @@ class MassiveMarketAdapter:
         except BaseException:
             await self.close()
             raise
+
+    async def extend(self, added_keys) -> bool:
+        """Hot-subscribe additional keys on the open Massive WebSocket without reconnecting."""
+        if (
+            not added_keys
+            or not self.running
+            or self._closed
+            or self._exiting_session
+            or self._session is None
+            or not self._health.connected
+        ):
+            return False
+        import re
+        pattern = r'(?:[A-Z0-9]+(?:\.[A-Z0-9]+)*|O:[A-Z0-9]+[0-9]{6}[CP][0-9]{8})'
+        now = datetime.now(timezone.utc)
+        new_symbols: dict[UUID, str] = {}
+        new_params: set[str] = set()
+        existing_identities = {key.identity for key in self._requested}
+        new_keys: list[SubscriptionKey] = []
+        for key in added_keys:
+            if key.identity in existing_identities:
+                continue
+            if key.channel not in ('quote', 'trade') or key.timeframe is not None:
+                return False
+            symbol = self._symbols.get(key.instrument_id) or new_symbols.get(key.instrument_id)
+            if symbol is None and self._symbol_lookup is not None:
+                resolved = self._symbol_lookup(key.instrument_id)
+                if isinstance(resolved, str) and re.fullmatch(pattern, resolved):
+                    if resolved in self._reverse and self._reverse[resolved] != key.instrument_id:
+                        return False
+                    if resolved in new_symbols.values():
+                        return False
+                    symbol = resolved
+                    new_symbols[key.instrument_id] = symbol
+            if symbol is None:
+                return False
+            if self._license is not None:
+                product = 'options' if symbol.startswith('O:') else 'stocks'
+                if not self._license.product_realtime(product, now):
+                    return False
+            param = ('Q.' if key.channel == 'quote' else 'T.') + symbol
+            if param not in self._parameters:
+                new_params.add(param)
+            new_keys.append(key)
+        if not new_keys:
+            return True
+        if len(self._parameters | new_params) > self._limit:
+            return False
+        for iid, sym in new_symbols.items():
+            self._symbols[iid] = sym
+            self._reverse[sym] = iid
+        self._parameters.update(new_params)
+        try:
+            if new_params:
+                await self._session.subscribe(sorted(new_params))
+        except BaseException as exc:
+            for iid, sym in new_symbols.items():
+                self._symbols.pop(iid, None)
+                self._reverse.pop(sym, None)
+            self._parameters.difference_update(new_params)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            return False
+        self._requested = (*self._requested, *new_keys)
+        return True
 
     async def unsubscribe(self, keys):
         if any(k.identity not in {r.identity for r in self._requested} for k in keys):

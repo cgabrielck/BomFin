@@ -519,9 +519,52 @@ def dynamic_feed_factory(catalog, provider_config, observation, *, source='massi
             symbols[record.instrument_id] = symbol
         if not symbols:
             raise ValueError('Massive equity symbol required')
+        def _lookup_symbol(instrument_id):
+            record = catalog.get(instrument_id)
+            if record is None:
+                return None
+            return record.vendor_symbols.get('massive')
         return MassiveMarketAdapter(symbols=symbols, config=provider_config,
-                                    license_observation=observation)
+                                    license_observation=observation,
+                                    symbol_lookup=_lookup_symbol)
     return create
+
+
+def _collect_preseed_instrument_ids(candidate_store, directory, *, excluded_ids, now_utc, limit: int = 20):
+    """Collect up to `limit` unique equity UUIDs from candidates and registered directory."""
+    from uuid import NAMESPACE_URL, UUID, uuid5
+    seen = set(excluded_ids)
+    ordered = []
+    if candidate_store is not None:
+        for obs in candidate_store.universe_at(now_utc):
+            if len(ordered) >= limit:
+                return ordered
+            inst_id = obs.instrument
+            if inst_id in seen:
+                continue
+            if directory is not None:
+                try:
+                    directory.by_id(inst_id)
+                except KeyError:
+                    head = (obs.reason.split()[0].strip(',;:()').upper()
+                            if isinstance(obs.reason, str) and obs.reason.strip() else '')
+                    if head and head.isascii() and uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:' + head) == inst_id:
+                        directory.seed(head, inst_id)
+            seen.add(inst_id)
+            ordered.append(inst_id)
+    if directory is not None and len(ordered) < limit:
+        for raw_id in directory.instrument_ids:
+            if len(ordered) >= limit:
+                break
+            try:
+                inst_id = raw_id if isinstance(raw_id, UUID) else UUID(str(raw_id))
+            except ValueError:
+                continue
+            if inst_id in seen:
+                continue
+            seen.add(inst_id)
+            ordered.append(inst_id)
+    return ordered
 
 
 def massive_quota(observation, capabilities, provider_config, *, source='massive'):
@@ -898,18 +941,9 @@ async def serve(args) -> int:
                 desk_owner = runtime_owner(runtime)
                 seeded_ids = {k.instrument_id for k in keys}
                 recorded_any = False
-                preseeded_count = 0
-                for obs in universe['candidates'].universe_at(now_utc):
-                    if preseeded_count >= 8:
-                        break
-                    inst_id = obs.instrument
-                    if inst_id in seeded_ids:
-                        continue
-                    if catalog.get(inst_id) is None and directory is not None:
-                        head = (obs.reason.split()[0].strip(',;:()').upper()
-                                if isinstance(obs.reason, str) and obs.reason.strip() else '')
-                        if head and head.isascii() and uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:' + head) == inst_id:
-                            directory.seed(head, inst_id)
+                for inst_id in _collect_preseed_instrument_ids(
+                    universe['candidates'], directory, excluded_ids=seeded_ids, now_utc=now_utc, limit=20
+                ):
                     if catalog.get(inst_id) is None:
                         continue
                     expires_at = now_utc + timedelta(hours=24)
@@ -942,8 +976,6 @@ async def serve(args) -> int:
                         if exc.reason == 'quota_exhausted':
                             break
                         continue
-                    seeded_ids.add(inst_id)
-                    preseeded_count += 1
                     recorded_any = True
                 if recorded_any:
                     await subscriptions.apply()

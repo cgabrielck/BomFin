@@ -35,6 +35,13 @@ class FeedSupervisor:
         self._cleanup_verified = True
         self._subscription_attempted = False
 
+    def extend_keys(self, added_keys) -> None:
+        """Record keys hot-subscribed on the live feed so cleanup verification matches."""
+        existing = {key.identity for key in self._keys}
+        extra = tuple(key for key in added_keys if key.identity not in existing)
+        if extra:
+            self._keys = (*self._keys, *extra)
+
     async def _collect(self, feed):
         async for event in feed.events():
             if self._event_sink is not None:

@@ -302,3 +302,38 @@ for (const failure of ['snapshot_required', 'slow_consumer', 'sequence_hole']) {
     expect(firstFrames).toEqual(['snapshot', 'snapshot']);
   });
 }
+
+test('stream auto-recovers after more than 4 consecutive websocket drops', async ({
+  page,
+  market,
+}) => {
+  let connections = 0;
+  let firstRoute: Parameters<Parameters<typeof page.routeWebSocket>[1]>[0] | undefined;
+  await page.routeWebSocket('**/market/stream', (route) => {
+    const attempt = ++connections;
+    if (attempt === 1) {
+      firstRoute = route;
+      const server = route.connectToServer();
+      server.onMessage((message) => route.send(message));
+      route.onMessage((message) => server.send(message));
+      return;
+    }
+    if (attempt <= 5) {
+      route.close({ code: 1011, reason: 'simulated drop' });
+      return;
+    }
+    const server = route.connectToServer();
+    server.onMessage((message) => route.send(message));
+    route.onMessage((message) => server.send(message));
+  });
+  await paired(page, market);
+  // Drop active connection, then reject 4 consecutive reconnects; attempt #6 must still recover
+  await firstRoute?.close({ code: 1011, reason: 'initial drop' });
+  await expect(page.getByTestId('market-health')).toContainText('連線：已斷線');
+  await expect(page.getByTestId('market-health')).toContainText('連線：已連線', {
+    timeout: 20000,
+  });
+  await market.command('price', { symbol: 'AAPL', price: '215.25' });
+  await expect(page.getByTestId('last-price')).toHaveText('215.25');
+  expect(connections).toBeGreaterThanOrEqual(6);
+});
