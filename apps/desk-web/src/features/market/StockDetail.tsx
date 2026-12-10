@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PendingChartCommand } from '../../app/App';
 import { useServerSession } from '../../app/ServerSession';
 import type { SubscriptionKey } from '../../shared/contracts/generated';
+import { localizeMarketQuality, useTranslatedResearchResult } from '../../shared/i18n/backendText';
 import { useI18n, type I18nContextValue } from '../../shared/i18n/I18nContext';
 import type { AiChartDrawing, ChatPlaybookLens } from '../../shared/transport/chat';
 import { deskRequest, type DeskView } from '../../shared/transport/desk';
@@ -20,6 +21,7 @@ import { fetchOptionsAnalytics, type EventShieldView } from '../../shared/transp
 import ChartInspector from '../chart/ChartInspector';
 import ChartPanel, { type ChartTimeframeMode } from '../chart/ChartPanel';
 import { parseFiniteDecimal, type PositionCostOverlay } from '../chart/jlaw-primitives';
+import type { LiveChartQuote } from '../chart/SwingChartCanvas';
 import { AiFocusRisksTab } from '../cockpit/AiFocusRisksTab';
 import { CockpitTabs } from '../cockpit/CockpitTabs';
 import { DataStatusTab } from '../cockpit/DataStatusTab';
@@ -38,21 +40,10 @@ import MacroPanel from '../macro/MacroPanel';
 import ResearchCenter from '../research/ResearchCenter';
 import { useResearchView } from '../research/useResearchView';
 import { findCandidate, type Scenario } from './demo-catalog';
+import { StockTabBar, TRIAGE_OPTIONS, useOpenStockTabs } from './StockTabBar';
 import { useCandidatesList } from './useCandidatesList';
 import { useMarketSubscription } from './useMarketSubscription';
 import type { InstrumentResolution } from './useResolvedInstrument';
-
-const TRIAGE_OPTIONS: ReadonlyArray<{
-  grade: TriageGrade;
-  zhLabel: string;
-  enLabel: string;
-  zhShort: string;
-  enShort: string;
-}> = [
-  { grade: 1, zhLabel: '1:A級', enLabel: '1:Grade A', zhShort: 'A級', enShort: 'A' },
-  { grade: 2, zhLabel: '2:觀察', enLabel: '2:Watch', zhShort: '觀察', enShort: 'Watch' },
-  { grade: 3, zhLabel: '3:略過', enLabel: '3:Skip', zhShort: '略過', enShort: 'Skip' },
-];
 
 function mapLensToChat(lens: Lens): ChatPlaybookLens {
   if (lens === 'qullamaggie') return 'qullamaggie';
@@ -253,9 +244,28 @@ export default function StockDetail({
   onRegisterScreenshot,
 }: Props) {
   const session = useServerSession();
-  const { t, msg } = useI18n();
-  const { candidates } = useCandidatesList();
+  const { lang, t, msg } = useI18n();
+  const {
+    candidates,
+    loading: candidatesLoading,
+    error: candidatesError,
+  } = useCandidatesList();
   const candidate = resolution.instrument;
+  const candidatesCycleKey = `${session.mode}:${session.status}`;
+  const candidatesStartedRef = useRef('');
+  if (session.mode === 'server' && session.status !== 'paired') {
+    candidatesStartedRef.current = '';
+  } else if (candidatesLoading) {
+    candidatesStartedRef.current = candidatesCycleKey;
+  }
+  const watchlistSettled =
+    session.mode === 'demo'
+      ? candidates.length > 0
+      : session.status === 'paired' &&
+        !candidatesLoading &&
+        (candidatesStartedRef.current === candidatesCycleKey ||
+          candidates.length > 0 ||
+          Boolean(candidatesError));
   const keys: SubscriptionKey[] = candidate
     ? [{ instrument_id: candidate.id, channel: 'quote', timeframe: null }]
     : [];
@@ -275,6 +285,17 @@ export default function StockDetail({
   };
   const lens = controlledLens ?? localLens;
   const setLens = onLensChange ?? setLocalLens;
+  const lastActiveLensRef = useRef<Lens>(lens === 'none' ? 'jlaw_vcp' : lens);
+  useEffect(() => {
+    if (lens !== 'none') {
+      lastActiveLensRef.current = lens;
+    }
+  }, [lens]);
+  const exitNoneLensIfNeeded = useCallback(() => {
+    if (lens === 'none') {
+      setLens(lastActiveLensRef.current || 'jlaw_vcp');
+    }
+  }, [lens, setLens]);
   const inspectorCollapsed = controlledCollapsed ?? localCollapsed;
   const toggleInspector =
     onToggleInspector ?? (() => setLocalCollapsed((current) => !current));
@@ -285,6 +306,16 @@ export default function StockDetail({
   const requestVpWindow = isSwingMode ? prefs.vpWindow : undefined;
 
   const [swingData, setSwingData] = useState<ChartAnnotationsResponse | null>(null);
+  const [dailyOverlayState, setDailyOverlayState] = useState<{
+    key: string;
+    data: ChartAnnotationsResponse;
+  } | null>(null);
+  const [dailyOverlayLoading, setDailyOverlayLoading] = useState(false);
+  const [weeklyOverlayState, setWeeklyOverlayState] = useState<{
+    key: string;
+    data: ChartAnnotationsResponse;
+  } | null>(null);
+  const [weeklyOverlayLoading, setWeeklyOverlayLoading] = useState(false);
   const [swingLoading, setSwingLoading] = useState(false);
   const [swingError, setSwingError] = useState('');
   const [accountView, setAccountView] = useState<DeskView | null>(null);
@@ -318,6 +349,9 @@ export default function StockDetail({
         handleTimeframeChange(action.timeframe);
         if (action.session_mode) prefs.setSessionMode(action.session_mode);
       } else if (action.kind === 'toggle_overlays') {
+        if (Object.values(action.layers).some((enabled) => enabled === true)) {
+          exitNoneLensIfNeeded();
+        }
         prefs.setLayers(action.layers);
       } else if (action.kind === 'focus_date') {
         setNewsHighlight({
@@ -330,7 +364,16 @@ export default function StockDetail({
     if (maxConsumed > 0) {
       onConsumeChartCommands?.(symbolKey, maxConsumed);
     }
-  }, [chartCommands, symbol, timeframe, prefs.setSessionMode, prefs.setLayers, onConsumeChartCommands, msg]);
+  }, [
+    chartCommands,
+    symbol,
+    timeframe,
+    prefs.setSessionMode,
+    prefs.setLayers,
+    onConsumeChartCommands,
+    exitNoneLensIfNeeded,
+    msg,
+  ]);
 
   const researchEnabled = paired && !market.demo && Boolean(candidate);
   const cockpitPaired = paired && !market.demo;
@@ -371,7 +414,112 @@ export default function StockDetail({
     }
   }, [researchView.active, candidate?.id]);
 
-  // Fetch causal chart annotations when user enters daily, weekly, or intraday mode while paired.
+  const dailyOverlayKey = `${symbol.trim().toUpperCase()}|${lens}|${prefs.vpWindow}`;
+  const activeDailyOverlay =
+    timeframe === '1day'
+      ? swingData
+      : dailyOverlayState?.key === dailyOverlayKey
+        ? dailyOverlayState.data
+        : null;
+  const isDailyLoading = timeframe === '1day' ? swingLoading : dailyOverlayLoading;
+
+  const weeklyOverlayKey = `${symbol.trim().toUpperCase()}|${lens}`;
+  const activeWeeklyOverlay =
+    timeframe === '1week'
+      ? swingData
+      : weeklyOverlayState?.key === weeklyOverlayKey
+        ? weeklyOverlayState.data
+        : null;
+  const isWeeklyLoading = timeframe === '1week' ? swingLoading : weeklyOverlayLoading;
+
+  const translatedResearch = useTranslatedResearchResult(
+    cockpitPaired &&
+      lastCompletedJob?.status === 'completed' &&
+      (!candidate?.id || !lastCompletedJob.instrument_id || lastCompletedJob.instrument_id === candidate.id)
+      ? lastCompletedJob
+      : null,
+    lang,
+    researchView.phase.phase === 'ready' && researchView.phase.status.translation_supported === true,
+  );
+
+  // Keep a cached Daily (1day) structure reference so intraday (5m/15m/1h/4h), weekly (W),
+  // and live (1m) checkup cards can project Support/Resistance zones, Pivot, R:R plan, VPFR, and AVWAP cleanly.
+  useEffect(() => {
+    if (!paired || !candidate || timeframe === '1day') {
+      setDailyOverlayLoading(false);
+      return;
+    }
+    if (dailyOverlayState?.key === dailyOverlayKey) {
+      setDailyOverlayLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setDailyOverlayLoading(true);
+    fetchChartAnnotations(
+      symbol,
+      {
+        lens,
+        timeframe: '1day',
+        limit: 180,
+        vp_window: prefs.vpWindow,
+      },
+      controller.signal,
+    )
+      .then((response) => {
+        if (!controller.signal.aborted) {
+          setDailyOverlayState({ key: dailyOverlayKey, data: response });
+        }
+      })
+      .catch(() => {
+        // Optional reference overlay; intraday candles still render normally without it.
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setDailyOverlayLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [paired, candidate?.id, symbol, lens, prefs.vpWindow, timeframe, dailyOverlayKey, dailyOverlayState?.key]);
+
+  // Keep a cached Weekly (1week) structure reference so Weinstein weekly stage checkup works on all timeframes.
+  useEffect(() => {
+    if (!paired || !candidate || timeframe === '1week') {
+      setWeeklyOverlayLoading(false);
+      return;
+    }
+    if (weeklyOverlayState?.key === weeklyOverlayKey) {
+      setWeeklyOverlayLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setWeeklyOverlayLoading(true);
+    fetchChartAnnotations(
+      symbol,
+      {
+        lens,
+        timeframe: '1week',
+        limit: 180,
+      },
+      controller.signal,
+    )
+      .then((response) => {
+        if (!controller.signal.aborted) {
+          setWeeklyOverlayState({ key: weeklyOverlayKey, data: response });
+        }
+      })
+      .catch(() => {
+        // Optional weekly diagnostic overlay.
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setWeeklyOverlayLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [paired, candidate?.id, symbol, lens, timeframe, weeklyOverlayKey, weeklyOverlayState?.key]);
+
+  // Fetch causal chart annotations when user enters daily, weekly, or intraday mode while paired,
+  // plus silent periodic refresh so 5m/15m/1h/4h/D/W bars stay synced without resetting zoom.
   useEffect(() => {
     if (!isHistorical || !paired || !candidate) {
       setSwingData(null);
@@ -379,29 +527,43 @@ export default function StockDetail({
       setSwingError('');
       return;
     }
-    const controller = new AbortController();
+    let activeController = new AbortController();
+    let cancelled = false;
     setSwingData(null);
     setSwingLoading(true);
     setSwingError('');
-    fetchChartAnnotations(
-      symbol,
-      {
-        lens,
-        timeframe,
-        limit: 180,
-        session_mode: requestSessionMode,
-        vp_window: requestVpWindow,
-      },
-      controller.signal,
-    )
-      .then((response) => {
-        if (!controller.signal.aborted) {
+
+    const loadAnnotations = (silent: boolean) => {
+      if (!silent) {
+        activeController.abort();
+        activeController = new AbortController();
+      } else if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      const controller = silent ? new AbortController() : activeController;
+      fetchChartAnnotations(
+        symbol,
+        {
+          lens,
+          timeframe,
+          limit: 180,
+          session_mode: requestSessionMode,
+          vp_window: requestVpWindow,
+        },
+        controller.signal,
+      )
+        .then((response) => {
+          if (cancelled || controller.signal.aborted) return;
           setSwingData(response);
-          setSwingLoading(false);
-        }
-      })
-      .catch((failure: unknown) => {
-        if (!controller.signal.aborted) {
+          if (timeframe === '1day') {
+            setDailyOverlayState({ key: dailyOverlayKey, data: response });
+          } else if (timeframe === '1week') {
+            setWeeklyOverlayState({ key: weeklyOverlayKey, data: response });
+          }
+          if (!silent) setSwingLoading(false);
+        })
+        .catch((failure: unknown) => {
+          if (cancelled || controller.signal.aborted || silent) return;
           setSwingData(null);
           setSwingError(
             failure instanceof Error
@@ -409,11 +571,21 @@ export default function StockDetail({
               : msg('無法讀取本機日／週線因果資料', 'Local chart data is unavailable'),
           );
           setSwingLoading(false);
-        }
-      });
-    return () => controller.abort();
+        });
+    };
+
+    loadAnnotations(false);
+    const refreshMs = isSwingMode ? 120_000 : 30_000;
+    const timer = window.setInterval(() => loadAnnotations(true), refreshMs);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      activeController.abort();
+    };
   }, [
     isHistorical,
+    isSwingMode,
     paired,
     candidate?.id,
     symbol,
@@ -421,11 +593,13 @@ export default function StockDetail({
     timeframe,
     requestSessionMode,
     requestVpWindow,
+    dailyOverlayKey,
+    weeklyOverlayKey,
   ]);
 
-  // Fetch /v1/account in historical modes to hydrate What-If equity & open-position cost line.
+  // Fetch /v1/account across all timeframes to hydrate exposure checkup, What-If equity & position cost line.
   useEffect(() => {
-    if (!isHistorical || !paired || !candidate) {
+    if (!paired || !candidate) {
       setAccountView(null);
       return;
     }
@@ -439,11 +613,11 @@ export default function StockDetail({
         if (!controller.signal.aborted) setAccountView(null);
       });
     return () => controller.abort();
-  }, [isHistorical, paired, candidate?.id]);
+  }, [paired, candidate?.id]);
 
-  // Fetch /v1/strategies/breadth in historical modes for verdict & plain checkup context.
+  // Fetch /v1/strategies/breadth across all timeframes (including 1m) for verdict & plain checkup context.
   useEffect(() => {
-    if (!isHistorical || !paired || !candidate) {
+    if (!paired || !candidate) {
       setMarketBreadth(null);
       return;
     }
@@ -456,7 +630,7 @@ export default function StockDetail({
         if (!controller.signal.aborted) setMarketBreadth(null);
       });
     return () => controller.abort();
-  }, [isHistorical, paired, candidate?.id]);
+  }, [paired, candidate?.id]);
 
   // The same quote reaches this reader over HTTP and again over the WebSocket.
   // The event id plus the epoch is the market event identity, so one event
@@ -482,12 +656,11 @@ export default function StockDetail({
     return () => clearInterval(timer);
   }, []);
 
-  const tickerItems = useMemo(() => {
-    if (!candidate) return candidates;
-    return candidates.some((item) => item.id === candidate.id)
-      ? candidates
-      : [candidate, ...candidates];
-  }, [candidates, candidate]);
+  const { tabs: openTabs, addTab, closeTab } = useOpenStockTabs(
+    candidate,
+    candidates,
+    watchlistSettled,
+  );
 
   // Keyboard triage shortcuts with strict focus & dialog isolation.
   // Bound via useLayoutEffect so the listener is active in the exact frame `selected-symbol` mounts.
@@ -506,15 +679,15 @@ export default function StockDetail({
         ) {
           return;
         }
-        if (tickerItems.length <= 1) return;
-        const currentIndex = tickerItems.findIndex(
+        if (openTabs.length <= 1) return;
+        const currentIndex = openTabs.findIndex(
           (item) => item.symbol.toUpperCase() === symbol.toUpperCase(),
         );
         if (currentIndex < 0) return;
         event.preventDefault();
         const delta = event.key === 'ArrowUp' || event.key === '[' ? -1 : 1;
-        const nextIndex = (currentIndex + delta + tickerItems.length) % tickerItems.length;
-        navigate(tickerItems[nextIndex].symbol);
+        const nextIndex = (currentIndex + delta + openTabs.length) % openTabs.length;
+        navigate(openTabs[nextIndex].symbol);
         return;
       }
 
@@ -546,7 +719,7 @@ export default function StockDetail({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [candidate, shortcutsDisabled, tickerItems, symbol, navigate, onSetTriage, zenMode, newsHighlight]);
+  }, [candidate, shortcutsDisabled, openTabs, symbol, navigate, onSetTriage, zenMode, newsHighlight]);
 
   const latestSwingClose = useMemo(() => {
     const last = isSwingMode ? swingData?.bars.at(-1) : swingData?.intraday_candles?.at(-1);
@@ -564,7 +737,7 @@ export default function StockDetail({
   }, [accountView, symbol, candidate, isHistorical]);
 
   const suggestedPlan = useMemo<TradePlanOverride | null>(() => {
-    const jlaw = swingData?.active_structure?.jlaw;
+    const jlaw = swingData?.active_structure?.jlaw ?? activeDailyOverlay?.active_structure?.jlaw;
     if (!jlaw) return null;
     const rrEntry = parseFiniteDecimal(jlaw.risk_reward?.entry);
     const rrStop = parseFiniteDecimal(jlaw.risk_reward?.stop);
@@ -589,11 +762,14 @@ export default function StockDetail({
       };
     }
     return null;
-  }, [swingData?.active_structure?.jlaw]);
+  }, [swingData?.active_structure?.jlaw, activeDailyOverlay?.active_structure?.jlaw]);
 
   const effectiveEarnings = useMemo<EarningsResponse | null>(() => {
     if (fetchedEarnings) return fetchedEarnings;
-    const inline = swingData?.earnings;
+    const inline =
+      swingData?.earnings ??
+      activeDailyOverlay?.earnings ??
+      activeWeeklyOverlay?.earnings;
     if (!inline) return null;
     return {
       symbol: inline.symbol,
@@ -604,7 +780,12 @@ export default function StockDetail({
       notice: inline.notice ?? null,
       events: [],
     };
-  }, [fetchedEarnings, swingData?.earnings]);
+  }, [
+    fetchedEarnings,
+    swingData?.earnings,
+    activeDailyOverlay?.earnings,
+    activeWeeklyOverlay?.earnings,
+  ]);
 
   const latestJobStatus =
     researchView.active?.status ??
@@ -614,6 +795,30 @@ export default function StockDetail({
     market.streamStatus === 'demo' || market.streamStatus === 'needs_pair'
       ? null
       : market.streamStatus;
+
+  const quote = candidate
+    ? market.snapshot?.quotes.find((event) => event.instrument_id === candidate.id)?.payload
+    : undefined;
+  const hiddenData =
+    market.demo && (scenario === 'missing' || scenario === 'empty');
+  const liveQuote = useMemo<LiveChartQuote | null>(() => {
+    if (hiddenData || market.demo || !quote) return null;
+    const lastPrice = parseFiniteDecimal(quote.last?.price);
+    const bidPrice = parseFiniteDecimal(quote.bid?.price);
+    const askPrice = parseFiniteDecimal(quote.ask?.price);
+    const resolvedPrice =
+      lastPrice ??
+      (bidPrice !== null && askPrice !== null ? (bidPrice + askPrice) / 2 : bidPrice ?? askPrice);
+    if (resolvedPrice === null || resolvedPrice <= 0) return null;
+    const rawTime =
+      quote.last?.event_at ??
+      quote.bid?.event_at ??
+      quote.ask?.event_at ??
+      market.snapshot?.as_of;
+    const parsedMs = rawTime ? Date.parse(rawTime) : NaN;
+    const eventAtMs = Number.isFinite(parsedMs) ? parsedMs : Date.now();
+    return { price: resolvedPrice, eventAtMs };
+  }, [hiddenData, market.demo, quote, market.snapshot?.as_of]);
 
   if (!candidate) {
     return (
@@ -647,13 +852,8 @@ export default function StockDetail({
     );
   }
 
-  const quote = market.snapshot?.quotes.find(
-    (event) => event.instrument_id === candidate.id,
-  )?.payload;
-  const note = market.demo ? findCandidate(symbol) : null;
+  const note = market.demo ? findCandidate(symbol, lang) : null;
   const point = quote?.last;
-  const hiddenData =
-    market.demo && (scenario === 'missing' || scenario === 'empty');
   const price = hiddenData ? '—' : (point?.price ?? '—');
   const currentTriage = triageMap[symbol.toUpperCase()];
 
@@ -677,6 +877,40 @@ export default function StockDetail({
 
       {!zenMode && (
         <>
+          <StockTabBar
+            tabs={openTabs}
+            activeSymbol={symbol}
+            triageMap={triageMap}
+            navAriaLabel={market.demo ? t('stock.watchlistDemoAria') : t('stock.watchlistServerAria')}
+            onSelect={(nextSymbol) => navigate(nextSymbol)}
+            onAddTab={(rawSymbol) => addTab(rawSymbol, (sym) => navigate(sym))}
+            onCloseTab={(targetSymbol) => closeTab(targetSymbol, symbol, (sym) => navigate(sym))}
+            msg={msg}
+            triageControls={
+              onSetTriage ? (
+                <div className="triage-controls" role="group" aria-label={t('stock.triageAria')}>
+                  {TRIAGE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.grade}
+                      type="button"
+                      className={`triage-pill grade-${opt.grade} ${currentTriage === opt.grade ? 'active' : ''}`}
+                      aria-pressed={currentTriage === opt.grade}
+                      data-testid={`triage-btn-${opt.grade}`}
+                      onClick={() => onSetTriage(symbol, opt.grade)}
+                    >
+                      {msg(opt.zhLabel, opt.enLabel)}
+                    </button>
+                  ))}
+                </div>
+              ) : undefined
+            }
+          />
+          {triageError && (
+            <p role="status" className="tiny tone-down" data-testid="triage-error">
+              {triageError}
+            </p>
+          )}
+
           <div className="heading">
             <div>
               <h1>{t('stock.pageTitle')}</h1>
@@ -690,60 +924,6 @@ export default function StockDetail({
               {t('stock.backOverview')}
             </button>
           </div>
-
-          <div className="watchlist-triage-bar">
-            <nav
-              className="ticker-strip"
-              aria-label={market.demo ? t('stock.watchlistDemoAria') : t('stock.watchlistServerAria')}
-            >
-              {tickerItems.map((item) => {
-                const grade = triageMap[item.symbol.toUpperCase()];
-                const gradeOpt = TRIAGE_OPTIONS.find((opt) => opt.grade === grade);
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`ticker-chip ${symbol === item.symbol ? 'active' : ''}`}
-                    aria-pressed={symbol === item.symbol}
-                    onClick={() => navigate(item.symbol)}
-                  >
-                    <span className="ticker-chip-symbol">{item.symbol}</span>{' '}
-                    <span className="ticker-chip-name">{item.name}</span>
-                    {gradeOpt && (
-                      <span
-                        className={`ticker-triage-tag grade-${gradeOpt.grade}`}
-                        data-testid={`ticker-triage-${item.symbol}`}
-                      >
-                        {msg(gradeOpt.zhShort, gradeOpt.enShort)}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-
-            {onSetTriage && (
-              <div className="triage-controls" role="group" aria-label={t('stock.triageAria')}>
-                {TRIAGE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.grade}
-                    type="button"
-                    className={`triage-pill grade-${opt.grade} ${currentTriage === opt.grade ? 'active' : ''}`}
-                    aria-pressed={currentTriage === opt.grade}
-                    data-testid={`triage-btn-${opt.grade}`}
-                    onClick={() => onSetTriage(symbol, opt.grade)}
-                  >
-                    {msg(opt.zhLabel, opt.enLabel)}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-          {triageError && (
-            <p role="status" className="tiny tone-down" data-testid="triage-error">
-              {triageError}
-            </p>
-          )}
         </>
       )}
 
@@ -752,47 +932,52 @@ export default function StockDetail({
           {!zenMode && (
             <>
               <div className="quote-head">
-                <div className="quote-head-main">
-                  <div className="quote-symbol-row">
-                    <h2>
-                      <span data-testid="selected-symbol">{symbol}</span>
-                    </h2>
-                    <span className="muted-copy">{candidate.name}</span>
-                  </div>
-                  <div className="price">
-                    <span data-testid="last-price">{price}</span>{' '}
-                    <small>USD · {market.demo ? t('stock.demoPriceLabel') : t('stock.livePriceLabel')}</small>
-                  </div>
-                </div>
-
-                <div className="bbo-quotes" aria-label={msg('最佳買賣報價', 'Best bid & offer')}>
-                  {(['bid', 'ask'] as const).map((side) => {
-                    const value = hiddenData ? null : quote?.[side];
-                    return (
-                      <div className="bbo-side" key={side}>
-                        <div className="bbo-side-label">
-                          {side === 'bid' ? t('stock.bidLabel') : t('stock.askLabel')} · USD
-                        </div>
-                        <strong data-testid={`${side}-price`}>
-                          {value?.price ?? '—'}
-                        </strong>
-                        <p className="tiny" data-testid={`${side}-source`}>
-                          {ageLabel(value?.event_at, now, msg)}
-                          <br />
-                          {t('stock.sourceTime')}
-                          {value?.event_at ?? t('stock.unknown')}
-                        </p>
+                <div className="quote-head-stack">
+                  <div className="quote-head-top">
+                    <div className="quote-head-main">
+                      <div className="quote-symbol-row">
+                        <h2>
+                          <span data-testid="selected-symbol">{symbol}</span>
+                        </h2>
+                        <span className="muted-copy">{candidate.name}</span>
                       </div>
-                    );
-                  })}
+                      <div className="price">
+                        <span data-testid="last-price">{price}</span>{' '}
+                        <small>USD · {market.demo ? t('stock.demoPriceLabel') : t('stock.livePriceLabel')}</small>
+                      </div>
+                    </div>
+                    <div className="quote-head-badges">
+                      <span className="pill amber">{t('stock.unverifiedEquity')}</span>
+                      {macroShield && (macroShield.status === 'blocked' || macroShield.status === 'caution') && macroShield.next_event_date && (
+                        <span className={`pill ${macroShield.status === 'blocked' ? 'down' : 'amber'}`} data-testid="stock-macro-event-pill">
+                          {macroShield.next_event_kind ?? 'MACRO'} {macroShield.next_event_date} ({macroShield.trading_days_away ?? '?'}d)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="bbo-quotes" aria-label={msg('最佳買賣報價', 'Best bid & offer')}>
+                    {(['bid', 'ask'] as const).map((side) => {
+                      const value = hiddenData ? null : quote?.[side];
+                      return (
+                        <div className="bbo-side" key={side}>
+                          <div className="bbo-side-label">
+                            {side === 'bid' ? t('stock.bidLabel') : t('stock.askLabel')} · USD
+                          </div>
+                          <strong data-testid={`${side}-price`}>
+                            {value?.price ?? '—'}
+                          </strong>
+                          <p className="tiny bbo-source" data-testid={`${side}-source`}>
+                            <span className="bbo-meta-line">{ageLabel(value?.event_at, now, msg)}</span>
+                            <span className="bbo-meta-line" title={value?.event_at ?? undefined}>
+                              {t('stock.sourceTime')}
+                              {value?.event_at ?? t('stock.unknown')}
+                            </span>
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-
-                <span className="pill amber">{t('stock.unverifiedEquity')}</span>
-                {macroShield && (macroShield.status === 'blocked' || macroShield.status === 'caution') && macroShield.next_event_date && (
-                  <span className={`pill ${macroShield.status === 'blocked' ? 'down' : 'amber'}`} data-testid="stock-macro-event-pill">
-                    {macroShield.next_event_kind ?? 'MACRO'} {macroShield.next_event_date} ({macroShield.trading_days_away ?? '?'}d)
-                  </span>
-                )}
               </div>
 
               {market.loading && (
@@ -810,10 +995,20 @@ export default function StockDetail({
                 >
                   {market.error.message}
                   {msg('；沒有套用其他股票的價格。', '; no prices substituted from another ticker.')}
+                  {market.streamStatus === 'unavailable' && market.retry && (
+                    <button
+                      type="button"
+                      className="btn-secondary tiny"
+                      style={{ marginLeft: '0.75rem' }}
+                      onClick={market.retry}
+                    >
+                      {msg('立即重試', 'Retry now')}
+                    </button>
+                  )}
                 </div>
               )}
               {!hiddenData && quote && (
-                <p className="tiny" data-testid="market-source">
+                <p className="tiny market-source" data-testid="market-source">
                   {msg('來源：', 'Source: ')}
                   {market.demo
                     ? msg('本機人工樣本', 'Local synthetic sample')
@@ -842,6 +1037,7 @@ export default function StockDetail({
                       recovering: msg('重新取得快照', 'Recovering snapshot'),
                       disconnected: msg('已斷線，顯示最後已知資料', 'Disconnected, showing last known data'),
                       unauthorized: msg('登入失效', 'Session expired'),
+                      unavailable: msg('服務暫時不可用（自動重試中）', 'Service temporarily unavailable (retrying)'),
                       error: msg('資料驗證失敗', 'Validation error'),
                       needs_pair: msg('等待登入', 'Awaiting pairing'),
                       demo: msg('示範', 'Demo'),
@@ -862,7 +1058,9 @@ export default function StockDetail({
                       : t('stock.unknown')}
                   <br />
                   {msg('報價品質：', 'Quote quality: ')}
-                  {market.snapshot?.quotes[0]?.payload.quality.join('、') || t('stock.unknown')}{' '}
+                  {market.snapshot?.quotes[0]?.payload.quality
+                    .map((code) => localizeMarketQuality(code, lang))
+                    .join(lang === 'en' ? ', ' : '、') || t('stock.unknown')}{' '}
                   · {msg('連線正常不代表價格新鮮。', 'Connected does not guarantee fresh ticks.')}
                 </div>
               )}
@@ -879,9 +1077,12 @@ export default function StockDetail({
             lens={lens}
             onLensChange={setLens}
             swingData={swingData}
+            dailyOverlayData={activeDailyOverlay}
+            liveQuote={liveQuote}
             swingLoading={swingLoading}
             swingError={swingError}
             positionOverlay={positionOverlay}
+            selectedIndicators={prefs.selectedIndicators}
             inspectorCollapsed={inspectorCollapsed}
             onToggleInspector={toggleInspector}
             sessionMode={prefs.sessionMode}
@@ -890,7 +1091,10 @@ export default function StockDetail({
             onVpWindowChange={prefs.setVpWindow}
             layers={prefs.baseLayers}
             effectiveLayers={prefs.effectiveLayers}
-            onToggleLayer={prefs.toggleLayer}
+            onToggleLayer={(key) => {
+              exitNoneLensIfNeeded();
+              prefs.toggleLayer(key);
+            }}
             tradePlanOverride={prefs.tradePlanOverride}
             onTradePlanChange={prefs.setTradePlanOverride}
             sizingHint={sizingHint}
@@ -913,6 +1117,7 @@ export default function StockDetail({
                 paired: cockpitPaired,
                 timeframe,
                 swingData,
+                dailyOverlayData: activeDailyOverlay,
                 marketBreadth,
                 earnings: effectiveEarnings,
               }}
@@ -921,17 +1126,41 @@ export default function StockDetail({
                 presetQueries: prefs.presetQueries,
                 onApplyPreset: (presetId: ViewPresetId) => {
                   const recommendation = prefs.applyPreset(presetId);
-                  setLens(recommendation.lens);
+                  if (recommendation.lens) {
+                    setLens(recommendation.lens);
+                  }
                   if (timeframe === '1m') handleTimeframeChange('1day');
                 },
                 onSetPresetQuery: prefs.setPresetQuery,
                 onCleanChart: () => {
                   prefs.applyCleanChart();
-                  setLens('none');
                 },
                 onResetDefaults: () => {
                   prefs.resetDefaults();
                   setLens('jlaw_vcp');
+                },
+                selectedIndicators: prefs.selectedIndicators,
+                selectedRules: prefs.selectedRules,
+                customPanelOpen: prefs.customPanelOpen,
+                strategySentence: prefs.strategySentence,
+                onToggleIndicator: (id) => {
+                  exitNoneLensIfNeeded();
+                  prefs.toggleIndicator(id);
+                },
+                onToggleRule: (id) => {
+                  exitNoneLensIfNeeded();
+                  prefs.toggleRule(id);
+                },
+                onSetSelectedRules: (rules) => {
+                  exitNoneLensIfNeeded();
+                  prefs.setSelectedRules(rules);
+                },
+                onCustomPanelOpenChange: prefs.setCustomPanelOpen,
+                onApplyStrategySentence: (result, rawSentence) => {
+                  if (result.matched && !result.isClean) {
+                    exitNoneLensIfNeeded();
+                  }
+                  prefs.applyParsedStrategy(result, rawSentence);
                 },
               }}
               activeTab={prefs.activeTab}
@@ -942,13 +1171,39 @@ export default function StockDetail({
               panels={{
                 checkup: (
                   <PlainCheckupTab
+                    symbol={symbol}
                     paired={cockpitPaired}
                     timeframe={timeframe}
                     swingData={swingData}
-                    weeklySwingData={timeframe === '1week' ? swingData : null}
+                    dailyOverlayData={activeDailyOverlay}
+                    weeklySwingData={activeWeeklyOverlay}
+                    dailyLoading={isDailyLoading}
+                    weeklyLoading={isWeeklyLoading}
                     marketBreadth={marketBreadth}
                     earnings={effectiveEarnings}
-                    onToggleRuleLayer={prefs.toggleRuleLayer}
+                    selectedRules={prefs.selectedRules}
+                    tradePlan={prefs.tradePlanOverride ?? suggestedPlan}
+                    account={accountView}
+                    onToggleRuleLayer={(keys) => {
+                      if (!prefs.isRuleApplied(keys)) {
+                        exitNoneLensIfNeeded();
+                      }
+                      prefs.toggleRuleLayer(keys);
+                    }}
+                    onToggleRuleIndicators={(layersToEnable, indicatorsToEnable) => {
+                      const alreadyApplied = prefs.isRuleApplied(layersToEnable);
+                      if (!alreadyApplied) {
+                        exitNoneLensIfNeeded();
+                      }
+                      prefs.toggleRuleLayer(layersToEnable);
+                      if (!alreadyApplied) {
+                        for (const indicator of indicatorsToEnable) {
+                          if (!prefs.selectedIndicators.includes(indicator)) {
+                            prefs.toggleIndicator(indicator);
+                          }
+                        }
+                      }
+                    }}
                     isRuleApplied={prefs.isRuleApplied}
                   />
                 ),
@@ -959,6 +1214,8 @@ export default function StockDetail({
                     instrumentId={candidate.id}
                     latestCompletedJob={lastCompletedJob}
                     latestJobStatus={latestJobStatus}
+                    translatedResult={translatedResearch.result}
+                    translating={translatedResearch.translating}
                     onAskAi={(targetSymbol) => {
                       if (onAskAi) onAskAi(targetSymbol, mapLensToChat(lens));
                       else planned(msg('研究聊天', 'Research chat'));
@@ -1009,6 +1266,7 @@ export default function StockDetail({
                     paired={cockpitPaired}
                     streamStatus={dataStatusStream}
                     swingData={swingData}
+                    dailyOverlayData={activeDailyOverlay}
                     sessionMode={prefs.sessionMode}
                     vpWindow={prefs.vpWindow}
                     marketBreadth={marketBreadth}

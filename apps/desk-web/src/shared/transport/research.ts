@@ -1,3 +1,5 @@
+import { tMsg, type Lang } from '../i18n/I18nContext';
+
 /**
  * The research surface, as the browser sees it.
  *
@@ -38,6 +40,8 @@ export interface ResearchStatus {
   configured: boolean;
   /** Why research cannot run, or null when it can. */
   reason: string | null;
+  /** True when on-demand translation of existing reports is supported. */
+  translation_supported?: boolean;
 }
 
 /**
@@ -136,7 +140,7 @@ export interface ResearchJobDetail extends ResearchJob {
 /** The session is gone; the desk has to treat this as an expiry. */
 export class ResearchSessionRequired extends Error {
   readonly status = 401;
-  constructor(message = '登入已過期') {
+  constructor(message = tMsg('登入已過期', 'Your session has expired')) {
     super(message);
     this.name = 'ResearchSessionRequired';
   }
@@ -154,7 +158,7 @@ export class ResearchInvalid extends Error {
 /** There is no such job. */
 export class ResearchMissing extends Error {
   readonly status = 404;
-  constructor(message = '找不到這個研究工作') {
+  constructor(message = tMsg('找不到這個研究工作', 'Research job not found')) {
     super(message);
     this.name = 'ResearchMissing';
   }
@@ -203,11 +207,11 @@ async function detailOf(response: Response): Promise<string | null> {
 async function readJson(response: Response): Promise<unknown> {
   const text = await response.text();
   if (text.length > MAX_BODY_BYTES)
-    throw new ResearchUnavailable('研究資料過大', 503);
+    throw new ResearchUnavailable(tMsg('研究資料過大', 'Research payload too large'), 503);
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    throw new ResearchUnavailable('研究回應格式無法解析', 503);
+    throw new ResearchUnavailable(tMsg('研究回應格式無法解析', 'Unable to parse research response'), 503);
   }
 }
 
@@ -225,18 +229,32 @@ export function csrfNonce(): string | null {
   }
 }
 
+export const csrfToken = csrfNonce;
+
 async function guard(response: Response): Promise<void> {
   if (response.status === 401)
-    throw new ResearchSessionRequired('研究請求被拒絕（登入狀態可能已失效）');
-  if (response.status === 400)
-    throw new ResearchInvalid((await detailOf(response)) ?? '研究請求不被接受');
+    throw new ResearchSessionRequired(
+      tMsg('研究請求被拒絕（登入狀態可能已失效）', 'Research request refused (session may have expired)'),
+    );
+  if (response.status === 400 || response.status === 422)
+    throw new ResearchInvalid((await detailOf(response)) ?? tMsg('研究請求不被接受', 'Research request was rejected'));
   if (response.status === 404) throw new ResearchMissing();
+  if (response.status === 429) {
+    const detail = await detailOf(response);
+    throw new ResearchUnavailable(
+      detail ?? tMsg('研究服務配額或預算暫時受限', 'Research quota or budget limit reached'),
+      429,
+    );
+  }
   if (response.status === 503) {
     const detail = await detailOf(response);
-    throw new ResearchUnavailable(detail ?? '研究服務尚未設定或暫時不可用', 503);
+    throw new ResearchUnavailable(
+      detail ?? tMsg('研究服務尚未設定或暫時不可用', 'Research service is unconfigured or temporarily unavailable'),
+      503,
+    );
   }
   if (!response.ok)
-    throw new ResearchUnavailable('研究服務暫時不可用', response.status);
+    throw new ResearchUnavailable(tMsg('研究服務暫時不可用', 'Research service is temporarily unavailable'), response.status);
 }
 
 /** Read the research plane's own readiness. */
@@ -252,10 +270,13 @@ export async function fetchResearchStatus(
   await guard(response);
   const body = await readJson(response);
   if (!isRecord(body))
-    throw new ResearchUnavailable('研究狀態格式無法解析', 503);
+    throw new ResearchUnavailable(tMsg('研究狀態格式無法解析', 'Unable to parse research status response'), 503);
   return {
     configured: body.configured === true,
     reason: textOf(body.reason),
+    ...(typeof body.translation_supported === 'boolean'
+      ? { translation_supported: body.translation_supported }
+      : {}),
   };
 }
 
@@ -272,7 +293,7 @@ export async function fetchResearchJobs(
   await guard(response);
   const body = await readJson(response);
   if (!isRecord(body) || !Array.isArray(body.jobs))
-    throw new ResearchUnavailable('研究工作清單格式無法解析', 503);
+    throw new ResearchUnavailable(tMsg('研究工作清單格式無法解析', 'Unable to parse research job list'), 503);
   return body.jobs.filter(isRecord).map(parseJob);
 }
 
@@ -327,9 +348,12 @@ export async function createResearchJob(
   instrumentId: string,
   role: ResearchRole | null,
   signal?: AbortSignal,
+  language?: Lang,
 ): Promise<ResearchJob> {
   const nonce = csrfNonce();
-  if (!nonce) throw new ResearchSessionRequired('請重新配對登入');
+  if (!nonce) throw new ResearchSessionRequired(tMsg('請重新配對登入', 'Please pair and sign in again'));
+  const payload: Record<string, unknown> = { instrument_id: instrumentId, role };
+  if (language) payload.language = language;
   const response = await fetch('/v1/research/jobs', {
     method: 'POST',
     credentials: 'same-origin',
@@ -340,13 +364,61 @@ export async function createResearchJob(
       Accept: 'application/json',
       'X-CSRF-Token': nonce,
     },
-    body: JSON.stringify({ instrument_id: instrumentId, role }),
+    body: JSON.stringify(payload),
   });
   await guard(response);
   const body = await readJson(response);
   if (!isRecord(body))
-    throw new ResearchUnavailable('研究工作格式無法解析', 503);
+    throw new ResearchUnavailable(tMsg('研究工作格式無法解析', 'Unable to parse research job response'), 503);
   return parseJob(body);
+}
+
+export const startResearchJob = createResearchJob;
+
+export interface TranslateResearchJobResponse {
+  job_id: string;
+  target_lang: Lang;
+  result: ResearchRoleResult | ResearchGraphResult;
+  cached: boolean;
+}
+
+/** Translate an existing completed research report into `targetLang`. */
+export async function translateResearchJob(
+  jobId: string,
+  targetLang: Lang,
+  signal?: AbortSignal,
+): Promise<TranslateResearchJobResponse> {
+  const nonce = csrfToken();
+  if (!nonce) throw new ResearchSessionRequired(tMsg('請重新配對登入', 'Please pair and sign in again'));
+  const response = await fetch(
+    `/v1/research/jobs/${encodeURIComponent(jobId)}/translate`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-CSRF-Token': nonce,
+      },
+      body: JSON.stringify({ target_lang: targetLang }),
+    },
+  );
+  await guard(response);
+  const body = await readJson(response);
+  if (!isRecord(body) || !isRecord(body.result)) {
+    throw new ResearchUnavailable(
+      tMsg('研究翻譯回應格式無法解析', 'Unable to parse research translation response'),
+      503,
+    );
+  }
+  return {
+    job_id: textOf(body.job_id) ?? jobId,
+    target_lang: body.target_lang === 'en' ? 'en' : 'zh-TW',
+    result: body.result as unknown as ResearchRoleResult | ResearchGraphResult,
+    cached: body.cached === true,
+  };
 }
 
 /** Read one job, including its result, checks and snapshot metadata. */
@@ -366,7 +438,7 @@ export async function fetchResearchJob(
   await guard(response);
   const body = await readJson(response);
   if (!isRecord(body))
-    throw new ResearchUnavailable('研究工作格式無法解析', 503);
+    throw new ResearchUnavailable(tMsg('研究工作格式無法解析', 'Unable to parse research job response'), 503);
   const job = parseJob(body);
   return {
     ...job,

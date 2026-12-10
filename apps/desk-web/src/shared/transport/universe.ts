@@ -1,3 +1,4 @@
+import { tMsg } from '../i18n/I18nContext';
 import { csrfNonce } from './research';
 
 export interface Resolution {
@@ -18,8 +19,15 @@ async function request(path: string, signal: AbortSignal, symbols?: string) {
     headers: symbols === undefined ? {} : { 'Content-Type': 'application/json', 'x-csrf-token': csrfNonce() ?? '' },
     body: symbols === undefined ? undefined : JSON.stringify({ symbols }),
   });
-  if (!response.ok) throw new Error(response.status === 401 || response.status === 403
-    ? '請重新配對登入' : response.status === 404 ? '候選服務尚未接入' : '清單請求失敗，請檢查輸入或稍後重試');
+  if (!response.ok) {
+    throw new Error(
+      response.status === 401 || response.status === 403
+        ? tMsg('請重新配對登入', 'Please pair and sign in again')
+        : response.status === 404
+          ? tMsg('候選服務尚未接入', 'Candidate universe service is not connected')
+          : tMsg('清單請求失敗，請檢查輸入或稍後重試', 'Watchlist request failed; check symbols or retry later'),
+    );
+  }
   return response.json();
 }
 export interface CandidateView {
@@ -30,7 +38,7 @@ export interface CandidateView {
 }
 export async function fetchCandidateView(signal: AbortSignal): Promise<CandidateView> {
   const body = await request('/v1/universe', signal);
-  if (!Array.isArray(body.candidates)) throw new Error('候選資料格式錯誤');
+  if (!Array.isArray(body.candidates)) throw new Error(tMsg('候選資料格式錯誤', 'Invalid candidate universe payload'));
   return body;
 }
 export async function fetchCandidates(signal: AbortSignal): Promise<CandidateEntry[]> {
@@ -38,6 +46,6 @@ export async function fetchCandidates(signal: AbortSignal): Promise<CandidateEnt
 }
 export async function resolveSymbols(symbols: string, signal: AbortSignal): Promise<Resolution[]> {
   const body = await request('/v1/universe/resolve', signal, symbols);
-  if (!Array.isArray(body.results)) throw new Error('清單資料格式錯誤');
+  if (!Array.isArray(body.results)) throw new Error(tMsg('清單資料格式錯誤', 'Invalid symbol resolution payload'));
   return body.results;
 }

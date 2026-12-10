@@ -213,7 +213,7 @@ export function useResearchView(
       setSubmitting(true);
       setProblem(null);
       try {
-        const job = await createResearchJob(target, role);
+        const job = await createResearchJob(target, role, undefined, lang);
         if (current !== generation.current) return;
         setJobs((previous) => [job, ...previous]);
         setWatched(job.job_id);
@@ -233,7 +233,7 @@ export function useResearchView(
         if (current === generation.current) setSubmitting(false);
       }
     },
-    [expire],
+    [expire, lang],
   );
 
   const watch = useCallback((jobId: string) => {

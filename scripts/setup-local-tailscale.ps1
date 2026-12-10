@@ -148,8 +148,8 @@ function Set-DeskTaskAndStart {
 
     Start-ScheduledTask -TaskName $ScheduledTaskName
 
-    # Wait up to 30s for listener on expected address/port
-    $deadline = (Get-Date).AddSeconds(30)
+    # Wait up to 60s for listener on expected address/port (Massive probe + startup can take ~35s)
+    $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline) {
         $conn = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($conn) {

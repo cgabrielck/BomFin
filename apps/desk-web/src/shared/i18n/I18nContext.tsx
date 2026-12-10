@@ -46,6 +46,16 @@ export interface I18nContextValue {
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
+export function getActiveLang(): Lang {
+  return typeof document !== 'undefined' && document.documentElement.dataset.lang === 'en'
+    ? 'en'
+    : 'zh-TW';
+}
+
+export function tMsg(zh: string, enText: string): string {
+  return getActiveLang() === 'en' ? enText : zh;
+}
+
 function initialLang(): Lang {
   try {
     return window.localStorage.getItem(STORAGE_KEY) === 'en' ? 'en' : 'zh-TW';
@@ -59,10 +69,22 @@ export function I18nProvider({ children }: PropsWithChildren): JSX.Element {
 
   useLayoutEffect(() => {
     document.documentElement.dataset.lang = lang;
-    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-Hant';
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-Hant-HK';
+    document.title =
+      lang === 'en'
+        ? 'BomFin · US Equity Research & Market Desk'
+        : 'BomFin · 美股研究與行情工作台';
   }, [lang]);
 
   const setLang = useCallback((next: Lang) => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.lang = next;
+      document.documentElement.lang = next === 'en' ? 'en' : 'zh-Hant-HK';
+      document.title =
+        next === 'en'
+          ? 'BomFin · US Equity Research & Market Desk'
+          : 'BomFin · 美股研究與行情工作台';
+    }
     setLangState(next);
     try {
       window.localStorage.setItem(STORAGE_KEY, next);
@@ -97,11 +119,12 @@ export function useI18n(): I18nContextValue {
   const ctx = useContext(I18nContext);
   if (ctx) return ctx;
   // Safe fallback for isolated unit tests rendering components without Providers.
+  const active = getActiveLang();
   return {
-    lang: 'zh-TW',
+    lang: active,
     setLang: () => {},
     toggleLang: () => {},
-    t: (key) => FLAT_MESSAGES['zh-TW'][key] ?? key,
-    msg: (zh) => zh,
+    t: (key) => FLAT_MESSAGES[active][key] ?? FLAT_MESSAGES['zh-TW'][key] ?? key,
+    msg: (zh, enText) => (active === 'en' ? enText : zh),
   };
 }

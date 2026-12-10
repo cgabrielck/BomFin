@@ -460,13 +460,25 @@ test('Strategy Lab renders scoreboard, filters, report breakdown, preference tog
     'rsi2_trend_pullback',
   ]);
 
-  // Playbook search
+  // Playbook section starts collapsed and lazy-loads only when expanded
+  const playbookToggle = page.getByTestId('playbook-toggle');
+  await expect(playbookToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('playbook-card')).toHaveCount(0);
+  expect(playbookRequests.length).toBe(0);
+
+  await playbookToggle.click();
+  await expect(playbookToggle).toHaveAttribute('aria-expanded', 'true');
   await expect(page.getByTestId('playbook-card')).toHaveCount(2);
   await expect(page.getByTestId('playbook-verification-badge').first()).toContainText('已驗證來源');
   await page.getByTestId('playbook-search-input').fill('VCP');
   await page.getByTestId('playbook-search-submit').click();
   await expect(page.getByTestId('playbook-card')).toHaveCount(1);
   expect(playbookRequests.some((qs) => qs.includes('query=VCP'))).toBe(true);
+
+  // Clicking toggle collapses Part C again
+  await playbookToggle.click();
+  await expect(playbookToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('playbook-card')).toHaveCount(0);
 
   // Daily Scan & jump-to-stock
   const scanRow = page.getByTestId('scan-row-AAPL');
@@ -479,6 +491,77 @@ test('Strategy Lab renders scoreboard, filters, report breakdown, preference tog
   await page.getByTestId('scan-inspect-AAPL').click();
   await expect(page).toHaveURL(/#stock\/AAPL$/);
   await expect(page.getByTestId('selected-symbol')).toHaveText('AAPL');
+});
+
+test('Strategy Lab Part C auto-expands on section tab and renders full English translations in EN mode', async ({
+  page,
+  market,
+}) => {
+  await page.route('**/v1/strategies/catalog', (route) =>
+    route.fulfill({ json: mockCatalogPayload() }),
+  );
+  await page.route('**/v1/strategies/scan**', (route) =>
+    route.fulfill({ json: mockScanPayload() }),
+  );
+  await page.route('**/v1/strategies/playbooks**', (route) =>
+    route.fulfill({
+      json: {
+        playbooks_available: true,
+        results: [
+          {
+            doc_id: 'episode:jlaw:-pVodnx1PK0',
+            title: '【股票實操教學】Anthropic 上市在即｜新股IPO應該買入還是沽空？@jlawstock',
+            youtuber: 'jlaw',
+            category: '03-entry-exit-execution',
+            summary: '1. **新股上市（IPO）本質是大股東與早期投資者在高估值窗口募資套現，務必等待「IPO Base」成型才進場**',
+            evidence_id: '11111111-1111-4111-8111-111111111111',
+            content_hash: '1d6640063c17abcdef',
+            source_urls: ['https://www.youtube.com/watch?v=-pVodnx1PK0'],
+            verification_status: 'unverified_transcript',
+          },
+          {
+            card_id: 'minervini.entry.turn-up-pyramid',
+            title: '拉回轉強才買與三段金字塔加碼',
+            youtuber: 'mark-minervini',
+            category: '03-entry-exit-execution',
+            summary: 'Stage 2 股拉回時等價格升穿前一日高點才進場，以週線量能標記確認賣壓真空。',
+            evidence_id: '22222222-2222-4222-8222-222222222222',
+            content_hash: '9876543210fedcba',
+            source_urls: ['https://www.youtube.com/watch?v=VXM0QbEgziE'],
+            verification_status: 'verified',
+          },
+        ],
+        execution_authority: 'none',
+      },
+    }),
+  );
+
+  await login(page, market);
+  await page.getByTestId('lang-toggle').click();
+  await page.getByTestId('nav-strategies').click();
+  await expect(page.getByRole('heading', { name: 'Strategy Lab', exact: true })).toBeVisible();
+
+  // Collapsed by default in All Panels
+  await expect(page.getByTestId('playbook-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('playbook-card')).toHaveCount(0);
+
+  // Clicking the Part C tab auto-expands Part C
+  await page.getByTestId('strategy-section-tab-playbooks').click();
+  await expect(page.getByTestId('playbook-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByTestId('playbook-card')).toHaveCount(2);
+
+  const playbooksSection = page.getByTestId('strategy-playbooks-section');
+  await expect(playbooksSection).toContainText('Anthropic IPO Approaching');
+  await expect(playbooksSection).toContainText('IPOs let insiders and early investors raise capital');
+  await expect(playbooksSection).toContainText('Turn-Up Pullback Entry & Three-Stage Pyramid Adding');
+  await expect(playbooksSection).toContainText('Wait for Stage 2 pullbacks to break above the prior day');
+  await expect(playbooksSection).not.toContainText('switch to ZH-TW');
+
+  const cjkMatches = await playbooksSection.evaluate((el) => {
+    const text = el.textContent || '';
+    return text.match(/[\u4e00-\u9fff]+/g) ?? [];
+  });
+  expect(cjkMatches).toEqual([]);
 });
 
 test('Strategy Lab demo mode handles preference toggle honestly without crashing', async ({ page }) => {
@@ -653,6 +736,7 @@ test('ChatDrawer playbook lens selector sends playbook_lens when non-standard an
   expect(postedBodies[0]).toEqual({
     message: '檢查 AAPL VCP 條件',
     playbook_lens: 'jlaw_vcp',
+    language: 'zh-TW',
   });
 
   // Switch back to standard -> playbook_lens omitted
@@ -660,7 +744,7 @@ test('ChatDrawer playbook lens selector sends playbook_lens when non-standard an
   await page.getByLabel('聊天訊息', { exact: true }).fill('標準查詢 AAPL');
   await page.getByRole('button', { name: '送出問題', exact: true }).click();
   await expect(page.locator('.chat-answer')).toContainText('standard');
-  expect(postedBodies[1]).toEqual({ message: '標準查詢 AAPL' });
+  expect(postedBodies[1]).toEqual({ message: '標準查詢 AAPL', language: 'zh-TW' });
   expect('playbook_lens' in postedBodies[1]).toBe(false);
 
   // Escape still closes drawer

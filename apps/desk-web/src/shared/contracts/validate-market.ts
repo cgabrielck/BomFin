@@ -1,5 +1,6 @@
 import Ajv2020 from 'ajv/dist/2020';
 import addFormats from 'ajv-formats';
+import { tMsg } from '../i18n/I18nContext';
 import schema from './market.schema.json';
 import type {
   MarketSnapshot,
@@ -50,7 +51,7 @@ const frameValidator = ajv.compile({
 function scoped(snapshot: MarketSnapshot, keys: SubscriptionKey[]) {
   const source = snapshot.health.source;
   if (snapshot.gap && snapshot.gap.source !== source)
-    throw new Error('行情缺口來源不一致');
+    throw new Error(tMsg('行情缺口來源不一致', 'Market gap source mismatch'));
   for (const event of [...snapshot.quotes, ...snapshot.bars]) {
     const key = keys.find(
       (key) =>
@@ -61,9 +62,9 @@ function scoped(snapshot: MarketSnapshot, keys: SubscriptionKey[]) {
       event.payload.instrument_id !== event.instrument_id ||
       event.source !== source
     )
-      throw new Error('行情股票或來源不一致');
+      throw new Error(tMsg('行情股票或來源不一致', 'Market instrument or source mismatch'));
     if (event.kind === 'quote' && event.payload.feed !== source)
-      throw new Error('報價來源不一致');
+      throw new Error(tMsg('報價來源不一致', 'Quote feed source mismatch'));
     if (
       event.kind === 'bar' &&
       (!key.timeframe ||
@@ -71,7 +72,7 @@ function scoped(snapshot: MarketSnapshot, keys: SubscriptionKey[]) {
         key.timeframe.unit !== event.payload.timeframe.unit ||
         event.payload.source !== source)
     )
-      throw new Error('圖表週期或來源不一致');
+      throw new Error(tMsg('圖表週期或來源不一致', 'Bar timeframe or source mismatch'));
   }
 }
 
@@ -79,7 +80,7 @@ export function parseSnapshot(
   value: unknown,
   keys: SubscriptionKey[],
 ): MarketSnapshot {
-  if (!snapshotValidator(value)) throw new Error('行情資料格式不符');
+  if (!snapshotValidator(value)) throw new Error(tMsg('行情資料格式不符', 'Invalid market snapshot payload'));
   const snapshot = value as MarketSnapshot;
   scoped(snapshot, keys);
   return snapshot;
@@ -89,7 +90,7 @@ export function parseFrame(
   value: unknown,
   keys: SubscriptionKey[],
 ): BrowserMarketFrame {
-  if (!frameValidator(value)) throw new Error('行情訊息格式不符');
+  if (!frameValidator(value)) throw new Error(tMsg('行情訊息格式不符', 'Invalid market stream frame'));
   const frame = value as BrowserMarketFrame;
   if (frame.kind === 'snapshot') scoped(frame.payload, keys);
   if (frame.kind === 'update') {
@@ -108,7 +109,7 @@ export function parseFrame(
       },
       keys,
     );
-    if (event?.kind === 'trade') throw new Error('瀏覽器通道未訂閱成交事件');
+    if (event?.kind === 'trade') throw new Error(tMsg('瀏覽器通道未訂閱成交事件', 'Browser stream is not subscribed to trade events'));
   }
   return frame;
 }

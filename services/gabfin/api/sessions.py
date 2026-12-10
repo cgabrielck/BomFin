@@ -31,11 +31,32 @@ class SessionStore:
         try:
             with connection:yield connection
         finally:connection.close()
+    @contextmanager
+    def connect_readonly(self):
+        connection=sqlite3.connect(f'{Path(self.path).resolve().as_uri()}?mode=ro',uri=True,timeout=5)
+        try:
+            connection.execute('pragma busy_timeout=5000')
+            connection.execute('pragma query_only=ON')
+            yield connection
+        finally:connection.close()
     def remaining(self,token):
         self.resolve(token)
-        with self.connect() as c:row=c.execute("SELECT expires FROM sessions WHERE hash=?",(digest(token),)).fetchone()
+        with self.connect_readonly() as c:row=c.execute("SELECT expires FROM sessions WHERE hash=?",(digest(token),)).fetchone()
         if row is None:raise PermissionError('Unauthorized')
         return max(0,row[0]-self.now())
+    def renew(self,token:str,*,threshold_ratio:float=0.5)->tuple[bool,float]:
+        self.resolve(token)
+        rem=self.remaining(token)
+        if rem>=self.session_seconds*threshold_ratio:
+            return (False,float(rem))
+        with self.connect() as c:
+            c.execute('BEGIN IMMEDIATE')
+            now=self.now()
+            new_expires=now+self.session_seconds
+            cur=c.execute('UPDATE sessions SET expires=? WHERE hash=? AND expires>? AND root_owner=?',(new_expires,digest(token),now,str(self.owner_id)))
+            if cur.rowcount!=1:
+                raise PermissionError('Unauthorized')
+        return (True,float(self.session_seconds))
     def now(self):
         t=self.clock()
         if t.tzinfo is None:raise ValueError('Aware clock required')
@@ -90,12 +111,13 @@ class SessionStore:
         return token,csrf
 
     def resolve(self,token):
-        with self.connect() as c:row=c.execute('SELECT expires,owner,root_owner,role,scope FROM sessions WHERE hash=?',(digest(token),)).fetchone()
+        if not isinstance(token,str) or not token:raise PermissionError('Unauthorized')
+        with self.connect_readonly() as c:row=c.execute('SELECT expires,owner,root_owner,role,scope FROM sessions WHERE hash=?',(digest(token),)).fetchone()
         if row is None or row[0]<=self.now() or row[2]!=str(self.owner_id):raise PermissionError('Unauthorized')
         return Principal(schema_version='1.0',actor_id=row[1],role=row[3],scope=json.loads(row[4]))
     def check_csrf(self,token,csrf):
         self.resolve(token)
-        with self.connect() as c:row=c.execute('SELECT csrf FROM sessions WHERE hash=?',(digest(token),)).fetchone()
+        with self.connect_readonly() as c:row=c.execute('SELECT csrf FROM sessions WHERE hash=?',(digest(token),)).fetchone()
         if row is None or not csrf or not secrets.compare_digest(row[0],digest(csrf)):raise PermissionError('Forbidden')
     def revoke(self,token):
         with self.connect() as c:c.execute('DELETE FROM sessions WHERE hash=?',(digest(token),))

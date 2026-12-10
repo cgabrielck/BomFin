@@ -219,6 +219,7 @@ class ChatInput(BaseModel):
     playbook_lens:StrictStr|None=Field(None,min_length=1,max_length=64,pattern=CHART_LENS_PATTERN)
     chart_context: ChartContextInput | None = None
     image_data_url: StrictStr | None = None
+    language: Literal['zh-TW', 'en'] | None = None
 
 
 def desk_router(store,*,allowed_origin,desk=None,directory=None,jobs=None,chat_service=None,runtime_dir:Path|None=None,clock=None):
@@ -490,7 +491,7 @@ def desk_router(store,*,allowed_origin,desk=None,directory=None,jobs=None,chat_s
         # request proved it held.
         if chat_service is not None and chat_service.configured and body.tool is None:
             principal=chat_principal(p.actor_id)
-            options = body.model_dump(include={'playbook_lens', 'chart_context', 'image_data_url'},
+            options = body.model_dump(include={'playbook_lens', 'chart_context', 'image_data_url', 'language'},
                                       exclude_none=True)
             result=await chat_service.respond(body.message,principal=principal,
                 report_id=str(body.report_id) if body.report_id is not None else None, **options)
@@ -532,7 +533,13 @@ def desk_router(store,*,allowed_origin,desk=None,directory=None,jobs=None,chat_s
             data={key:record.get(key) for key in ('job_id','instrument_id','status','result','snapshot_id','updated_at')}
         # Text is never evaluated or routed to an executor/model with write tools.
         # The allowlist is structural, independent of the language of the request.
-        return dict(answer='聊天為唯讀：可查看帳戶、解析股票代號及讀取研究報告。研究請到研究中心發起；paper 控制請使用獨立控制區。',
+        answer = (
+            'Chat is read-only: you can inspect the account, resolve ticker symbols, and read research reports. '
+            'Start research from the Research Center; use the separate controls section for paper trading controls.'
+            if body.language == 'en'
+            else '聊天為唯讀：可查看帳戶、解析股票代號及讀取研究報告。研究請到研究中心發起；paper 控制請使用獨立控制區。'
+        )
+        return dict(answer=answer,
             tools=['read_account','resolve_symbols','read_report'],mode='read_only',data=data,
             chart_actions=[],requires_confirmation=False)
     return router

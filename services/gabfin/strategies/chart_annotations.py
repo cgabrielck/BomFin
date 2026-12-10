@@ -330,7 +330,10 @@ def _daily_view(symbol, lens, bars, points, sessions, limit, *, replay_end_befor
     extra = {}
     if lens == 'jlaw_vcp':
         active['jlaw'] = _jlaw_structure(bars, points, sessions)
-        fields = {'ema21': 'ema_21', 'sma50': 'sma_50', 'sma200': 'sma_200', 'rs_line': 'rs_line'}
+        fields = {
+            'ema10': 'ema_10', 'ema21': 'ema_21', 'sma50': 'sma_50',
+            'sma150': 'sma_150', 'sma200': 'sma_200', 'rs_line': 'rs_line',
+        }
         extra = {
             'anchored_vwap': [{'time': _day(p.day), 'value': _number(p.anchored_vwap),
                                'anchor_day': _day(p.avwap_anchor_day)} for p in shown],

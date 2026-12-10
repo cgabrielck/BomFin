@@ -96,7 +96,8 @@ class MeasuredCapabilities:
             sources=(self._capabilities,))
 
 
-def build_analysis(instrument: Instrument, tape_root: Path | None, *, catalog=None):
+def build_analysis(instrument: Instrument, tape_root: Path | None, *, catalog=None,
+                   fallback_tape_root: Path | None = None):
     """The three analysis planes, wired to whatever this build actually has.
 
     A plane that cannot answer says so. An absent tape or an absent
@@ -112,7 +113,26 @@ def build_analysis(instrument: Instrument, tape_root: Path | None, *, catalog=No
 
         resolver = InstrumentResolver(catalog if catalog is not None else InstrumentCatalog([instrument]),
                                       namespace='massive')
-        history = TapeHistory(tape_root, resolver, namespace='massive')
+        primary = TapeHistory(tape_root, resolver, namespace='massive')
+        if fallback_tape_root is not None and Path(fallback_tape_root).is_dir():
+            secondary = TapeHistory(Path(fallback_tape_root), resolver, namespace='massive')
+
+            class _LayeredHistory:
+                def bars(self, instrument_id, timeframe):
+                    try:
+                        return primary.bars(instrument_id, timeframe)
+                    except FileNotFoundError:
+                        return secondary.bars(instrument_id, timeframe)
+
+                def coverage(self, instrument_id, timeframe):
+                    cov = primary.coverage(instrument_id, timeframe)
+                    if cov != 'unknown':
+                        return cov
+                    return secondary.coverage(instrument_id, timeframe)
+
+            history = _LayeredHistory()
+        else:
+            history = primary
         planes['indicators'] = IndicatorPlane(
             history,
             coverage_resolver=lambda instrument_id, timeframe: history.coverage(
@@ -660,6 +680,13 @@ async def offline_market(market, sessions):
 
 
 async def serve(args) -> int:
+    try:
+        import anyio.to_thread
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        if limiter.total_tokens < 96:
+            limiter.total_tokens = 96
+    except Exception:
+        pass
     instrument = read_instrument(args.instrument)
     instruments = [instrument]
     for path in getattr(args, 'market_instrument', ()) or ():
@@ -749,7 +776,7 @@ async def serve(args) -> int:
                          pairing_seconds=args.pairing_seconds, max_failures=10)
 
     market = MarketCoordinator([i.instrument_id for i in instruments], source='massive',
-                                replay_capacity=1000, max_bars=500,
+                                replay_capacity=8192, max_bars=500,
                                 builder_factory=bar_builder_factory,
                                 required_keys=keys)
 
@@ -773,8 +800,9 @@ async def serve(args) -> int:
         except Exception:
             emit({'kind': 'notice', 'message': 'Capability probe cleanup failed'})
 
-    from gabfin.storage.events import EventLedger
+    from gabfin.storage.events import AsyncEventBatcher, EventLedger
     ledger = EventLedger(runtime / 'market-events.sqlite')
+    event_batcher = AsyncEventBatcher(ledger)
     # The dynamic owner is the single owner of the feed. One generation
     # is live at a time, and a replacement only happens after the
     # previous generation released.
@@ -817,7 +845,7 @@ async def serve(args) -> int:
             factory=lambda keys: dynamic_feed_factory(
                 catalog, provider_config, measurements.current[0])(keys),
             heartbeat_timeout=25, retry_delay=2, backfill_timeout=20,
-            event_sink=ledger.append)
+            event_sink=event_batcher.sink)
         subscriptions = DynamicSubscriptions(
             owner=owner, registry=default_registry(), catalog=catalog,
             capabilities=lambda: measurements.current[1], quota=lambda: measurements.current[2],
@@ -845,21 +873,87 @@ async def serve(args) -> int:
     if subscriptions is not None:
         market_context = serve_dynamic_market(
             market, store, owner.factory, keys, heartbeat_timeout=25, retry_delay=2,
-            backfill_timeout=20, host='127.0.0.1', port=0, event_sink=ledger.append,
+            backfill_timeout=20, host='127.0.0.1', port=0, event_sink=event_batcher.sink,
             owner=owner)
     else:
         market_context = (offline_market(market, store) if args.offline else
             serve_market(market, store, factory, keys,
                          heartbeat_timeout=25, retry_delay=2, backfill_timeout=20,
-                         host='127.0.0.1', port=0, event_sink=ledger.append))
+                         host='127.0.0.1', port=0, event_sink=event_batcher.sink))
     async with market_context as served, AsyncExitStack() as strategy_resources:
         address = served[0] if subscriptions is not None else served
         gateway_keys = list(keys) + list(derived_bar_keys(keys))
         gateway = MarketGateway.from_store(
             host=address[0], port=address[1], store=store,
-            registered_keys=gateway_keys, source='massive')
+            registered_keys=gateway_keys, source='massive',
+            max_registered_keys=256)
+        if subscriptions is not None:
+            try:
+                from datetime import datetime, timedelta, timezone
+                from uuid import NAMESPACE_URL, uuid5
+                from gabfin.contracts.subscriptions import Demand
+                from gabfin.market.dynamic import SubscriptionRefused
+
+                now_utc = datetime.now(timezone.utc)
+                desk_owner = runtime_owner(runtime)
+                seeded_ids = {k.instrument_id for k in keys}
+                recorded_any = False
+                preseeded_count = 0
+                for obs in universe['candidates'].universe_at(now_utc):
+                    if preseeded_count >= 8:
+                        break
+                    inst_id = obs.instrument
+                    if inst_id in seeded_ids:
+                        continue
+                    if catalog.get(inst_id) is None and directory is not None:
+                        head = (obs.reason.split()[0].strip(',;:()').upper()
+                                if isinstance(obs.reason, str) and obs.reason.strip() else '')
+                        if head and head.isascii() and uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:' + head) == inst_id:
+                            directory.seed(head, inst_id)
+                    if catalog.get(inst_id) is None:
+                        continue
+                    expires_at = now_utc + timedelta(hours=24)
+                    quote_demand = Demand(
+                        schema_version='1.0',
+                        demand_id=uuid4(),
+                        key=SubscriptionKey(instrument_id=inst_id, channel='quote', timeframe=None),
+                        priority='watchlist',
+                        owner=desk_owner,
+                        expires_at=expires_at,
+                    )
+                    trade_demand = Demand(
+                        schema_version='1.0',
+                        demand_id=uuid4(),
+                        key=SubscriptionKey(instrument_id=inst_id, channel='trade', timeframe=None),
+                        priority='watchlist',
+                        owner=desk_owner,
+                        expires_at=expires_at,
+                    )
+                    quote_rec = None
+                    try:
+                        quote_rec = subscriptions.record(quote_demand, owner=desk_owner)
+                        subscriptions.record(trade_demand, owner=desk_owner)
+                    except SubscriptionRefused as exc:
+                        if quote_rec is not None:
+                            try:
+                                subscriptions.release(quote_rec.demand_id, owner=desk_owner)
+                            except Exception:
+                                pass
+                        if exc.reason == 'quota_exhausted':
+                            break
+                        continue
+                    seeded_ids.add(inst_id)
+                    preseeded_count += 1
+                    recorded_any = True
+                if recorded_any:
+                    await subscriptions.apply()
+                    subscriptions.publish(gateway)
+            except Exception:
+                emit({'kind': 'notice', 'message': 'Candidate watchlist market pre-seed skipped'})
         tape_root = Path(args.tape) if args.tape else runtime / 'research-tape'
-        planes = build_analysis(instrument, tape_root, catalog=catalog)
+        fallback_tape = None if args.tape else (runtime / 'swing-dataset-v1' / 'tape')
+        planes = build_analysis(instrument, tape_root, catalog=catalog,
+                                fallback_tape_root=fallback_tape)
         planes['capabilities'] = (measurements if measurements is not None else
                                   MeasuredCapabilities(capabilities if capabilities is not None
                                                        else _no_capabilities()))
@@ -944,7 +1038,8 @@ async def serve(args) -> int:
                 client=MassiveMoverSource(client.get), store=universe['candidates'],
                 directory=directory, jobs=research['jobs'] if service is not None else None,
                 budget=getattr(service, 'budget', None), owner=str(runtime_owner(runtime)),
-                model=getattr(getattr(getattr(service, 'model', None), 'config', None), 'model', None))
+                model=getattr(getattr(getattr(service, 'model', None), 'config', None), 'model', None),
+                offload_ingest=True)
         universe['discovery'] = discovery
         # The chat path spends out of the same shared budget as research.
         chat=build_chat(jobs=research['jobs'],directory=directory,desk=desk_bridge,
@@ -964,7 +1059,7 @@ async def serve(args) -> int:
                                  log_level='warning', proxy_headers=False,
                                  ssl_certfile=str(Path(args.cert)),
                                  ssl_keyfile=str(Path(args.key)),
-                                 ws_max_size=16384, limit_concurrency=32,
+                                 ws_max_size=16384, limit_concurrency=256,
                                  timeout_graceful_shutdown=5)
         server = uvicorn.Server(http_config)
 
@@ -984,6 +1079,9 @@ async def serve(args) -> int:
         probes=dependency_probes(market,research['jobs'],authorities)
         probes.update(getattr(args,'health_probes',{}))
         async def health_loop():
+            loop = asyncio.get_running_loop()
+            last_feed_check = 0.0
+            last_feed_heal = 0.0
             while True:
                 import sqlite3
                 from contextlib import closing
@@ -998,6 +1096,19 @@ async def serve(args) -> int:
                 # job deadlines/budget respectively. No HTTP/process-only proof.
                 probe_health(runtime,'market',probes.get('market',lambda:None))
                 probe_health(runtime,'research',probes.get('research',lambda:None))
+                now_mono = loop.time()
+                if (
+                    subscriptions is not None
+                    and now_mono - last_feed_check >= 5.0
+                ):
+                    last_feed_check = now_mono
+                    if not subscriptions.is_live and now_mono - last_feed_heal >= 15.0:
+                        last_feed_heal = now_mono
+                        try:
+                            if await subscriptions.ensure_live(gateway):
+                                emit({'kind': 'notice', 'message': 'Market feed generation auto-recovered'})
+                        except Exception:
+                            pass
                 await asyncio.sleep(1)
 
         def ready():
@@ -1011,8 +1122,31 @@ async def serve(args) -> int:
                   'pairing_expires_in_seconds': args.pairing_seconds,
                   'serving_front_end': static_dir is not None})
 
+        def _warm_caches_sync():
+            if args.offline:
+                return
+            try:
+                planes['macro'].snapshot()
+            except Exception:
+                pass
+            try:
+                from concurrent.futures import ThreadPoolExecutor
+                from gabfin.api.strategies import DATASET_SYMBOLS
+                from gabfin.strategies.breadth import BROAD_INDEX_SYMBOLS, SECTOR_ETF_SYMBOLS
+                now_utc = datetime.now(timezone.utc)
+                uni = tuple(dict.fromkeys((*BROAD_INDEX_SYMBOLS, *SECTOR_ETF_SYMBOLS, *DATASET_SYMBOLS)))
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    list(pool.map(lambda s: strategies.chart_daily_bars(s, now_utc), uni))
+            except Exception:
+                pass
+
+        async def warm_caches():
+            await asyncio.to_thread(_warm_caches_sync)
+
         health_task=asyncio.create_task(health_loop())
+        warm_task=asyncio.create_task(warm_caches())
         discovery_stop = asyncio.Event()
+        batcher_task = asyncio.create_task(event_batcher.run(discovery_stop))
         measurement_task = (asyncio.create_task(run_measurement_loop(measurements, stop=discovery_stop))
                             if measurements is not None else None)
         discovery_task = (asyncio.create_task(run_discovery_loop(discovery, stop=discovery_stop))
@@ -1025,13 +1159,19 @@ async def serve(args) -> int:
                 if on_stopping is not None:await on_stopping()
             finally:
                 discovery_stop.set()
+                try:
+                    await asyncio.wait_for(asyncio.shield(batcher_task), timeout=5)
+                except Exception:
+                    batcher_task.cancel()
+                    await asyncio.gather(batcher_task, return_exceptions=True)
                 if measurement_task is not None:
                     await measurement_task
                 if discovery_task is not None:
                     discovery_task.cancel()
                     await asyncio.gather(discovery_task, return_exceptions=True)
                 health_task.cancel()
-                await asyncio.gather(health_task,return_exceptions=True)
+                warm_task.cancel()
+                await asyncio.gather(health_task,warm_task,return_exceptions=True)
                 report(runtime,'api','unavailable',reason='api_stopped')
     return 0
 

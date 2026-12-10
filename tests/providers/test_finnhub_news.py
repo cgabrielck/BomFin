@@ -362,3 +362,168 @@ def test_publisher_does_not_use_an_auto_redirecting_opener():
     assert resolve_publisher('https://finnhub.io/news', opener=opener,
                              resolver=lambda *_args: ['93.184.216.34']) is None
     assert requests == []
+
+
+def test_publisher_retries_get_on_same_host_root_redirect_and_handles_external_blocks():
+    class Opener:
+        def __init__(self, replies):
+            self.replies = iter(replies)
+            self.calls = []
+
+        def open(self, request, *, timeout):
+            assert 0 < timeout <= 3
+            assert not request.has_header('X-finnhub-token')
+            self.calls.append((request.full_url, request.get_method()))
+            reply = next(self.replies)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+    def resolve(host, port):
+        if host == 'unsafe.example':
+            return ['127.0.0.1']
+        if host == 'nat64.example':
+            return ['64:ff9b::127.0.0.1']
+        if host == 'sixtofour.example':
+            return ['2002:0a00:0001::1']
+        return ['93.184.216.34']
+
+    initial = 'https://finnhub.io/api/news?id=1'
+    external = 'https://247wallst.com/investing/2026/12/09/sample-story/'
+    aliases = {'247wallst.com': '24/7 Wall St.', 'finnhub.io': 'Finnhub'}
+
+    # HEAD returns 302 /, GET returns 302 external, external returns 403 -> preserve external publisher.
+    opener = Opener([(302, '/'), (302, external), (403, None)])
+    assert resolve_publisher(initial, opener=opener, resolver=resolve, aliases=aliases) == '24/7 Wall St.'
+    assert opener.calls == [(initial, 'HEAD'), (initial, 'GET'), (external, 'HEAD')]
+
+    # Other bot-block statuses and post-validation TimeoutError/OSError on external host preserve publisher.
+    for outcome in ((401, None), (405, None), (406, None), (429, None), (451, None), (503, None),
+                    TimeoutError('slow peer'), OSError('reset by peer')):
+        opener = Opener([(302, '/'), (302, external), outcome])
+        assert resolve_publisher(initial, opener=opener, resolver=resolve, aliases=aliases) == '24/7 Wall St.'
+
+    # Dead Finnhub link looping to / on both HEAD and GET must not claim Finnhub as publisher.
+    opener = Opener([(302, '/'), (302, '/'), (200, None)])
+    assert resolve_publisher(initial, opener=opener, resolver=resolve, aliases=aliases) is None
+    assert opener.calls == [(initial, 'HEAD'), (initial, 'GET')]
+
+    # Origin TimeoutError/OSError before reaching an external publisher returns None.
+    for failure in (TimeoutError('origin timeout'), OSError('origin down')):
+        opener = Opener([failure])
+        assert resolve_publisher(initial, opener=opener, resolver=resolve, aliases=aliases) is None
+
+    # SSRF targets must still fail closed and return None even after HEAD->GET.
+    for blocked in (
+        'http://247wallst.com/story',
+        'https://247wallst.com:8443/story',
+        'https://unsafe.example/story',
+        'https://nat64.example/story',
+        'https://sixtofour.example/story',
+    ):
+        opener = Opener([(302, '/'), (302, blocked), (403, None)])
+        assert resolve_publisher(initial, opener=opener, resolver=resolve, aliases=aliases) is None
+
+
+def test_news_resolves_publishers_in_parallel_and_self_heals_stale_yahoo_cache(tmp_path):
+    import threading
+    import time
+
+    now = datetime(2026, 12, 9, 15, tzinfo=timezone.utc)
+    raw_items = [
+        {
+            'datetime': int(now.timestamp()) - idx,
+            'headline': f'Story {idx}',
+            'summary': f'Summary {idx}',
+            'source': 'Yahoo',
+            'url': f'https://finnhub.io/api/news?id={idx}',
+        }
+        for idx in range(12)
+    ]
+
+    lock = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def parallel_resolver(url, *, timeout, aliases):
+        nonlocal active, max_active
+        assert 0 < timeout <= 3.0
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.05)
+        with lock:
+            active -= 1
+        if url.endswith('=0'):
+            return None
+        return aliases['247wallst.com']
+
+    service, _ = _news_service(
+        tmp_path,
+        lambda *_a: json.dumps(raw_items).encode(),
+        clock=lambda: now,
+        publisher_resolver=parallel_resolver,
+    )
+    fetched = service.company_news('AAPL')
+    assert max_active >= 2
+    assert len(fetched['articles']) == 12
+    by_url = {item['url']: item for item in fetched['articles']}
+    assert by_url['https://finnhub.io/api/news?id=0']['publisher'] == 'Yahoo'
+    for idx in range(1, 12):
+        assert by_url[f'https://finnhub.io/api/news?id={idx}']['publisher'] == '24/7 Wall St.'
+
+    # Now test self-healing of pre-existing stale 'Yahoo' rows inside cache.
+    heal_path = tmp_path / 'heal'
+    heal_path.mkdir()
+    cache = NewsCacheStore(heal_path / 'news.sqlite')
+    stale_url = 'https://finnhub.io/api/news?id=99'
+    ok_url = 'https://finnhub.io/api/news?id=100'
+    cache.upsert_articles('company:MSFT', [
+        (stale_url, {
+            'title': 'Stale headline', 'summary': 'Old summary', 'url': stale_url,
+            'source': 'Yahoo', 'publisher': 'Yahoo',
+            'published_at': now.isoformat(), 'published_et_date': '2026-12-09',
+        }),
+        (ok_url, {
+            'title': 'Already resolved', 'summary': 'Summary', 'url': ok_url,
+            'source': 'Yahoo', 'publisher': 'Reuters',
+            'published_at': (now - timedelta(seconds=1)).isoformat(), 'published_et_date': '2026-12-09',
+        }),
+    ], fetched_at=now.timestamp())
+    stale_id = cache.get_articles('company:MSFT', now=now.timestamp(), ttl=60)[0]['article_id']
+    cache.save_translation(stale_id, 'zh-TW', {
+        'title_zh': '舊快取標題', 'summary_zh': '舊快取摘要', 'model_version': 'served',
+    })
+
+    rest_calls = []
+    healed_urls = []
+
+    def no_rest(request, timeout):
+        rest_calls.append(request.full_url)
+        return b'[]'
+
+    def heal_resolver(url, *, timeout, aliases):
+        healed_urls.append(url)
+        return aliases['tikr.com']
+
+    heal_service = NewsService(
+        cache,
+        client=FinnhubClient('fixture-key', transport=no_rest),
+        environ={'NEWS_CACHE_TTL_SECONDS': '600'},
+        clock=lambda: now + timedelta(seconds=10),
+        publisher_resolver=heal_resolver,
+    )
+    first = heal_service.company_news('MSFT')
+    assert rest_calls == []
+    assert healed_urls == [stale_url]
+    assert first['articles'][0]['publisher'] == 'TIKR'
+    assert first['articles'][0]['translated'] is True
+    assert first['articles'][0]['title_zh'] == '舊快取標題'
+    assert first['articles'][1]['publisher'] == 'Reuters'
+
+    # Second read within TTL must read the healed publisher from cache without re-resolving.
+    second = heal_service.company_news('MSFT')
+    assert healed_urls == [stale_url]
+    assert second['articles'][0]['publisher'] == 'TIKR'
+    assert second['articles'][0]['translated'] is True
+    assert second['articles'][0]['title_zh'] == '舊快取標題'

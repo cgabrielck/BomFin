@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
+import { useTranslatedResearchResult } from '../../shared/i18n/backendText';
 import { useI18n, type Lang } from '../../shared/i18n/I18nContext';
 import { AlertIcon } from '../../shared/ui/Icons';
 import {
@@ -231,7 +232,11 @@ export default function ResearchCenter({
       )}
 
       {view.active && (
-        <JobReport detail={view.active} compact={compact} />
+        <JobReport
+          detail={view.active}
+          compact={compact}
+          translationSupported={view.phase.phase === 'ready' && view.phase.status.translation_supported === true}
+        />
       )}
 
       {availableJobs.length > 0 && (
@@ -330,11 +335,22 @@ function ResearchDisclaimer() {
 function JobReport({
   detail,
   compact,
+  translationSupported = false,
 }: {
   detail: ResearchJobDetail;
   compact: boolean;
+  translationSupported?: boolean;
 }) {
   const { lang, t } = useI18n();
+  const { result: translatedResult, translating } = useTranslatedResearchResult(
+    detail,
+    lang,
+    translationSupported,
+  );
+  const effectiveDetail = useMemo(
+    () => (translatedResult === detail.result ? detail : { ...detail, result: translatedResult }),
+    [detail, translatedResult],
+  );
   const latestChecks = useMemo(() => {
     const checks = new Map<string, ResearchCheck>();
     // A successful retry supersedes an earlier rejected attempt. The full
@@ -349,14 +365,14 @@ function JobReport({
     () =>
       detail.status === 'failed'
         ? []
-        : collectResults(detail).filter((result) => {
+        : collectResults(effectiveDetail).filter((result) => {
             const check = latestChecks.get(result.role) ?? latestChecks.get('*');
             return !check || check.execution_result === 'success';
           }),
-    [detail, latestChecks],
+    [detail.status, effectiveDetail, latestChecks],
   );
   const failed = detail.status === 'failed';
-  const technicalIds = useMemo(() => collectJobTechnicalIds(detail), [detail]);
+  const technicalIds = useMemo(() => collectJobTechnicalIds(effectiveDetail), [effectiveDetail]);
   const redact = (value: string) => redactTechnicalIds(value, lang, technicalIds);
 
   return (
@@ -372,6 +388,12 @@ function JobReport({
           {roleLabel(detail.role, lang)}
         </span>
       </div>
+
+      {translating && (
+        <p role="status" className="tiny muted-copy" data-testid="research-translating">
+          {t('research.translating')}
+        </p>
+      )}
 
       {failed && (
         <div role="alert" className="state-banner" data-testid="research-failed">
@@ -439,10 +461,10 @@ function JobReport({
         </details>
       )}
 
-      {!compact && detail.result != null && (
+      {!compact && effectiveDetail.result != null && (
         <details className="research-raw" data-testid="research-raw">
           <summary>{t('research.rawReport')}</summary>
-          <pre>{safeJson(detail.result, t('research.invalidRaw'))}</pre>
+          <pre>{safeJson(effectiveDetail.result, t('research.invalidRaw'))}</pre>
         </details>
       )}
 
@@ -584,14 +606,18 @@ function RoleResult({
           </summary>
           {missing.length > 0 && (
             <ul>
-              {missing.map((item, index) => <li key={index}>{redact(item)}</li>)}
+              {missing.map((item, index) => (
+                <li key={index}>{redact(qualityText(item, lang))}</li>
+              ))}
             </ul>
           )}
           {gaps.length > 0 && (
             <>
               <h5>{t('research.gapDisclosures')}</h5>
               <ul>
-                {gaps.map((item, index) => <li key={index}>{redact(item)}</li>)}
+                {gaps.map((item, index) => (
+                  <li key={index}>{redact(qualityText(item, lang))}</li>
+                ))}
               </ul>
             </>
           )}

@@ -211,6 +211,29 @@ class MacroPlane:
     def __init__(self, source: MacroSource, *, clock: Callable[[], datetime] | None = None):
         self._source = source
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        from threading import Lock
+        self._points_lock = Lock()
+        self._points_cache: dict[str, tuple[tuple, tuple[MacroPoint, ...]]] = {}
+
+    def _converted_points(self, name: str, observations: Sequence[dict]) -> tuple[MacroPoint, ...]:
+        last = observations[-1] if observations else None
+        first = observations[0] if observations else None
+        sig = (
+            len(observations),
+            first.get('date') if isinstance(first, dict) else None,
+            first.get('realtime_start') if isinstance(first, dict) else None,
+            last.get('date') if isinstance(last, dict) else None,
+            last.get('value') if isinstance(last, dict) else None,
+            last.get('realtime_start') if isinstance(last, dict) else None,
+        )
+        with self._points_lock:
+            hit = self._points_cache.get(name)
+            if hit is not None and hit[0] == sig:
+                return hit[1]
+        converted = tuple(to_points(observations, series_id=name))
+        with self._points_lock:
+            self._points_cache[name] = (sig, converted)
+        return converted
 
     def snapshot(self, series_id: str | None = None, *,
                  as_of: date | None = None) -> MacroResponse:
@@ -219,10 +242,26 @@ class MacroPlane:
             if not macro_series_known(name):
                 raise AnalysisUnavailable('unknown_series', name)
         moment = as_of or self._clock().astimezone(timezone.utc).date()
+        if len(wanted) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            def _safe_obs(name: str):
+                try:
+                    return self._source.observations(name), None
+                except Exception as exc:
+                    return None, exc
+            with ThreadPoolExecutor(max_workers=min(len(wanted), 6)) as pool:
+                outcomes = list(pool.map(_safe_obs, wanted))
+            succeeded = [(n, obs) for n, (obs, err) in zip(wanted, outcomes) if err is None and obs is not None]
+            if not succeeded:
+                first_err = next((err for _, err in outcomes if err is not None), None)
+                if first_err is not None:
+                    raise first_err
+            fetched_pairs = succeeded
+        else:
+            fetched_pairs = [(name, self._source.observations(name)) for name in wanted]
         points: list[MacroPoint] = []
-        for name in wanted:
-            observations = self._source.observations(name)
-            converted = to_points(observations, series_id=name)
+        for name, observations in fetched_pairs:
+            converted = self._converted_points(name, observations)
             visible = released_by(converted, moment)
             if visible:
                 points.append(max(visible, key=lambda point: (point.release_date, point.observation_date)))

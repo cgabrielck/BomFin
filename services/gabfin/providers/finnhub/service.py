@@ -1,4 +1,5 @@
 """Cached Finnhub views and explicitly requested, budgeted translation."""
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 import json
@@ -6,8 +7,7 @@ import math
 import os
 from pathlib import Path
 import sqlite3
-from time import monotonic
-from urllib.parse import urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -26,6 +26,7 @@ _OUTPUT_TOKENS = 1600
 _EARNINGS_LOOKAHEAD = 90
 _EARNINGS_FIELDS = ('hour', 'quarter', 'year', 'epsActual', 'epsEstimate',
                     'revenueActual', 'revenueEstimate')
+_TRANSIENT_ARTICLE_KEYS = ('title_zh', 'summary_zh', 'translated')
 
 
 class ArticleNotFound(LookupError):
@@ -112,6 +113,36 @@ def _text(value, limit):
     return value.encode('utf-8', 'ignore').decode().strip()[:limit] if isinstance(value, str) else ''
 
 
+def _url_host(url):
+    if not isinstance(url, str) or not url:
+        return ''
+    try:
+        return (urlsplit(url).hostname or '').rstrip('.').lower()
+    except ValueError:
+        return ''
+
+
+def _needs_publisher_resolution(article):
+    if not isinstance(article, dict) or not article.get('url'):
+        return False
+    publisher = (article.get('publisher') or '').strip()
+    if not publisher or publisher.lower() == 'yahoo':
+        return True
+    host = _url_host(article.get('url'))
+    return host == 'finnhub.io' or host.endswith('.finnhub.io')
+
+
+def _is_stale_yahoo(article):
+    if not isinstance(article, dict):
+        return False
+    publisher = (article.get('publisher') or '').strip()
+    url = article.get('url') or ''
+    if publisher.lower() != 'yahoo':
+        return False
+    host = _url_host(url)
+    return host == 'finnhub.io' or host.endswith('.finnhub.io') or 'finnhub.io' in url.lower()
+
+
 def _earnings_event(row, symbol, start, end):
     if not isinstance(row, dict) or row.get('symbol') != symbol:
         return None
@@ -181,6 +212,15 @@ class NewsService:
                 normalized = self._articles(raw, start, now)
                 self._cache.upsert_articles(feed, normalized, fetched_at=now.timestamp())
                 articles = self._cache.get_articles(feed, **cache_query)
+            else:
+                stale = [item for item in articles if _is_stale_yahoo(item)]
+                if stale:
+                    healed = [
+                        item for item in self._resolve_publishers(stale)
+                        if (item.get('publisher') or '').strip().lower() != 'yahoo'
+                    ]
+                    if healed:
+                        self._persist_healed_articles(feed, articles, healed, fetched_at=now.timestamp())
         except (FinnhubUnavailable, sqlite3.Error):
             return {**scope, 'configured': False, 'reason': 'news_unavailable', 'articles': []}
         return {**scope, 'configured': True, 'reason': None, 'articles': articles}
@@ -189,20 +229,83 @@ class NewsService:
         articles = {}
         candidates = (item for row in raw if (item := _article(row, start, now)) is not None)
         ordered = sorted(candidates, key=lambda row: row[1]['published_at'], reverse=True)
-        deadline = monotonic() + self._config.redirect_timeout_seconds
         for key, article in ordered:
             if key in articles:
                 continue
-            remaining = deadline - monotonic()
-            if remaining > 0:
-                publisher = self._publisher_resolver(
-                    article['url'], timeout=remaining, aliases=self._config.publisher_aliases)
-                if publisher:
-                    article['publisher'] = publisher
             articles[key] = article
             if len(articles) >= self._config.max_articles:
                 break
+        self._resolve_publishers(list(articles.values()))
         return list(articles.items())
+
+    def _resolve_publishers(self, articles):
+        targets = [article for article in articles if _needs_publisher_resolution(article)]
+        if not targets:
+            return []
+        per_item_timeout = self._config.redirect_timeout_seconds
+        overall_timeout = max(15.0, per_item_timeout * 5.0)
+        aliases = self._config.publisher_aliases
+        updated = []
+        executor = ThreadPoolExecutor(max_workers=6, thread_name_prefix='finnhub-pub')
+        futures = {}
+        try:
+            futures = {
+                executor.submit(
+                    self._publisher_resolver,
+                    article['url'],
+                    timeout=per_item_timeout,
+                    aliases=aliases,
+                ): article
+                for article in targets
+            }
+            done, not_done = wait(futures, timeout=overall_timeout)
+            for future in not_done:
+                future.cancel()
+            for future in done:
+                article = futures[future]
+                try:
+                    publisher = future.result()
+                except Exception:
+                    continue
+                if publisher and publisher != article.get('publisher'):
+                    article['publisher'] = publisher
+                    updated.append(article)
+        finally:
+            for future in futures:
+                future.cancel()
+            executor.shutdown(wait=False, cancel_futures=True)
+        return updated
+
+    def _persist_healed_articles(self, feed, articles, healed, *, fetched_at):
+        if hasattr(self._cache, '_write'):
+            rows = []
+            for item in healed:
+                article_id = item.get('article_id')
+                if not article_id:
+                    continue
+                clean = {k: v for k, v in item.items() if k not in _TRANSIENT_ARTICLE_KEYS}
+                rows.append((
+                    json.dumps(clean, ensure_ascii=False, allow_nan=False, separators=(',', ':')),
+                    article_id,
+                ))
+            if rows:
+                with self._cache._write() as connection:
+                    connection.executemany(
+                        'UPDATE articles SET payload = ? WHERE article_id = ?',
+                        rows,
+                    )
+            return
+        pairs = []
+        for item in articles:
+            clean = {k: v for k, v in item.items() if k not in _TRANSIENT_ARTICLE_KEYS}
+            key = clean.get('url') or clean.get('article_id') or ''
+            try:
+                parts = _https_parts(key)
+                key = urlunsplit(('https', parts.netloc.lower(), parts.path or '/', parts.query, ''))
+            except ValueError:
+                pass
+            pairs.append((key, clean))
+        self._cache.upsert_articles(feed, pairs, fetched_at=fetched_at)
 
     def earnings(self, symbol):
         empty = {'symbol': symbol, 'configured': False, 'events': [], 'next_date': None,

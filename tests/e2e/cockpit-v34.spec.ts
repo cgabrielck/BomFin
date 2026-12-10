@@ -686,22 +686,21 @@ test('Intraday 23H/RTH, VP 60D/120D, ruler button, News Choice 2 CSRF/429 & safe
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('chart-ruler-btn')).toHaveAttribute('aria-pressed', 'false');
 
-  // Choice 2 News: English originals first (0 translate calls); click translates with CSRF; javascript: URL dropped
+  // Bilingual News in zh-TW: auto-translates top untranslated articles with CSRF, surfaces 429 daily cap,
+  // drops javascript: URLs, supports toggling back to English original, andLocate on Chart works.
   await page.getByTestId('cockpit-tab-news').click();
   const newsPanel = page.getByTestId('cockpit-panel-news');
-  await expect(newsPanel).toContainText('NVIDIA expands Blackwell data center shipments');
-  expect(translateRequests.length).toBe(0);
+  await expect(newsPanel).toContainText('輝達擴大 Blackwell 資料中心出貨');
+  await expect(newsPanel).toContainText('今日翻譯配額已用完');
+  await expect.poll(() =>
+    translateRequests.some((entry) => entry.articleId === 'art-ok' && Boolean(entry.csrf)),
+  ).toBe(true);
   await expect(newsPanel.locator('a[href^="javascript:"]')).toHaveCount(0);
   await expect(newsPanel.locator('a[href="https://example.com/nvda-blackwell"]')).toHaveAttribute('rel', 'noopener noreferrer');
 
-  await newsPanel.getByRole('button', { name: '翻譯成繁中' }).first().click();
-  await expect(newsPanel).toContainText('輝達擴大 Blackwell 資料中心出貨');
-  expect(translateRequests).toEqual([{ articleId: 'art-ok', csrf: expect.any(String) }]);
-  expect(translateRequests[0].csrf).toBeTruthy();
+  await newsPanel.getByRole('button', { name: '顯示英文原文' }).first().click();
+  await expect(newsPanel).toContainText('NVIDIA expands Blackwell data center shipments');
 
-  // Second article hits 429 daily cap -> honest refusal; Locate on Chart outside range renders out-of-range badge
-  await newsPanel.getByRole('button', { name: '翻譯成繁中' }).first().click();
-  await expect(newsPanel).toContainText('今日翻譯配額已用完');
   await newsPanel.getByRole('button', { name: '圖上標記' }).nth(1).click();
   await expect(page.getByTestId('chart-news-out-of-range')).toBeVisible();
   await page.getByTestId('chart-news-dismiss').click();
@@ -954,6 +953,88 @@ test('ChatDrawer sends bounded chart screenshot only when vision_enabled is true
     await page.setViewportSize(vp);
     await assertLayoutInvariants(page, `${vp.width}x${vp.height} light`);
   }
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+test('Clean chart auto-exits on any indicator, subpane, layer, rule, or manual none-lens selection while preserving lens & syncing MA pill', async ({ page, market }) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await setupRoutes(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page, market, '#stock/NVDA');
+  page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+
+  await page.getByTestId('tf-1day').click();
+  await expect(page.getByTestId('swing-ohlcv-legend')).toBeVisible();
+  await page.getByTestId('cockpit-custom-toggle-btn').click();
+  await expect(page.getByTestId('cockpit-custom-panel')).toBeVisible();
+
+  // 1) Clean chart clears layers/indicators/rules while keeping underlying lens & Plain Checkup alive
+  await page.getByTestId('cockpit-preset-clean').click();
+  await expect(page.getByTestId('cockpit-preset-clean')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('layer-toggle-ma')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('swing-lens-select')).toHaveValue('jlaw_vcp');
+  await expect(page.getByTestId('cockpit-panel-checkup')).toContainText('8/8');
+  await expect(page.getByTestId('swing-ohlcv-legend')).not.toContainText('SMA20');
+  await expect(page.getByTestId('swing-ohlcv-legend')).not.toContainText('RSI');
+
+  // 2) Ticking SMA 20 auto-exits clean chart and draws ONLY SMA 20
+  await page.getByTestId('cockpit-ind-chk-sma20').check();
+  await expect(page.getByTestId('cockpit-preset-clean')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('layer-toggle-ma')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('cockpit-ind-chk-sma50')).not.toBeChecked();
+  await expect(page.getByTestId('cockpit-ind-chk-bollinger')).not.toBeChecked();
+  await expect(page.getByTestId('swing-ohlcv-legend')).toContainText('SMA20');
+  await expect(page.getByTestId('swing-ohlcv-legend')).not.toContainText('SMA50');
+
+  // 3) Unchecking the last MA indicator turns off the top MA layer pill cleanly
+  await page.getByTestId('cockpit-ind-chk-sma20').uncheck();
+  await expect(page.getByTestId('layer-toggle-ma')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('swing-ohlcv-legend')).not.toContainText('SMA20');
+
+  // 4) Clean -> ticking RSI 14 auto-exits clean chart, keeps MA off, and renders RSI subpane immediately
+  await page.getByTestId('cockpit-preset-clean').click();
+  await expect(page.getByTestId('cockpit-preset-clean')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('cockpit-ind-chk-rsi14').check();
+  await expect(page.getByTestId('cockpit-preset-clean')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('layer-toggle-ma')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('swing-ohlcv-legend')).toContainText('RSI');
+
+  // 5) Clean -> clicking top MA pill auto-exits clean chart & hydrates default MA set
+  await page.getByTestId('cockpit-preset-clean').click();
+  await expect(page.getByTestId('cockpit-preset-clean')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('layer-toggle-ma').click();
+  await expect(page.getByTestId('cockpit-preset-clean')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('layer-toggle-ma')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('cockpit-ind-chk-sma20')).toBeChecked();
+  await expect(page.getByTestId('cockpit-ind-chk-sma50')).toBeChecked();
+  await expect(page.getByTestId('cockpit-ind-chk-sma200')).toBeChecked();
+  await expect(page.getByTestId('cockpit-ind-chk-bollinger')).toBeChecked();
+  await expect(page.getByTestId('swing-ohlcv-legend')).toContainText('SMA20');
+
+  // 6) Clean -> ticking a practical rule auto-exits clean chart
+  await page.getByTestId('cockpit-preset-clean').click();
+  await expect(page.getByTestId('cockpit-preset-clean')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('cockpit-rule-chk-jlaw.stage2.trend-template').check();
+  await expect(page.getByTestId('cockpit-preset-clean')).toHaveAttribute('aria-pressed', 'false');
+
+  // 7) Manually selecting lens="none" -> ticking SMA 20 restores previous lens ("jlaw_vcp") and draws SMA20
+  await page.getByTestId('swing-lens-select').selectOption('none');
+  await expect(page.getByTestId('swing-lens-select')).toHaveValue('none');
+  await expect(page.getByTestId('swing-ohlcv-legend')).not.toContainText('SMA20');
+  await page.getByTestId('cockpit-ind-chk-sma20').check();
+  await expect(page.getByTestId('swing-lens-select')).toHaveValue('jlaw_vcp');
+  await expect(page.getByTestId('swing-ohlcv-legend')).toContainText('SMA20');
+
+  // 8) Tweaking any other preset (Breakout) also clears preset highlight into custom mode
+  await page.getByTestId('cockpit-preset-breakout').click();
+  await expect(page.getByTestId('cockpit-preset-breakout')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('cockpit-ind-chk-rsi14').check();
+  await expect(page.getByTestId('cockpit-preset-breakout')).toHaveAttribute('aria-pressed', 'false');
 
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);

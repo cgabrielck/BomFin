@@ -136,11 +136,13 @@ class ResearchRuntime:
                  audit_sink: Callable | None = None,
                  model_version: str = 'unset',
                  schema_version: str | None = None,
-                 tool_version: str = '1'):
+                 tool_version: str = '1',
+                 output_language: str | None = None):
         self.cards = load_all_role_cards(roles_dir)
         self.model = model
         self.model_version = model_version
         self.tool_version = tool_version
+        self.output_language = output_language
         self.tools = dict(tools)
         self.harness = Harness(snapshot_evidence)
         self.audit_sink = audit_sink
@@ -215,6 +217,22 @@ class ResearchRuntime:
             prompt_context['account'] = _sort_positions_by_value(prompt_context['account'])
         system = render_prompt(card, 'system', {
             'tools': card.tools, 'output_schema': json.dumps(self.output_schemas[role])})
+        if self.output_language == 'en':
+            system += (
+                '\n\nOutput language rule: Write all natural-language prose fields '
+                '(verdict_summary, horizon, invalidation, findings[].text, findings[].evidence_label, '
+                'counter_evidence[].text, counter_evidence[].evidence_label, missing_data[], '
+                'gap_disclosures[], and playbook_refs[].note) exclusively in clear, natural English. '
+                'Do not output Chinese characters. '
+                'Preserve JSON keys, stock tickers, numbers, dates, UUIDs, card_id, content_hash, and enum values verbatim.'
+            )
+        elif self.output_language == 'zh-TW':
+            system += (
+                '\n\n輸出語言規範：請全程使用繁體中文（台灣財經用語）撰寫所有自然語言敘述欄位'
+                '（verdict_summary、horizon、invalidation、findings[].text、findings[].evidence_label、'
+                'counter_evidence[].text、counter_evidence[].evidence_label、missing_data[]、'
+                'gap_disclosures[] 與 playbook_refs[].note），並原樣保留 JSON 鍵名、股票代號、數值、日期、UUID、card_id、content_hash 與列舉值。'
+            )
         user = render_prompt(card, 'user', prompt_context)
         def execution_key(resolved_model: str) -> str:
             return research_cache_key(

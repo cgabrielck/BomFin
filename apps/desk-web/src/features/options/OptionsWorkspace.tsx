@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
+import {
+  containsCjk,
+  localizeEventShieldReason,
+  localizeEventShieldStatus,
+  localizeFeedReason,
+  localizeMarketQuality,
+} from '../../shared/i18n/backendText';
 import { useI18n } from '../../shared/i18n/I18nContext';
 import { deskRequest } from '../../shared/transport/desk';
 import { fetchOptionsAnalytics, type OptionsAnalyticsResponse } from '../../shared/transport/session78';
@@ -43,7 +50,7 @@ const SHIELD_BADGE: Record<string, string> = {
 
 export default function OptionsWorkspace() {
   const session = useServerSession();
-  const { msg } = useI18n();
+  const { lang, msg } = useI18n();
   const [symbol, setSymbol] = useState('SPY');
   const [expiry, setExpiry] = useState('');
   const [chain, setChain] = useState<Chain | null>(null);
@@ -186,49 +193,65 @@ export default function OptionsWorkspace() {
     }
   }
 
-  const scenarioFields: [string, string, (value: string) => void][] = [
-    ['履約價', strike, setStrike],
-    ['權利金', premium, setPremium],
-    ['到期標的價格', spot, setSpot],
-    ['合約乘數', multiplier, setMultiplier],
-    ['張數', contracts, setContracts],
+  const scenarioFields: [string, string, string, (value: string) => void][] = [
+    ['strike', msg('履約價', 'Strike'), strike, setStrike],
+    ['premium', msg('權利金', 'Premium'), premium, setPremium],
+    ['spot', msg('到期標的價格', 'Expiry Spot'), spot, setSpot],
+    ['multiplier', msg('合約乘數', 'Multiplier'), multiplier, setMultiplier],
+    ['contracts', msg('張數', 'Contracts'), contracts, setContracts],
   ];
 
-  const modelFields: [string, string, (value: string) => void][] = [
-    ['剩餘年數', years, setYears],
-    ['無風險利率', rate, setRate],
-    ['連續股息率', dividend, setDividend],
-    ['年化波動率', volatility, setVolatility],
+  const modelFields: [string, string, string, (value: string) => void][] = [
+    ['years', msg('剩餘年數', 'Years to Expiry'), years, setYears],
+    ['rate', msg('無風險利率', 'Risk-Free Rate'), rate, setRate],
+    ['dividend', msg('連續股息率', 'Dividend Yield'), dividend, setDividend],
+    ['volatility', msg('年化波動率', 'Volatility'), volatility, setVolatility],
   ];
 
   const v1Summary = analytics?.coverage_report?.dual_track_replay?.v1_exact as Record<string, unknown> | undefined;
   const v2Summary = analytics?.coverage_report?.dual_track_replay?.v2_adaptive_research as Record<string, unknown> | undefined;
 
+  const displayProblem =
+    problem && lang === 'en' && containsCjk(problem)
+      ? 'Options request failed; please check connection or retry.'
+      : problem;
+
+  const pageTitle = msg('期權研究', 'Options Research');
+
   return (
-    <section className="desk-section" aria-label="期權研究">
+    <section className="desk-section" aria-label={pageTitle}>
       <div className="section-heading">
         <div>
-          <h1>期權研究</h1>
+          <h1>{pageTitle}</h1>
           <p className="tiny muted-copy">
-            檢視期權鏈快照、CPI/FOMC 事件護盾、Payoff 風控曲線與歷史覆蓋研究。
+            {msg(
+              '檢視期權鏈快照、CPI/FOMC 事件護盾、Payoff 風控曲線與歷史覆蓋研究。',
+              'Inspect option chain snapshots, CPI/FOMC event shields, payoff risk curves, and historical coverage research.',
+            )}
           </p>
         </div>
-        <span className="pill gray">僅供研究</span>
+        <span className="pill gray">{msg('僅供研究', 'Research Only')}</span>
       </div>
 
       <p className="state-banner">
-        僅供研究，沒有期權下單能力。Greeks／IV 為來源快照，缺少資料時顯示無資料。
+        {msg(
+          '僅供研究，沒有期權下單能力。Greeks／IV 為來源快照，缺少資料時顯示無資料。',
+          'Research only — no options execution capability. Greeks / IV reflect source snapshots; missing fields are marked unavailable.',
+        )}
       </p>
 
       {!paired && (
         <p role="status" className="notice">
-          請先以同源 HTTPS 配對登入；示範模式不提供期權報價。
+          {msg(
+            '請先以同源 HTTPS 配對登入；示範模式不提供期權報價。',
+            'Please pair and sign in over same-origin HTTPS; demo mode has no options quotes.',
+          )}
         </p>
       )}
 
-      {problem && (
+      {displayProblem && (
         <p role="alert" className="state-banner">
-          {problem}
+          {displayProblem}
         </p>
       )}
 
@@ -237,7 +260,9 @@ export default function OptionsWorkspace() {
           <div className="radar-section-head">
             <h2>{msg('SPY 事件護盾、歷史覆蓋與 Task 7 護欄', 'SPY Event Shield, Historical Audit & Task 7 Guardrails')}</h2>
             <span className={SHIELD_BADGE[analytics.event_shield.status] ?? 'pill gray'}>
-              {msg('事件狀態', 'Event Shield')}: {analytics.event_shield.status} ({analytics.event_shield.reason})
+              {msg('事件狀態', 'Event Shield')}:{' '}
+              {localizeEventShieldStatus(analytics.event_shield.status, lang)} (
+              {localizeEventShieldReason(analytics.event_shield.reason, lang)})
             </span>
           </div>
 
@@ -252,7 +277,7 @@ export default function OptionsWorkspace() {
               <div>
                 {analytics.event_shield.trading_days_away !== null
                   ? msg(`距今 ${analytics.event_shield.trading_days_away} 交易日`, `${analytics.event_shield.trading_days_away} trading days away`)
-                  : analytics.event_shield.coverage_end ?? 'unverified'}
+                  : analytics.event_shield.coverage_end ?? msg('未驗證', 'unverified')}
               </div>
             </div>
 
@@ -269,10 +294,18 @@ export default function OptionsWorkspace() {
 
             <div className="options-kpi-card" data-testid="options-six-gates">
               <div className="muted-copy">{msg('Task 7 OMS 執行鎖', 'Task 7 OMS Lock')}</div>
-              <strong>{analytics.oms_guardrails.options_oms_enabled ? 'ENABLED' : 'DISABLED'}</strong>
+              <strong>
+                {analytics.oms_guardrails.options_oms_enabled
+                  ? msg('已啟用 (ENABLED)', 'ENABLED')
+                  : msg('已停用 (DISABLED)', 'DISABLED')}
+              </strong>
               <div>
-                Level 2: {analytics.oms_guardrails.level2_verified ? 'Verified' : 'Unverified'} ·{' '}
-                {analytics.oms_guardrails.order_type}/{analytics.oms_guardrails.time_in_force} · T-1 close
+                Level 2:{' '}
+                {analytics.oms_guardrails.level2_verified
+                  ? msg('已驗證 (Verified)', 'Verified')
+                  : msg('未驗證 (Unverified)', 'Unverified')}{' '}
+                · {analytics.oms_guardrails.order_type}/{analytics.oms_guardrails.time_in_force} ·{' '}
+                {msg('T-1 日終', 'T-1 close')}
               </div>
             </div>
           </div>
@@ -280,13 +313,21 @@ export default function OptionsWorkspace() {
           {v1Summary && v2Summary && (
             <div className="options-dual-track tiny tabular-nums" data-testid="options-dual-track-summary">
               <div>
-                <strong>v1_exact (0.5% / RV&lt;30)</strong>: trades={String(v1Summary.trades ?? 0)} · zero_qty={String(v1Summary.zero_qty_rejections ?? 0)} · passes={String(v1Summary.passes_gate)}
+                <strong>v1_exact (0.5% / RV&lt;30)</strong>: {msg('交易數', 'trades')}=
+                {String(v1Summary.trades ?? 0)} · {msg('零張數拒絕', 'zero_qty')}=
+                {String(v1Summary.zero_qty_rejections ?? 0)} · {msg('通過門檻', 'passes')}=
+                {String(v1Summary.passes_gate)}
               </div>
               <div>
-                <strong>v2_adaptive_research (1.0% / Call&lt;35 Put&lt;65)</strong>: trades={String(v2Summary.trades ?? 0)} · zero_qty={String(v2Summary.zero_qty_rejections ?? 0)} · passes={String(v2Summary.passes_gate)}
+                <strong>v2_adaptive_research (1.0% / Call&lt;35 Put&lt;65)</strong>:{' '}
+                {msg('交易數', 'trades')}={String(v2Summary.trades ?? 0)} ·{' '}
+                {msg('零張數拒絕', 'zero_qty')}={String(v2Summary.zero_qty_rejections ?? 0)} ·{' '}
+                {msg('通過門檻', 'passes')}={String(v2Summary.passes_gate)}
               </div>
               <div className="muted-copy">
-                holdout_cutoff={analytics.holdout_cutoff} · oi_disclosure={analytics.checkpoint.historical_oi_status ?? 'unavailable'}
+                {msg('保留區截止日', 'holdout_cutoff')}={analytics.holdout_cutoff} ·{' '}
+                {msg('歷史 OI 口徑', 'oi_disclosure')}=
+                {localizeMarketQuality(analytics.checkpoint.historical_oi_status ?? 'unavailable', lang)}
               </div>
             </div>
           )}
@@ -358,9 +399,15 @@ export default function OptionsWorkspace() {
               strokeWidth="1.5"
             />
             <text x="42" y={payoffGeometry.zeroY + 4} textAnchor="end" fill="var(--muted)" fontSize="12">$0</text>
-            <text x="628" y={payoffGeometry.stopY - 4} textAnchor="end" fill="var(--warn)" fontSize="12">-50% Stop</text>
-            <text x={payoffGeometry.beX + 4} y="32" fill="var(--primary)" fontSize="12">BE ${payoffGeometry.be.toFixed(2)}</text>
-            <text x="338" y="190" textAnchor="middle" fill="var(--ink)" fontSize="12">Strike $675</text>
+            <text x="628" y={payoffGeometry.stopY - 4} textAnchor="end" fill="var(--warn)" fontSize="12">
+              {msg('-50% 止損', '-50% Stop')}
+            </text>
+            <text x={payoffGeometry.beX + 4} y="32" fill="var(--primary)" fontSize="12">
+              {msg('損益兩平', 'BE')} ${payoffGeometry.be.toFixed(2)}
+            </text>
+            <text x="338" y="190" textAnchor="middle" fill="var(--ink)" fontSize="12">
+              {msg('履約價 $675', 'Strike $675')}
+            </text>
           </svg>
         </div>
 
@@ -371,7 +418,7 @@ export default function OptionsWorkspace() {
       </section>
 
       <section className="aside-panel">
-        <h2>期權鏈快照</h2>
+        <h2>{msg('期權鏈快照', 'Options Chain Snapshot')}</h2>
         <form
           className="desk-actions"
           onSubmit={(event) => {
@@ -380,100 +427,119 @@ export default function OptionsWorkspace() {
           }}
         >
           <label>
-            標的
+            {msg('標的', 'Symbol')}
             <input
               className="input"
-              aria-label="期權標的"
+              aria-label={msg('期權標的', 'Underlying symbol')}
               value={symbol}
               onChange={(event) => setSymbol(event.target.value)}
               maxLength={8}
             />
           </label>
           <label>
-            到期日篩選
+            {msg('到期日篩選', 'Expiry filter')}
             <input
               className="input"
-              aria-label="期權到期日"
+              aria-label={msg('期權到期日', 'Option expiry date')}
               type="date"
               value={expiry}
               onChange={(event) => setExpiry(event.target.value)}
             />
           </label>
           <button type="submit" className="btn btn-primary" disabled={!paired || busy}>
-            讀取期權鏈
+            {msg('讀取期權鏈', 'Load options chain')}
           </button>
         </form>
 
         {chain && (
           <>
             <p className="tiny">
-              <span className="pill gray">來源：{chain.source}</span>{' '}
-              <span className={`pill ${chain.quality === 'fresh' ? 'up' : 'amber'}`}>
-                品質／權益：{chain.quality}
+              <span className="pill gray">
+                {msg('來源：', 'Source: ')}
+                {localizeMarketQuality(chain.source, lang)}
               </span>{' '}
-              {chain.reason && <span>{chain.reason}</span>}
+              <span className={`pill ${chain.quality === 'fresh' ? 'up' : 'amber'}`}>
+                {msg('品質／權益：', 'Quality / Entitlement: ')}
+                {localizeMarketQuality(chain.quality, lang)}
+              </span>{' '}
+              {chain.reason && <span>{localizeFeedReason(chain.reason, lang)}</span>}
             </p>
             {chain.contracts.length > 0 ? (
               <div className="desk-table">
                 <table>
                   <thead>
                     <tr>
-                      <th>合約</th>
-                      <th>到期／履約價／乘數</th>
-                      <th>bid／ask</th>
-                      <th>IV／Greeks</th>
-                      <th>來源／時間／品質</th>
+                      <th>{msg('合約', 'Contract')}</th>
+                      <th>{msg('到期／履約價／乘數', 'Expiry / Strike / Mult')}</th>
+                      <th>{msg('委買／委賣', 'Bid / Ask')}</th>
+                      <th>IV / Greeks</th>
+                      <th>{msg('來源／時間／品質', 'Source / Time / Quality')}</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {chain.contracts.map((contract) => (
-                      <tr key={contract.symbol}>
-                        <td>
-                          <strong>{contract.symbol}</strong>
-                          <br />
-                          <span className="tiny">{contract.right}</span>
-                        </td>
-                        <td>
-                          {contract.expiry}
-                          <br />
-                          {contract.strike} / {contract.multiplier}
-                        </td>
-                        <td>
-                          {contract.bid ?? '無資料'} / {contract.ask ?? '無資料'}
-                          <br />
-                          <span className="tiny">spread: {contract.spread ?? '無資料'}</span>
-                          <br />
-                          <span className="tiny">
-                            標的來源快照：
-                            {contract.underlying ? JSON.stringify(contract.underlying) : '無資料'}
-                          </span>
-                        </td>
-                        <td>
-                          {contract.iv ?? '無資料'}
-                          <br />
-                          {contract.greeks
-                            ? Object.entries(contract.greeks)
-                                .map(([key, value]) => `${key}: ${value}`)
-                                .join(' · ')
-                            : '無資料'}
-                          <br />
-                          <span className="tiny">{contract.model}</span>
-                        </td>
-                        <td>
-                          {contract.source}
-                          <br />
-                          <span className="tiny">{contract.as_of ?? '未知'}</span>
-                          <br />
-                          <span className="pill gray">{contract.quality}</span>
-                        </td>
-                      </tr>
-                    ))}
+                    {chain.contracts.map((contract) => {
+                      const unavail = msg('無資料', 'Unavailable');
+                      return (
+                        <tr key={contract.symbol}>
+                          <td>
+                            <strong>{contract.symbol}</strong>
+                            <br />
+                            <span className="tiny">
+                              {contract.right === 'call'
+                                ? msg('買權 (Call)', 'Call')
+                                : contract.right === 'put'
+                                  ? msg('賣權 (Put)', 'Put')
+                                  : contract.right}
+                            </span>
+                          </td>
+                          <td>
+                            {contract.expiry}
+                            <br />
+                            {contract.strike} / {contract.multiplier}
+                          </td>
+                          <td>
+                            {contract.bid ?? unavail} / {contract.ask ?? unavail}
+                            <br />
+                            <span className="tiny">
+                              {msg('價差：', 'spread: ')}
+                              {contract.spread ?? unavail}
+                            </span>
+                            <br />
+                            <span className="tiny">
+                              {msg('標的來源快照：', 'Underlying snapshot: ')}
+                              {contract.underlying ? JSON.stringify(contract.underlying) : unavail}
+                            </span>
+                          </td>
+                          <td>
+                            {contract.iv ?? unavail}
+                            <br />
+                            {contract.greeks
+                              ? Object.entries(contract.greeks)
+                                  .map(([key, value]) => `${key}: ${value}`)
+                                  .join(' · ')
+                              : unavail}
+                            <br />
+                            <span className="tiny">{contract.model}</span>
+                          </td>
+                          <td>
+                            {contract.source}
+                            <br />
+                            <span className="tiny">{contract.as_of ?? msg('未知', 'Unknown')}</span>
+                            <br />
+                            <span className="pill gray">{localizeMarketQuality(contract.quality, lang)}</span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             ) : (
               <p className="tiny muted-copy">
-                沒有可用期權快照；請核對資料源與權益設定。
+                {msg(
+                  '沒有可用期權快照；請核對資料源與權益設定。',
+                  'No option snapshots available; verify feed source and entitlement.',
+                )}
               </p>
             )}
           </>
@@ -481,9 +547,12 @@ export default function OptionsWorkspace() {
       </section>
 
       <section className="aside-panel">
-        <h2>到期損益情境</h2>
+        <h2>{msg('到期損益情境', 'Expiry P&L Scenario')}</h2>
         <p className="tiny muted-copy">
-          本地算術；到期內含價值減權利金，未含費用、提前行權／指派、股息與融資。正張數為 long，負張數為 short。European 模型不能當成 American option 的精確價值。
+          {msg(
+            '本地算術；到期內含價值減權利金，未含費用、提前行權／指派、股息與融資。正張數為 long，負張數為 short。European 模型不能當成 American option 的精確價值。',
+            'Local arithmetic: intrinsic value at expiry minus premium; excludes fees, early exercise/assignment, dividends, and financing. Positive contracts = long, negative = short. European pricing is an approximation only.',
+          )}
         </p>
         <form
           className="desk-actions"
@@ -493,18 +562,18 @@ export default function OptionsWorkspace() {
           }}
         >
           <label>
-            Right
+            {msg('期權方向', 'Right')}
             <select
               className="select"
               value={right}
               onChange={(event) => setRight(event.target.value as 'call' | 'put')}
             >
-              <option value="call">call</option>
-              <option value="put">put</option>
+              <option value="call">{msg('買權 (Call)', 'Call')}</option>
+              <option value="put">{msg('賣權 (Put)', 'Put')}</option>
             </select>
           </label>
-          {scenarioFields.map(([label, value, setter]) => (
-            <label key={label}>
+          {scenarioFields.map(([key, label, value, setter]) => (
+            <label key={key}>
               {label}
               <input
                 className="input"
@@ -517,20 +586,26 @@ export default function OptionsWorkspace() {
             </label>
           ))}
           <button type="submit" className="btn btn-primary" disabled={!paired}>
-            計算到期損益
+            {msg('計算到期損益', 'Calculate Expiry P&L')}
           </button>
         </form>
         {result !== null && (
           <p role="status" className="notice">
-            到期損益：{result} USD · 來源：local_expiry_payoff
+            {msg(
+              `到期損益：${result} USD · 來源：local_expiry_payoff`,
+              `Expiry P&L: ${result} USD · Source: local_expiry_payoff`,
+            )}
           </p>
         )}
       </section>
 
       <section className="aside-panel">
-        <h2>European 模型假設與 Greeks</h2>
+        <h2>{msg('European 模型假設與 Greeks', 'European Model Assumptions & Greeks')}</h2>
         <p className="tiny muted-copy">
-          沿用上方標的情境價、履約價與 right；以下數值為手動輸入假設，非即時市場參數。年化利率、股息與波動率以小數表示（0.2 代表 20%）。
+          {msg(
+            '沿用上方標的情境價、履約價與 right；以下數值為手動輸入假設，非即時市場參數。年化利率、股息與波動率以小數表示（0.2 代表 20%）。',
+            'Reuses spot, strike, and right from above; inputs below are manual assumptions, not live market quotes. Express annual rate, dividend, and volatility as decimals (0.2 = 20%).',
+          )}
         </p>
         <form
           className="desk-actions"
@@ -539,8 +614,8 @@ export default function OptionsWorkspace() {
             void calculateModel();
           }}
         >
-          {modelFields.map(([label, value, setter]) => (
-            <label key={label}>
+          {modelFields.map(([key, label, value, setter]) => (
+            <label key={key}>
               {label}
               <input
                 className="input"
@@ -553,7 +628,7 @@ export default function OptionsWorkspace() {
             </label>
           ))}
           <button type="submit" className="btn btn-primary" disabled={!paired}>
-            計算 European 近似
+            {msg('計算 European 近似', 'Compute European Approx')}
           </button>
         </form>
         {model && (

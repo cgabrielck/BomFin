@@ -9,6 +9,7 @@ export interface CockpitVerdictBarProps {
   paired: boolean;
   timeframe?: ChartTimeframeMode;
   swingData: ChartAnnotationsResponse | null;
+  dailyOverlayData?: ChartAnnotationsResponse | null;
   marketBreadth: MarketBreadthResponse | null;
   earnings: EarningsResponse | null;
 }
@@ -36,12 +37,24 @@ export function describeSpyRegime(
 }
 
 export function CockpitVerdictBar({
-  symbol, paired, timeframe, swingData, marketBreadth, earnings,
+  symbol, paired, timeframe, swingData, dailyOverlayData, marketBreadth, earnings,
 }: CockpitVerdictBarProps): JSX.Element {
   const { msg } = useI18n();
   const chartTimeframe = timeframe ?? swingData?.timeframe;
   const intraday = chartTimeframe !== undefined && chartTimeframe !== '1day' && chartTimeframe !== '1week';
-  const active = swingData?.supported_for_timeframe ? swingData.active_structure : null;
+  const structureSource = swingData?.supported_for_timeframe
+    ? swingData
+    : dailyOverlayData?.supported_for_timeframe
+      ? dailyOverlayData
+      : swingData?.active_structure
+        ? swingData
+        : dailyOverlayData?.active_structure
+          ? dailyOverlayData
+          : null;
+  const usingDailyFallback = Boolean(
+    paired && intraday && !swingData?.supported_for_timeframe && Boolean(structureSource?.active_structure),
+  );
+  const active = structureSource?.active_structure ?? null;
   const stage2 = active?.jlaw?.stage2;
   const vcp = active?.jlaw?.vcp;
   const tight = vcp ? vcp.contracting_legs >= 2 : null;
@@ -56,15 +69,18 @@ export function CockpitVerdictBar({
     Boolean(earnings.next_date && earnings.days_to_earnings === null);
 
   let label = msg('暫先觀望', 'Wait and watch');
-  let tone = 'gray';
+  let badgeTone: 'good' | 'warn' | 'bad' | 'neutral' = 'neutral';
   let reason = msg('第二階段與 VCP 收斂條件尚未同時達標。', 'Stage 2 and VCP tightening have yet to align.');
   if (!paired) {
     reason = msg('配對後即可讀取個股與大盤資料。', 'Pair your session to load stock and market data.');
-  } else if (intraday) {
-    reason = msg('目前是盤中圖。請切換日線或週線檢視波段條件。', 'This is an intraday chart. Switch to daily or weekly bars for swing conditions.');
+  } else if (intraday && !active) {
+    reason = msg(
+      '目前是盤中圖，尚未取得日線波段結構；可切換日線或週線檢視波段條件。',
+      'This is an intraday chart without daily swing structure yet. Switch to daily or weekly bars for swing conditions.',
+    );
   } else if (weakMarket || earningsRisk || hasGap) {
     label = msg('需留意缺口／大盤偏弱', 'Flag gaps or market weakness');
-    tone = 'amber';
+    badgeTone = regime === 'cash_preservation' ? 'bad' : 'warn';
     if (weakMarket) {
       reason = msg('SPY 或市場廣度偏弱，請留意曝險上限。', 'SPY or market breadth is weak. Check the exposure cap.');
     } else if (earningsRisk) {
@@ -74,43 +90,51 @@ export function CockpitVerdictBar({
     }
   } else if (stage2?.pass && tight) {
     label = msg('條件完整／可追蹤', 'Criteria met · Track setup');
-    tone = 'up';
+    badgeTone = 'good';
     reason = msg('第二階段與 VCP 收斂均達標，可持續追蹤。', 'Stage 2 and VCP tightening are in place. Keep tracking the setup.');
   }
 
   return (
     <section
-      className="inspector-card cockpit-verdict-bar"
+      className="cockpit-verdict-card cockpit-verdict-bar"
       data-testid="cockpit-verdict-bar"
       data-execution-authority="none"
       aria-label={msg('個股判讀摘要', 'Stock verdict summary')}
     >
-      <div className="inspector-card-head">
-        <strong>{symbol}</strong>
-        <span className={'pill ' + tone} role="status">{label}</span>
+      <div className="cockpit-verdict-strip">
+        <span className={'cockpit-verdict-badge ' + badgeTone} role="status">
+          {symbol} · {label}
+        </span>
+        <div className="cockpit-verdict-copy">
+          <p className="cockpit-verdict-reason">{reason}</p>
+          <ul className="cockpit-verdict-meta">
+            {paired && (
+              <>
+                <li>
+                  {describeSpyRegime(spyBelow, msg)} · {msg('市場廣度', 'Market breadth')}{' '}
+                  {describeMarketRegime(regime, msg)}
+                  {marketBreadth && ' · ' + msg('曝險上限', 'Exposure cap') + ' ' + marketBreadth.exposure_cap + '%'}
+                </li>
+                {(!intraday || Boolean(active)) && (
+                  <li>
+                    {msg('第二階段', 'Stage 2')} {stage2 ? stage2.points + '/8' : '—'} · {msg('VCP 收斂', 'VCP tightening')}{' '}
+                    {tight === null ? msg('尚未取得', 'Unavailable') : tight ? msg('達標', 'Met') : msg('未達標', 'Unmet')}
+                  </li>
+                )}
+                {usingDailyFallback && (
+                  <li>{msg('依據日線波段結構判讀', 'Based on daily swing structure')}</li>
+                )}
+                {earningsRisk && (
+                  <li className="tone-down">
+                    {msg('財報預警', 'Earnings warning')}{earnings.next_date ? ' · ' + earnings.next_date + ' ET' : ''}
+                  </li>
+                )}
+              </>
+            )}
+            <li className="muted">{msg('唯讀研究 · 不具自動下單權限', 'Read-only research · No automated order authority')}</li>
+          </ul>
+        </div>
       </div>
-      <p>{reason}</p>
-      {paired && (
-        <ul className="tiny">
-          <li>
-            {describeSpyRegime(spyBelow, msg)} · {msg('市場廣度', 'Market breadth')}{' '}
-            {describeMarketRegime(regime, msg)}
-            {marketBreadth && ' · ' + msg('曝險上限', 'Exposure cap') + ' ' + marketBreadth.exposure_cap + '%'}
-          </li>
-          {!intraday && (
-            <li>
-              {msg('第二階段', 'Stage 2')} {stage2 ? stage2.points + '/8' : '—'} · {msg('VCP 收斂', 'VCP tightening')}{' '}
-              {tight === null ? msg('資料不足', 'Insufficient data') : tight ? msg('達標', 'Met') : msg('未達標', 'Unmet')}
-            </li>
-          )}
-          {earningsRisk && (
-            <li className="tone-down">
-              {msg('財報預警', 'Earnings warning')}{earnings.next_date ? ' · ' + earnings.next_date + ' ET' : ''}
-            </li>
-          )}
-        </ul>
-      )}
-      <span className="tiny muted-copy">{msg('唯讀研究 · 不具自動下單權限', 'Read-only research · No automated order authority')}</span>
     </section>
   );
 }

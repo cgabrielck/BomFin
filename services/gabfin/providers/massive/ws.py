@@ -30,7 +30,7 @@ class MassiveWebSocket:
         self._connection = self._socket = self._reader = None
         self._used = False
         self._parameters = set()
-        self._pending = asyncio.Queue(maxsize=1000)
+        self._pending = asyncio.Queue(maxsize=4096)
         self._control = asyncio.Lock()
         self._ack = None
         self._awaited = set()
@@ -65,6 +65,8 @@ class MassiveWebSocket:
                     self.closed = True
                 raise
         except Exception:
+            if self._socket is None:
+                self.closed = True
             raise MassiveWebSocketError('connect_failed') from None
         self._reader = asyncio.create_task(self._read())
         return self
@@ -120,14 +122,31 @@ class MassiveWebSocket:
         if self._reader is not None:
             self._reader.cancel()
             await asyncio.gather(self._reader, return_exceptions=True)
+        socket = self._socket
         self._socket = None
         if self._connection is not None:
             try:
-                await self._connection.__aexit__(None, None, None)
+                await asyncio.wait_for(self._connection.__aexit__(None, None, None), 8.0)
             except Exception:
+                transport = getattr(socket, 'transport', None)
+                if isinstance(transport, asyncio.BaseTransport):
+                    transport.abort()
+                    self.closed = True
+                    return False
                 raise MassiveWebSocketError('close_failed') from None
         self.closed = True
         return False
+
+    def drain_pending(self, max_frames: int = 16) -> list[str]:
+        """Non-blockingly drain buffered raw JSON event batches."""
+        frames: list[str] = []
+        limit = max(0, int(max_frames))
+        while len(frames) < limit and not self._pending.empty():
+            try:
+                frames.append(self._pending.get_nowait())
+            except asyncio.QueueEmpty:
+                break
+        return frames
 
     async def subscribe(self, parameters: list[str]):
         if any(not isinstance(item, str) or not _PARAMETER.fullmatch(item) for item in parameters):

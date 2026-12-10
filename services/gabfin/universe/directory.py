@@ -58,14 +58,18 @@ class InstrumentDirectory:
                 existing = self._payload(symbol, db)
             if existing is not None:
                 return existing
-            raw = self._verified_listing(symbol)
-            if raw is None:
-                return None
-            identity = str(uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:' + symbol))
-            payload = {'symbol': symbol, 'instrument_id': identity,
-                       'name': raw.get('name') if isinstance(raw.get('name'), str) else symbol,
-                       'source': 'massive_reference', **_metadata(raw)}
+        raw = self._verified_listing(symbol)
+        if raw is None:
+            return None
+        identity = str(uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:' + symbol))
+        payload = {'symbol': symbol, 'instrument_id': identity,
+                   'name': raw.get('name') if isinstance(raw.get('name'), str) else symbol,
+                   'source': 'massive_reference', **_metadata(raw)}
+        with self._lock:
             with self._connect() as db:
+                existing = self._payload(symbol, db)
+                if existing is not None:
+                    return existing
                 db.execute('INSERT INTO research_instruments VALUES (?,?,?)', (symbol, identity, json.dumps(payload)))
             return payload
 

@@ -16,6 +16,7 @@ from urllib.request import HTTPRedirectHandler, OpenerDirector, ProxyHandler, Re
 _MAX_BODY = 2 * 1024 * 1024
 _REDIRECTS = {301, 302, 303, 307, 308}
 _HEAD_UNSUPPORTED = {403, 405, 501}
+_EXTERNAL_BLOCK_STATUSES = {401, 403, 405, 406, 429, 451, 503}
 _API_WORKERS = ThreadPoolExecutor(max_workers=8, thread_name_prefix='finnhub-api')
 _API_SLOTS = BoundedSemaphore(8)
 _PROBE_WORKERS = ThreadPoolExecutor(max_workers=8, thread_name_prefix='finnhub-probe')
@@ -227,6 +228,19 @@ def resolve_publisher(url, *, opener=None, resolver=None, timeout=3.0, aliases=N
         return None
 
 
+def _is_same_host_root_redirect(url, current_host, location):
+    target = urlsplit(urljoin(url, location))
+    target_host = (target.hostname or '').rstrip('.').lower()
+    origin_host = current_host.rstrip('.').lower()
+    return (
+        target.scheme == 'https'
+        and bool(target_host)
+        and target_host == origin_host
+        and target.path in ('', '/')
+        and not target.query
+    )
+
+
 def _follow(url, opener, resolver, deadline, aliases):
     def remaining():
         seconds = deadline - monotonic()
@@ -234,16 +248,43 @@ def _follow(url, opener, resolver, deadline, aliases):
             raise TimeoutError
         return seconds
 
+    origin_parts = _https_parts(url, standard_port_only=True)
+    origin_host = origin_parts.hostname.rstrip('.').lower()
     for hop in range(4):
         remaining()
         parts = _https_parts(url, standard_port_only=True)
         addresses = _public_ips(resolver(parts.hostname, parts.port or 443))
         ip = min(addresses, key=lambda address: address.version)
-        status, location = _probe(opener, url, parts, ip, 'HEAD', remaining())
-        if status in _HEAD_UNSUPPORTED:
-            status, location = _probe(opener, url, parts, ip, 'GET', remaining())
+        host = parts.hostname.rstrip('.').lower()
+        crossed_external = (
+            hop > 0
+            and host != origin_host
+            and host != 'finnhub.io'
+            and not host.endswith('.finnhub.io')
+        )
+        try:
+            initial_method = 'GET' if (opener is None and hop == 0 and host == 'finnhub.io') else 'HEAD'
+            status, location = _probe(opener, url, parts, ip, initial_method, remaining())
+            if crossed_external and status in _EXTERNAL_BLOCK_STATUSES:
+                return _publisher_name(parts.hostname, aliases)
+            retried_root_redirect = initial_method == 'GET'
+            if initial_method == 'HEAD' and status in _HEAD_UNSUPPORTED:
+                status, location = _probe(opener, url, parts, ip, 'GET', remaining())
+            elif (initial_method == 'HEAD' and status in _REDIRECTS and location
+                  and _is_same_host_root_redirect(url, parts.hostname, location)):
+                retried_root_redirect = True
+                status, location = _probe(opener, url, parts, ip, 'GET', remaining())
+        except (TimeoutError, OSError):
+            if crossed_external:
+                return _publisher_name(parts.hostname, aliases)
+            raise
         if 200 <= status < 300:
             return _publisher_name(parts.hostname, aliases)
+        if crossed_external and status in _EXTERNAL_BLOCK_STATUSES:
+            return _publisher_name(parts.hostname, aliases)
+        if (not crossed_external and retried_root_redirect and status in _REDIRECTS
+                and location and _is_same_host_root_redirect(url, parts.hostname, location)):
+            return None
         if status not in _REDIRECTS or not location or hop == 3:
             return None
         url = urljoin(url, location)

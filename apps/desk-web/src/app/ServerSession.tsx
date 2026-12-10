@@ -1,8 +1,32 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { PropsWithChildren } from 'react';
-import { useI18n } from '../shared/i18n/I18nContext';
+import { tMsg, useI18n, type I18nContextValue } from '../shared/i18n/I18nContext';
+import { containsCjk } from '../shared/i18n/backendText';
 
 type Status = 'checking' | 'paired' | 'needs_pair';
+type ProblemCopy = { zh: string; en: string } | string | null;
+
+class PairingError extends Error {
+  readonly zh: string;
+  readonly en: string;
+  constructor(zh: string, en: string) {
+    super(tMsg(zh, en));
+    this.zh = zh;
+    this.en = en;
+  }
+}
+
+function resolveProblem(entry: ProblemCopy, msg: I18nContextValue['msg'], lang: 'zh-TW' | 'en'): string {
+  if (!entry) return '';
+  if (typeof entry === 'string') {
+    if (lang === 'en' && containsCjk(entry)) {
+      return 'Session or connection error; please check connection or pair again.';
+    }
+    return entry;
+  }
+  return msg(entry.zh, entry.en);
+}
+
 interface Session {
   mode: 'demo' | 'server';
   status: Status;
@@ -20,6 +44,7 @@ function noncePresent() {
 }
 
 export function ServerSession({ children }: PropsWithChildren) {
+  const { lang, msg } = useI18n();
   const [mode, setModeState] = useState<'demo' | 'server'>(() =>
     location.protocol === 'https:' ? 'server' : 'demo'
   );
@@ -29,7 +54,7 @@ export function ServerSession({ children }: PropsWithChildren) {
     statusRef.current = value;
     setStatusState(value);
   }, []);
-  const [problem, setProblem] = useState('');
+  const [problemEntry, setProblemEntry] = useState<ProblemCopy>(null);
   const generation = useRef(0);
   const [verification, setVerification] = useState(0);
   useEffect(() => {
@@ -37,18 +62,24 @@ export function ServerSession({ children }: PropsWithChildren) {
     const online = () => {
       generation.current++;
       setStatus('checking');
-      setProblem('');
+      setProblemEntry(null);
       setVerification((value) => value + 1);
     };
     const offline = () => {
       generation.current++;
       setStatus('checking');
-      setProblem('連線中斷，操作已停用。');
+      setProblemEntry({
+        zh: '連線中斷，操作已停用。',
+        en: 'Connection lost. Actions are disabled.',
+      });
     };
     const expired = () => {
       generation.current++;
       setStatus('needs_pair');
-      setProblem('登入失效，請重新配對。');
+      setProblemEntry({
+        zh: '登入失效，請重新配對。',
+        en: 'Session expired. Please pair again.',
+      });
     };
     const recheckOnVisibility = async () => {
       if (document.visibilityState !== 'visible' || statusRef.current !== 'paired') return;
@@ -61,7 +92,7 @@ export function ServerSession({ children }: PropsWithChildren) {
         if (
           current === generation.current &&
           statusRef.current === 'paired' &&
-          (!response.ok || !noncePresent())
+          (response.status === 401 || response.status === 403 || !noncePresent())
         ) {
           expired();
         }
@@ -80,19 +111,51 @@ export function ServerSession({ children }: PropsWithChildren) {
       window.removeEventListener('gabfin-session-expired', expired);
     };
   }, [mode, setStatus]);
-  const setMode = (value: 'demo' | 'server') => {
+  useEffect(() => {
+    if (mode !== 'server' || status !== 'paired') return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || statusRef.current !== 'paired') return;
+      const current = generation.current;
+      void fetch('/session', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      })
+        .then((response) => {
+          if (
+            current === generation.current &&
+            statusRef.current === 'paired' &&
+            (response.status === 401 || !noncePresent())
+          ) {
+            generation.current++;
+            setStatus('needs_pair');
+            setProblemEntry({
+              zh: '登入失效，請重新配對。',
+              en: 'Session expired. Please pair again.',
+            });
+          }
+        })
+        .catch(() => {
+          // Transient gateway or connectivity blips must not lock out an active session.
+        });
+    }, 30 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [mode, status, setStatus]);
+  const setMode = useCallback((value: 'demo' | 'server') => {
     // Re-selecting the current mode must not reset status: the verification
     // effect keys on mode, so it would not run again and status would hang.
     if (value === mode) return;
     if (value === 'server' && location.protocol !== 'https:') {
-      setProblem('伺服器行情需要同源 HTTPS；目前保留示範模式。');
+      setProblemEntry({
+        zh: '伺服器行情需要同源 HTTPS；目前保留示範模式。',
+        en: 'Server feed requires same-origin HTTPS; staying in demo mode.',
+      });
       return;
     }
     generation.current++;
-    setProblem('');
+    setProblemEntry(null);
     setModeState(value);
     setStatus(value === 'server' ? 'checking' : 'needs_pair');
-  };
+  }, [mode, setStatus]);
   useEffect(() => {
     if (mode !== 'server') return;
     const controller = new AbortController(),
@@ -108,7 +171,10 @@ export function ServerSession({ children }: PropsWithChildren) {
       })
       .catch(() => {
         if (!controller.signal.aborted && current === generation.current) {
-          setProblem('無法核對登入狀態');
+          setProblemEntry({
+            zh: '無法核對登入狀態',
+            en: 'Unable to verify session status.',
+          });
           setStatus('needs_pair');
         }
       });
@@ -117,10 +183,10 @@ export function ServerSession({ children }: PropsWithChildren) {
       controller.abort();
     };
   }, [mode, verification, setStatus]);
-  const pair = async (code: string) => {
+  const pair = useCallback(async (code: string) => {
     const current = ++generation.current;
     setStatus('checking');
-    setProblem('');
+    setProblemEntry(null);
     try {
       const isPin = /^[0-9]{4}$/.test(code);
       const response = await fetch(isPin ? '/login' : '/pair', {
@@ -130,25 +196,41 @@ export function ServerSession({ children }: PropsWithChildren) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(isPin ? { pin: code } : { code }),
       });
-      if (!response.ok || !noncePresent())
-        throw new Error('配對碼無效、過期或伺服器未就緒');
+      if (!response.ok || !noncePresent()) {
+        throw new PairingError(
+          '配對碼無效、過期或伺服器未就緒',
+          'Invalid or expired pairing code, or server not ready.',
+        );
+      }
       if (current === generation.current) setStatus('paired');
     } catch (error) {
       if (current === generation.current) {
         setStatus('needs_pair');
-        setProblem(error instanceof Error ? error.message : '配對失敗');
+        if (error instanceof PairingError) {
+          setProblemEntry({ zh: error.zh, en: error.en });
+        } else if (error instanceof Error) {
+          setProblemEntry(error.message);
+        } else {
+          setProblemEntry({ zh: '配對失敗', en: 'Pairing failed.' });
+        }
       }
     }
-  };
-  const expire = () => {
+  }, [setStatus]);
+  const expire = useCallback(() => {
     generation.current++;
     setStatus('needs_pair');
-    setProblem('登入已失效，行情畫面已清除，請重新配對。');
-  };
-  const logout = async () => {
+    setProblemEntry({
+      zh: '登入已失效，行情畫面已清除，請重新配對。',
+      en: 'Session expired. Market data cleared; please pair again.',
+    });
+  }, [setStatus]);
+  const logout = useCallback(async () => {
     const current = ++generation.current;
     setStatus('needs_pair');
-    setProblem('正在向伺服器確認登出…');
+    setProblemEntry({
+      zh: '正在向伺服器確認登出…',
+      en: 'Confirming sign-out with server…',
+    });
     try {
       const nonce = document.cookie
         .split('; ')
@@ -163,20 +245,30 @@ export function ServerSession({ children }: PropsWithChildren) {
         headers: { 'X-CSRF-Token': nonce ? decodeURIComponent(nonce) : '' },
       });
       if (current === generation.current)
-        setProblem(
+        setProblemEntry(
           response.ok || response.status === 401
-            ? ''
-            : '伺服器登出未確認；已清除畫面，請稍後重試。',
+            ? null
+            : {
+                zh: '伺服器登出未確認；已清除畫面，請稍後重試。',
+                en: 'Server sign-out unconfirmed; view cleared, please try again shortly.',
+              },
         );
     } catch {
       if (current === generation.current)
-        setProblem('伺服器登出未確認；已清除畫面，請稍後重試。');
+        setProblemEntry({
+          zh: '伺服器登出未確認；已清除畫面，請稍後重試。',
+          en: 'Server sign-out unconfirmed; view cleared, please try again shortly.',
+        });
     }
-  };
+  }, [setStatus]);
+
+  const problem = useMemo(() => resolveProblem(problemEntry, msg, lang), [problemEntry, msg, lang]);
+  const contextValue = useMemo(
+    () => ({ mode, status, problem, setMode, pair, logout, expire }),
+    [mode, status, problem, setMode, pair, logout, expire],
+  );
   return (
-    <Context.Provider
-      value={{ mode, status, problem, setMode, pair, logout, expire }}
-    >
+    <Context.Provider value={contextValue}>
       {children}
     </Context.Provider>
   );

@@ -22,6 +22,7 @@ may read the feed. It owns a connection and nothing else.
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -31,6 +32,8 @@ from gabfin.contracts.common import UtcTimestamp
 from gabfin.contracts.feed import FeedCleanup
 from gabfin.contracts.subscriptions import SubscriptionKey
 from gabfin.market.supervisor import FeedSupervisor
+
+_LOGGER = logging.getLogger(__name__)
 
 
 _UTC = TypeAdapter(UtcTimestamp)
@@ -141,6 +144,15 @@ class GenerationOwner:
         return self._owned
 
     @property
+    def is_live(self) -> bool:
+        """True only while a feed supervisor task is actively running."""
+        return (
+            self._task is not None
+            and not self._task.done()
+            and self._status == 'connected'
+        )
+
+    @property
     def factory(self):
         """The adapter factory this owner opens a generation with.
 
@@ -178,21 +190,24 @@ class GenerationOwner:
         """
         async with self._lock:
             target = _ordered(keys)
-            if self._identities(target) == self._identities(self._owned) and self._task is not None:
+            if self._identities(target) == self._identities(self._owned) and self.is_live:
                 # The same key set is already live. There is nothing to
                 # replace, so the generation stays exactly as it is.
                 return self.state
-            if self._task is not None:
+            if self._task is not None and not self._task.done():
                 raise GenerationRejected('generation_still_running')
             if self._generation and not self._released:
                 raise GenerationRejected('release_not_confirmed')
-            if self._identities(target) == self._identities(self._owned):
+            if self._identities(target) == self._identities(self._owned) and self.is_live:
                 return self.state
             if not target:
+                if not self._owned and self._released and self._status == 'released':
+                    return self.state
                 self._generation += 1
                 self._owned = ()
                 self._status = 'released'
                 self._released = True
+                self._task = None
                 return self.state
             state = self._open(target)
         await self._await_creation()
@@ -275,12 +290,19 @@ class GenerationOwner:
         return create
 
     async def _run(self, supervisor: FeedSupervisor, stop: asyncio.Event) -> None:
+        gen = self._generation
         try:
             await supervisor.run(stop, max_attempts=None)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
             self._status = 'failed'
+            _LOGGER.warning(
+                'market generation %d failed (%s): %s',
+                gen,
+                getattr(supervisor, 'last_error', None) or 'supervisor_error',
+                type(exc).__name__,
+            )
 
     # --- Stopping and proving the release ------------------------------
 
@@ -299,20 +321,33 @@ class GenerationOwner:
         A generation that ends without a confirmed release is a refusal
         to open the next one, not a cleanup detail to log.
         """
-        task, self._task = self._task, None
+        task = self._task
         if task is not None:
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
+            except asyncio.TimeoutError:
                 raise GenerationRejected('release_not_confirmed') from None
+            except asyncio.CancelledError:
+                if not task.cancelled():
+                    raise GenerationRejected('release_not_confirmed') from None
             except Exception:
                 pass
+            self._task = None
         cleanup = self._cleanup_receipt()
+        if cleanup is None and self._feed is not None and hasattr(self._feed, 'close'):
+            try:
+                await asyncio.wait_for(self._feed.close(), 5)
+            except Exception:
+                pass
+            cleanup = self._cleanup_receipt()
         if cleanup is not None:
             released = {key.identity for key in cleanup.requested_keys}
             expected = {key.identity for key in self._owned}
-            if (not cleanup.release_confirmed or not cleanup.context_closed
-                    or released != expected):
+            feed_started = getattr(self._feed, '_started', None)
+            attempted = (bool(feed_started) if feed_started is not None
+                         else bool(getattr(self._supervisor, '_subscription_attempted', True)))
+            keys_ok = (released == expected) if attempted else (released <= expected)
+            if not cleanup.release_confirmed or not cleanup.context_closed or not keys_ok:
                 self._status = 'failed'
                 raise GenerationRejected('release_not_confirmed')
         self._released = True

@@ -270,7 +270,7 @@ export default function App() {
       <div className="app">
         <aside className="sidebar" aria-label={t('nav.mainAria')}>
           <div className="brand">
-            GabFin<i>.</i>
+            BomFin<i>.</i>
             <small>EQUITY DESK</small>
           </div>
           <nav className="nav-group">

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { tMsg } from '../../shared/i18n/I18nContext';
 import {
   AnalysisInvalid,
   AnalysisMissing,
@@ -66,7 +67,7 @@ export function useAnalysis<T>(
         else
           setState({
             phase: 'unavailable',
-            message: '分析服務暫時不可用',
+            message: tMsg('分析服務暫時不可用', 'Analysis service is temporarily unavailable'),
           });
       },
     );

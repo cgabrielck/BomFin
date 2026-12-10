@@ -1,4 +1,5 @@
 """Authenticated research views over local swing data and playbook artifacts."""
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
@@ -10,7 +11,7 @@ from pathlib import Path
 import re
 import unicodedata
 from tempfile import NamedTemporaryFile
-from threading import RLock
+from threading import Lock, RLock
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, TypeAdapter, field_validator
@@ -642,6 +643,9 @@ def strategies_router(store, *, allowed_origin: str, strategies: StrategyLab) ->
                 'price_scale': checklist['price_scale'], 'series': _indicator_series(stock, spy_bars, count),
                 'checklist': checklist, 'execution_authority': NO_AUTHORITY}
 
+    _annotations_lock = Lock()
+    _annotations_cache: OrderedDict[tuple, tuple[datetime, dict]] = OrderedDict()
+
     @router.get('/chart-annotations', dependencies=[Depends(read_guard)])
     def chart_annotations(symbol: str = '', lens: str = 'jlaw_vcp', timeframe: str = '1day',
                           limit: str = '180', cutoff: str | None = None,
@@ -655,6 +659,13 @@ def strategies_router(store, *, allowed_origin: str, strategies: StrategyLab) ->
         if vp_window not in ('60', '120'):
             raise HTTPException(400, 'Invalid volume profile window')
         day, end = _chart_cutoff(cutoff, strategies.clock())
+        ann_key = (key, lens, timeframe, count, session_mode, vp_window)
+        if day is None:
+            with _annotations_lock:
+                hit = _annotations_cache.get(ann_key)
+                if hit is not None and timedelta(0) <= end - hit[0] < timedelta(seconds=30):
+                    _annotations_cache.move_to_end(ann_key)
+                    return hit[1]
 
         def chart_earnings(ticker: str) -> tuple[str | None, dict | None]:
             if strategies.news_service is None:
@@ -717,32 +728,84 @@ def strategies_router(store, *, allowed_origin: str, strategies: StrategyLab) ->
         earnings_notice, earnings_event = (None, None) if day is not None else chart_earnings(key)
         try:
             calendar = _calendar(stock.bars[0].day.year, stock.bars[-1].day.year)
-            return build_chart_annotations(key, stock.bars, benchmark, lens=lens, timeframe=timeframe,
-                                           limit=count, cutoff_day=day,
-                                           replay_end_before=strategies.holdout_reserved_from(),
-                                           calendar=calendar, vp_window=int(vp_window),
-                                           earnings_notice=earnings_notice, earnings_event=earnings_event)
+            built = build_chart_annotations(key, stock.bars, benchmark, lens=lens, timeframe=timeframe,
+                                            limit=count, cutoff_day=day,
+                                            replay_end_before=strategies.holdout_reserved_from(),
+                                            calendar=calendar, vp_window=int(vp_window),
+                                            earnings_notice=earnings_notice, earnings_event=earnings_event)
+            if day is None:
+                with _annotations_lock:
+                    _annotations_cache[ann_key] = (end, built)
+                    _annotations_cache.move_to_end(ann_key)
+                    while len(_annotations_cache) > 64:
+                        _annotations_cache.popitem(last=False)
+            return built
         except (ImportError, ValueError):
             raise HTTPException(503, 'Local chart annotations unavailable') from None
+
+    from concurrent.futures import ThreadPoolExecutor as _Pool
+    import threading as _threading
+    _universe_lock = _threading.Lock()
+    _universe_cache: dict[tuple, tuple[datetime, dict]] = {}
+    _breadth_lock = _threading.Lock()
+    _breadth_cache: dict[tuple, tuple[datetime, dict]] = {}
+    _radar_lock = _threading.Lock()
+    _radar_cache: dict[tuple, tuple[datetime, dict]] = {}
+
+    def _load_universe_bars(universe: tuple[str, ...], end: datetime, *, live: bool) -> dict:
+        if live:
+            with _universe_lock:
+                cached = _universe_cache.get(universe)
+                if cached is not None and timedelta(0) <= end - cached[0] < timedelta(seconds=300):
+                    return dict(cached[1])
+                def _one(sym: str):
+                    try:
+                        tape = strategies.chart_daily_bars(sym, end)
+                        return sym, (tape.bars if tape.bars else None)
+                    except (OSError, ValueError, ImportError):
+                        return sym, None
+                with _Pool(max_workers=6) as pool:
+                    pairs = list(pool.map(_one, universe))
+                loaded = {sym: bars for sym, bars in pairs if bars}
+                _universe_cache.clear()
+                _universe_cache[universe] = (end, loaded)
+                return dict(loaded)
+        def _hist_one(sym: str):
+            try:
+                tape = strategies.chart_daily_bars(sym, end)
+                return sym, (tape.bars if tape.bars else None)
+            except (OSError, ValueError, ImportError):
+                return sym, None
+        with _Pool(max_workers=6) as pool:
+            pairs = list(pool.map(_hist_one, universe))
+        return {sym: bars for sym, bars in pairs if bars}
 
     @router.get('/breadth', dependencies=[Depends(read_guard)])
     def breadth(cutoff: str | None = None):
         day, end = _chart_cutoff(cutoff, strategies.clock())
-        universe = list(dict.fromkeys(
+        universe = tuple(dict.fromkeys(
             (*BROAD_INDEX_SYMBOLS, *SECTOR_ETF_SYMBOLS, *(strategies.symbols() or DATASET_SYMBOLS))
         ))
-        loaded = {}
-        for sym in universe:
-            try:
-                tape = strategies.chart_daily_bars(sym, end)
-            except (OSError, ValueError, ImportError):
-                continue
-            if tape.bars:
-                loaded[sym] = tape.bars
-        cutoff_day = day if day is not None else max(
-            (bars[-1].day for bars in loaded.values()), default=end.astimezone(NEW_YORK).date()
-        )
-        return compute_market_breadth(loaded, cutoff_day=cutoff_day)
+        if day is None:
+            cache_key = universe
+            with _breadth_lock:
+                cached = _breadth_cache.get(cache_key)
+                if cached is not None and timedelta(0) <= end - cached[0] < timedelta(seconds=300):
+                    return cached[1]
+            loaded = _load_universe_bars(universe, end, live=True)
+            with _breadth_lock:
+                cached = _breadth_cache.get(cache_key)
+                if cached is not None and timedelta(0) <= end - cached[0] < timedelta(seconds=300):
+                    return cached[1]
+                cutoff_day = max(
+                    (bars[-1].day for bars in loaded.values()), default=end.astimezone(NEW_YORK).date()
+                )
+                result = compute_market_breadth(loaded, cutoff_day=cutoff_day)
+                _breadth_cache.clear()
+                _breadth_cache[cache_key] = (end, result)
+                return result
+        loaded = _load_universe_bars(universe, end, live=False)
+        return compute_market_breadth(loaded, cutoff_day=day)
 
     @router.get('/radar', dependencies=[Depends(read_guard)])
     def radar(account_equity: str = '100000', cutoff: str | None = None):
@@ -750,45 +813,77 @@ def strategies_router(store, *, allowed_origin: str, strategies: StrategyLab) ->
         equity = _account_equity(account_equity)
         day, end = _chart_cutoff(cutoff, strategies.clock())
         current = preferences()
-        universe = list(dict.fromkeys(
+        universe = tuple(dict.fromkeys(
             (*BROAD_INDEX_SYMBOLS, *SECTOR_ETF_SYMBOLS, *(strategies.symbols() or DATASET_SYMBOLS))
         ))
-        loaded = {}
-        for sym in universe:
-            try:
-                tape = strategies.chart_daily_bars(sym, end)
-            except (OSError, ValueError, ImportError):
-                continue
-            if tape.bars:
-                loaded[sym] = tape.bars
-        cutoff_day = day if day is not None else max(
-            (bars[-1].day for bars in loaded.values()), default=end.astimezone(NEW_YORK).date()
-        )
+        if day is None:
+            radar_key = (
+                str(equity),
+                tuple(current.enabled_strategy_ids),
+                str(current.risk_per_trade_pct),
+                universe,
+            )
+            with _radar_lock:
+                cached = _radar_cache.get(radar_key)
+                if cached is not None and timedelta(0) <= end - cached[0] < timedelta(seconds=300):
+                    return JSONResponse(cached[1], headers={'cache-control': 'no-store'})
+            loaded = _load_universe_bars(universe, end, live=True)
+            with _radar_lock:
+                cached = _radar_cache.get(radar_key)
+                if cached is not None and timedelta(0) <= end - cached[0] < timedelta(seconds=300):
+                    return JSONResponse(cached[1], headers={'cache-control': 'no-store'})
+                cutoff_day = max(
+                    (bars[-1].day for bars in loaded.values()), default=end.astimezone(NEW_YORK).date()
+                )
+                cal_snap = load_xnys_calendar_snapshot(strategies.event_calendar_root)
+                earnings_map: dict[str, dict] = {}
+                if strategies.news_service is not None:
+                    earn_syms = [
+                        sym for sym in loaded
+                        if sym not in BROAD_INDEX_SYMBOLS and sym not in SECTOR_ETF_SYMBOLS
+                    ]
+                    if earn_syms:
+                        def _earn_one(sym: str):
+                            try:
+                                info = strategies.news_service.earnings(sym)
+                                return sym, (info if isinstance(info, dict) else None)
+                            except Exception:
+                                return sym, None
+                        with _Pool(max_workers=6) as pool:
+                            for sym, info in pool.map(_earn_one, earn_syms):
+                                if info is not None:
+                                    earnings_map[sym] = info
+                event_feed = load_verified_event_calendar(strategies.event_calendar_root)
+                event_day = end.astimezone(NEW_YORK).date()
+                payload = build_premarket_radar(
+                    cutoff_day=cutoff_day,
+                    series_by_symbol=loaded,
+                    calendar=cal_snap,
+                    event_feed=event_feed,
+                    account_equity=equity,
+                    risk_per_trade_pct=current.risk_per_trade_pct,
+                    playbooks=strategies.playbooks.index if strategies.playbooks else None,
+                    earnings_by_symbol=earnings_map,
+                    enabled_strategy_ids=current.enabled_strategy_ids,
+                    event_day=event_day,
+                )
+                _radar_cache.clear()
+                _radar_cache[radar_key] = (end, payload)
+                return JSONResponse(payload, headers={'cache-control': 'no-store'})
+        loaded = _load_universe_bars(universe, end, live=False)
         cal_snap = load_xnys_calendar_snapshot(strategies.event_calendar_root)
-        earnings_map: dict[str, dict] = {}
-        if day is None and strategies.news_service is not None:
-            for sym in loaded:
-                if sym in BROAD_INDEX_SYMBOLS or sym in SECTOR_ETF_SYMBOLS:
-                    continue
-                try:
-                    info = strategies.news_service.earnings(sym)
-                    if isinstance(info, dict):
-                        earnings_map[sym] = info
-                except Exception:
-                    continue
         event_feed = load_verified_event_calendar(strategies.event_calendar_root)
-        event_day = day if day is not None else end.astimezone(NEW_YORK).date()
         payload = build_premarket_radar(
-            cutoff_day=cutoff_day,
+            cutoff_day=day,
             series_by_symbol=loaded,
             calendar=cal_snap,
             event_feed=event_feed,
             account_equity=equity,
             risk_per_trade_pct=current.risk_per_trade_pct,
             playbooks=strategies.playbooks.index if strategies.playbooks else None,
-            earnings_by_symbol=earnings_map,
+            earnings_by_symbol={},
             enabled_strategy_ids=current.enabled_strategy_ids,
-            event_day=event_day,
+            event_day=day,
         )
         return JSONResponse(payload, headers={'cache-control': 'no-store'})
 

@@ -39,7 +39,8 @@ while ($true) {
         '--host', $BindHost,
         '--port', "$Port",
         '--origin', $Origin,
-        '--dist', $dist
+        '--dist', $dist,
+        '--session-seconds', '604800'
     )
     if (-not [string]::IsNullOrWhiteSpace($ExecutorFactory)) {
         $argsList += @('--executor-factory', $ExecutorFactory)

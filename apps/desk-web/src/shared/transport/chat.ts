@@ -1,4 +1,5 @@
 import type { ChartLayerKey } from '../../features/cockpit/types';
+import { tMsg, type Lang } from '../i18n/I18nContext';
 import type { SessionMode, Timeframe } from './strategies';
 
 /**
@@ -111,11 +112,43 @@ export interface ChatPlaybookLensOption {
   label: string;
 }
 
+export interface ChatPostPayload {
+  message: string;
+  tool?: 'read_account' | 'resolve_symbols' | 'read_report';
+  report_id?: string;
+  playbook_lens?: ChatPlaybookLens;
+  chart_context?: ChatChartContext;
+  image_data_url?: string;
+  language?: Lang;
+}
+
+export function buildChatPostBody(payload: ChatPostPayload): Record<string, unknown> {
+  const body: Record<string, unknown> = { message: payload.message };
+  if (payload.tool) {
+    body.tool = payload.tool;
+    if (payload.tool === 'read_report') body.report_id = payload.report_id ?? '';
+  } else {
+    if (payload.playbook_lens && payload.playbook_lens !== 'standard') {
+      body.playbook_lens = payload.playbook_lens;
+    }
+    if (payload.chart_context) {
+      body.chart_context = payload.chart_context;
+    }
+    if (payload.image_data_url) {
+      body.image_data_url = payload.image_data_url;
+    }
+  }
+  if (payload.language) {
+    body.language = payload.language;
+  }
+  return body;
+}
+
 export const CHAT_PLAYBOOK_LENSES: readonly ChatPlaybookLensOption[] = [
-  { value: 'standard', label: '標準綜合' },
+  { value: 'standard', get label() { return tMsg('標準綜合', 'Standard Overview'); } },
   { value: 'jlaw_vcp', label: 'JLaw VCP' },
-  { value: 'qullamaggie', label: 'Qullamaggie 動能' },
-  { value: 'defensive', label: '穩健防禦' },
+  { value: 'qullamaggie', get label() { return tMsg('Qullamaggie 動能', 'Qullamaggie Momentum'); } },
+  { value: 'defensive', get label() { return tMsg('穩健防禦', 'Defensive Risk'); } },
 ] as const;
 
 /** The readiness the chat drawer asks about before it offers the model. */
@@ -172,7 +205,9 @@ export function startedJobs(reply: ChatReply | null): ChatStartedJob[] {
  * claim nobody can back up.
  */
 export function originLabel(origin: ChatJobOrigin | undefined): string {
-  return origin === 'chat' ? '由聊天發起' : '手動發起';
+  return origin === 'chat'
+    ? tMsg('由聊天發起', 'Started via Chat')
+    : tMsg('手動發起', 'Manual');
 }
 
 const VALID_TIMEFRAMES: ReadonlySet<Timeframe> = new Set([

@@ -13,14 +13,20 @@ import type { ChartTimeframeMode } from '../cockpit/types';
 import type { ChartInteractionProps } from './chart-interactions';
 import { useMarketSubscription } from '../market/useMarketSubscription';
 import IndicatorOverlay from './IndicatorOverlay';
+import {
+  DEFAULT_SELECTED_INDICATORS,
+  type ChartIndicatorId,
+} from './custom-indicators';
 import type { IndicatorLine } from './indicator-lines';
 import type { PositionCostOverlay } from './jlaw-primitives';
+import type { LiveChartQuote } from './SwingChartCanvas';
 
 const ChartCanvas = lazy(() => import('./ChartCanvas'));
 const SwingChartCanvas = lazy(() => import('./SwingChartCanvas'));
 const TIMEFRAME = { count: 1, unit: 'minute' as const };
 
 export type { ChartTimeframeMode } from '../cockpit/types';
+export type { ChartIndicatorId } from './custom-indicators';
 
 const QUICK_FRAMES = ['1m', '5min', '15min', '1hour', '4hour', '1day', '1week'] as const;
 const INTRADAY_FRAMES = [
@@ -42,9 +48,12 @@ export interface ChartPanelProps extends ChartInteractionProps {
   lens?: Lens;
   onLensChange?: (next: Lens) => void;
   swingData?: ChartAnnotationsResponse | null;
+  dailyOverlayData?: ChartAnnotationsResponse | null;
+  liveQuote?: LiveChartQuote | null;
   swingLoading?: boolean;
   swingError?: string;
   positionOverlay?: PositionCostOverlay | null;
+  selectedIndicators?: readonly ChartIndicatorId[];
   inspectorCollapsed?: boolean;
   onToggleInspector?: () => void;
 }
@@ -59,9 +68,12 @@ export default function ChartPanel({
   lens: controlledLens,
   onLensChange,
   swingData: controlledSwingData,
+  dailyOverlayData = null,
+  liveQuote = null,
   swingLoading: controlledSwingLoading,
   swingError: controlledSwingError,
   positionOverlay = null,
+  selectedIndicators = DEFAULT_SELECTED_INDICATORS,
   inspectorCollapsed,
   onToggleInspector,
   sessionMode: controlledSessionMode,
@@ -229,9 +241,12 @@ export default function ChartPanel({
               lens={activeLens}
               onLensChange={setLens}
               data={swingData}
+              dailyOverlayData={dailyOverlayData}
+              liveQuote={liveQuote}
               loading={swingLoading}
               error={swingError}
               positionOverlay={positionOverlay}
+              selectedIndicators={selectedIndicators}
             />
           </Suspense>
         )

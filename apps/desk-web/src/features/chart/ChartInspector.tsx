@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useI18n } from '../../shared/i18n/I18nContext';
 import type { ChatPlaybookLens } from '../../shared/transport/chat';
 import type { DeskView } from '../../shared/transport/desk';
 import {
@@ -10,22 +11,28 @@ import {
 } from '../../shared/transport/strategies';
 import type { PositionCostOverlay } from './jlaw-primitives';
 
-const STAGE2_CHECK_LABELS: ReadonlyArray<[Stage2Check, string]> = [
-  ['close_above_sma50', '股價 > 50MA'],
-  ['sma50_above_sma150', '50MA > 150MA'],
-  ['sma150_above_sma200', '150MA > 200MA'],
-  ['sma50_above_sma200', '50MA > 200MA'],
-  ['sma200_slope_positive', '200MA 上揚'],
-  ['at_least_30pct_above_52w_low', '距 52 週低 ≥30%'],
-  ['at_most_25pct_below_52w_high', '距 52 週高 ≤25%'],
-  ['relative_strength_positive', 'RS 強於 SPY'],
+const STAGE2_CHECK_LABELS: ReadonlyArray<readonly [Stage2Check, string, string]> = [
+  ['close_above_sma50', '股價 > 50MA', 'Close > 50 SMA'],
+  ['sma50_above_sma150', '50MA > 150MA', '50 SMA > 150 SMA'],
+  ['sma150_above_sma200', '150MA > 200MA', '150 SMA > 200 SMA'],
+  ['sma50_above_sma200', '50MA > 200MA', '50 SMA > 200 SMA'],
+  ['sma200_slope_positive', '200MA 上揚', '200 SMA Rising'],
+  ['at_least_30pct_above_52w_low', '距 52 週低 ≥30%', '≥30% Above 52W Low'],
+  ['at_most_25pct_below_52w_high', '距 52 週高 ≤25%', '≤25% Below 52W High'],
+  ['relative_strength_positive', 'RS 強於 SPY', 'RS > SPY'],
 ];
 
-const WEINSTEIN_STAGE_LABELS: Record<number, string> = {
-  1: 'Stage 1 · 打底築基',
-  2: 'Stage 2 · 多頭上升',
-  3: 'Stage 3 · 高檔盤頭',
-  4: 'Stage 4 · 空頭下跌',
+const WEINSTEIN_STAGE_LABELS: Record<number, readonly [string, string]> = {
+  1: ['Stage 1 · 打底築基', 'Stage 1 · Basing'],
+  2: ['Stage 2 · 多頭上升', 'Stage 2 · Advancing'],
+  3: ['Stage 3 · 高檔盤頭', 'Stage 3 · Topping'],
+  4: ['Stage 4 · 空頭下跌', 'Stage 4 · Declining'],
+};
+
+type PineNotice = {
+  mode: 'copied' | 'no-clipboard' | 'restricted';
+  version: number;
+  lens: string;
 };
 
 function parseDec(value: Num | undefined): number | null {
@@ -55,6 +62,11 @@ function mapLensToChat(lens: Lens): ChatPlaybookLens {
   return 'jlaw_vcp';
 }
 
+function translatePineCaveat(caveat: string): string {
+  if (!/\p{Script=Han}/u.test(caveat)) return caveat.replaceAll('GabFin', 'BomFin');
+  return 'TradingView data feeds, trading sessions, and split adjustments may differ. This script is for visual reference only; BomFin causal pivots, volume gaps, XNYS complete weeks, patterns, and replay fills follow local data.';
+}
+
 export interface ChartInspectorProps {
   symbol: string;
   timeframe: '1day' | '1week';
@@ -80,6 +92,7 @@ export default function ChartInspector({
   onAskAi,
   onGoToAccount,
 }: ChartInspectorProps) {
+  const { lang, msg } = useI18n();
   const active = data?.active_structure ?? null;
   const jlaw = active?.jlaw ?? null;
   const weekly = active?.weekly ?? null;
@@ -136,9 +149,9 @@ export default function ChartInspector({
   const [entryInput, setEntryInput] = useState<string>('');
   const [stopInput, setStopInput] = useState<string>('');
   const [pineBusy, setPineBusy] = useState(false);
-  const [pineStatus, setPineStatus] = useState('');
+  const [pineNotice, setPineNotice] = useState<PineNotice | null>(null);
   const [pineCaveat, setPineCaveat] = useState('');
-  const [pineError, setPineError] = useState('');
+  const [pineError, setPineError] = useState<'none' | 'failed' | { custom: string }>('none');
 
   // Sync live equity & exposure when account loads
   useEffect(() => {
@@ -161,9 +174,9 @@ export default function ChartInspector({
 
   // Reset PineScript notice on symbol/lens change
   useEffect(() => {
-    setPineStatus('');
+    setPineNotice(null);
     setPineCaveat('');
-    setPineError('');
+    setPineError('none');
   }, [symbol, lens]);
 
   const calc = useMemo(() => {
@@ -206,38 +219,69 @@ export default function ChartInspector({
   const handleCopyPineScript = async () => {
     if (!paired || pineBusy) return;
     setPineBusy(true);
-    setPineError('');
-    setPineStatus('');
+    setPineError('none');
+    setPineNotice(null);
     try {
       const response = await fetchPineScript(lens);
       setPineCaveat(response.caveat);
       try {
         if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           await navigator.clipboard.writeText(response.script);
-          setPineStatus(`已複製 PineScript v${response.version} (${response.lens})`);
+          setPineNotice({ mode: 'copied', version: response.version, lens: response.lens });
         } else {
-          setPineStatus(`已取得 PineScript v${response.version} (${response.lens})，瀏覽器未開放剪貼簿權限`);
+          setPineNotice({ mode: 'no-clipboard', version: response.version, lens: response.lens });
         }
       } catch {
-        setPineStatus(`已取得 PineScript v${response.version} (${response.lens})，剪貼簿寫入受限`);
+        setPineNotice({ mode: 'restricted', version: response.version, lens: response.lens });
       }
     } catch (failure: unknown) {
-      setPineError(failure instanceof Error ? failure.message : '無法取得 PineScript 腳本');
+      if (failure instanceof Error && failure.message) {
+        setPineError({ custom: failure.message });
+      } else {
+        setPineError('failed');
+      }
     } finally {
       setPineBusy(false);
     }
   };
 
+  const pineStatusText = pineNotice
+    ? pineNotice.mode === 'copied'
+      ? msg(
+          `已複製 PineScript v${pineNotice.version} (${pineNotice.lens})`,
+          `Copied PineScript v${pineNotice.version} (${pineNotice.lens})`,
+        )
+      : pineNotice.mode === 'no-clipboard'
+        ? msg(
+            `已取得 PineScript v${pineNotice.version} (${pineNotice.lens})，瀏覽器未開放剪貼簿權限`,
+            `Fetched PineScript v${pineNotice.version} (${pineNotice.lens}); clipboard permission unavailable`,
+          )
+        : msg(
+            `已取得 PineScript v${pineNotice.version} (${pineNotice.lens})，剪貼簿寫入受限`,
+            `Fetched PineScript v${pineNotice.version} (${pineNotice.lens}); clipboard write restricted`,
+          )
+    : '';
+
+  const pineErrorText =
+    pineError === 'none'
+      ? ''
+      : pineError === 'failed'
+        ? msg('無法取得 PineScript 腳本', 'Failed to fetch PineScript')
+        : lang === 'en' && /\p{Script=Han}/u.test(pineError.custom)
+          ? 'Failed to fetch PineScript'
+          : pineError.custom;
+
   const renderChecklistCard = () => {
     if (timeframe === '1week') {
       const stage = weekly?.stage ?? null;
+      const stagePair = stage ? WEINSTEIN_STAGE_LABELS[stage] : null;
       const slope = parseDec(weekly?.sma30w_slope);
       const baseDepth = parseDec(weekly?.base_depth);
       const volRatio10w = parseDec(weekly?.volume_ratio_10w);
       return (
         <section className="inspector-card" data-testid="inspector-stage-card">
           <div className="inspector-card-head">
-            <h3>Weinstein 週線階段</h3>
+            <h3>{msg('Weinstein 週線階段', 'Weinstein Weekly Stage')}</h3>
             <span
               className={`pill ${stage === 2 ? 'up' : stage === 4 ? 'down' : 'amber'}`}
               data-testid="inspector-weekly-stage"
@@ -247,52 +291,57 @@ export default function ChartInspector({
           </div>
           {incompleteWeek && (
             <p className="inspector-warn-banner" data-testid="inspector-incomplete-week">
-              當週未收盤：不以殘缺週量判定量能枯竭或 SMA30W 跌破。
+              {msg(
+                '當週未收盤：不以殘缺週量判定量能枯竭或 SMA30W 跌破。',
+                'Current week incomplete: dry volume and SMA30W breakdown remain blank until weekly close.',
+              )}
             </p>
           )}
           <p className="tiny inspector-stage-desc">
-            {stage ? WEINSTEIN_STAGE_LABELS[stage] : '週線歷史不足，尚無階段判定'}
+            {stagePair
+              ? msg(stagePair[0], stagePair[1])
+              : msg('週線歷史不足，尚無階段判定', 'Insufficient weekly history to determine stage')}
           </p>
           <dl className="inspector-kv-grid">
             <div>
-              <dt>SMA30W 斜率</dt>
+              <dt>{msg('SMA30W 斜率', 'SMA30W Slope')}</dt>
               <dd data-testid="weekly-sma30w-slope">{fmtPct(slope, 2)}</dd>
             </div>
             <div>
               <dt>3 Weeks Tight</dt>
               <dd data-testid="weekly-3wt">
                 {weekly?.three_weeks_tight === true
-                  ? '達標'
+                  ? msg('達標', 'Met')
                   : weekly?.three_weeks_tight === false
-                    ? '未達標'
+                    ? msg('未達標', 'Not met')
                     : '—'}
               </dd>
             </div>
             <div>
-              <dt>基底深度</dt>
+              <dt>{msg('基底深度', 'Base Depth')}</dt>
               <dd>{baseDepth !== null ? `${(baseDepth * 100).toFixed(1)}%` : '—'}</dd>
             </div>
             <div>
-              <dt>10W 量比</dt>
+              <dt>{msg('10W 量比', '10W Vol Ratio')}</dt>
               <dd>{volRatio10w !== null ? `${volRatio10w.toFixed(2)}×` : '—'}</dd>
             </div>
             <div>
-              <dt>量能枯竭</dt>
+              <dt>{msg('量能枯竭', 'Dry Volume')}</dt>
               <dd data-testid="weekly-dry-volume">
                 {weekly?.dry_volume === true
-                  ? '是'
+                  ? msg('是', 'Yes')
                   : weekly?.dry_volume === false
-                    ? '否'
+                    ? msg('否', 'No')
                     : '—'}
               </dd>
             </div>
             <div>
-              <dt>SMA30W 跌破</dt>
+              <dt>{msg('SMA30W 跌破', 'SMA30W Breakdown')}</dt>
               <dd data-testid="weekly-sma30w-breakdown">
                 {weekly?.sma30w_breakdown === true
-                  ? '跌破警示'
+                  ? msg('跌破警示', 'Breakdown')
                   : weekly?.sma30w_breakdown === false
-                    ? '守穩'
+                    ? msg('守穩', 'Holding')
                     : '—'}
               </dd>
             </div>
@@ -308,7 +357,7 @@ export default function ChartInspector({
       return (
         <section className="inspector-card" data-testid="inspector-stage-card">
           <div className="inspector-card-head">
-            <h3>JLaw Stage 2 檢核</h3>
+            <h3>{msg('JLaw Stage 2 檢核', 'JLaw Stage 2 Checklist')}</h3>
             <span
               className={`pill ${jlaw.stage2.pass ? 'up' : score <= 3 ? 'down' : 'amber'}`}
               data-testid="inspector-stage2-score"
@@ -317,7 +366,7 @@ export default function ChartInspector({
             </span>
           </div>
           <div className="stage2-checks-grid">
-            {STAGE2_CHECK_LABELS.map(([key, label]) => {
+            {STAGE2_CHECK_LABELS.map(([key, labelZh, labelEn]) => {
               const val = jlaw.stage2.checks[key];
               const tone = val === true ? 'tone-up' : val === false ? 'tone-down' : 'muted';
               return (
@@ -325,28 +374,35 @@ export default function ChartInspector({
                   <span className={`check-dot ${tone}`} aria-hidden="true">
                     {val === true ? '●' : val === false ? '✕' : '○'}
                   </span>
-                  {label}
+                  {msg(labelZh, labelEn)}
                 </span>
               );
             })}
           </div>
           <dl className="inspector-kv-grid">
             <div>
-              <dt>VCP 收縮段數</dt>
-              <dd data-testid="inspector-vcp-legs">{jlaw.vcp.contracting_legs} 段</dd>
+              <dt>{msg('VCP 收縮段數', 'VCP Contractions')}</dt>
+              <dd data-testid="inspector-vcp-legs">
+                {msg(`${jlaw.vcp.contracting_legs} 段`, `${jlaw.vcp.contracting_legs} legs`)}
+              </dd>
             </div>
             <div>
-              <dt>基底深度 / 週數</dt>
+              <dt>{msg('基底深度 / 週數', 'Base Depth / Weeks')}</dt>
               <dd data-testid="inspector-vcp-base">
                 {baseDepth !== null ? `${(baseDepth * 100).toFixed(1)}%` : '—'} ·{' '}
-                {baseWeeks !== null ? `${baseWeeks.toFixed(1)}週` : '—'}
+                {baseWeeks !== null ? msg(`${baseWeeks.toFixed(1)}週`, `${baseWeeks.toFixed(1)}W`) : '—'}
               </dd>
             </div>
           </dl>
           {active?.signal && (
             <p className="tiny inspector-signal-note" data-testid="inspector-signal-status">
-              結構訊號：{active.signal.qualifies ? '符合觀察條件' : '尚未觸發'}
-              {active.signal.reason ? `（${active.signal.reason}）` : ''}
+              {msg('結構訊號：', 'Setup signal: ')}
+              {active.signal.qualifies
+                ? msg('符合觀察條件', 'Qualifies')
+                : msg('尚未觸發', 'Not triggered')}
+              {active.signal.reason
+                ? msg(`（${active.signal.reason}）`, ` (${active.signal.reason})`)
+                : ''}
             </p>
           )}
         </section>
@@ -356,15 +412,22 @@ export default function ChartInspector({
     return (
       <section className="inspector-card" data-testid="inspector-stage-card">
         <div className="inspector-card-head">
-          <h3>趨勢結構檢核</h3>
+          <h3>{msg('趨勢結構檢核', 'Trend Structure Check')}</h3>
           <span className="pill gray">{lens}</span>
         </div>
         <p className="tiny muted-copy">
           {lens === 'none'
-            ? '目前為純淨 K 線視角；切換至 JLaw VCP 或其他策略流派以檢視結構清單。'
+            ? msg(
+                '目前為純淨 K 線視角；切換至 JLaw VCP 或其他策略流派以檢視結構清單。',
+                'Candlesticks-only view; switch to JLaw VCP or another strategy lens to inspect structure.',
+              )
             : active?.signal
-              ? `結構訊號：${active.signal.qualifies ? '符合觀察條件' : '尚未觸發'}${active.signal.reason ? `（${active.signal.reason}）` : ''}`
-              : '尚無可用結構資料。'}
+              ? `${msg('結構訊號：', 'Setup signal: ')}${
+                  active.signal.qualifies
+                    ? msg('符合觀察條件', 'Qualifies')
+                    : msg('尚未觸發', 'Not triggered')
+                }${active.signal.reason ? msg(`（${active.signal.reason}）`, ` (${active.signal.reason})`) : ''}`
+              : msg('尚無可用結構資料。', 'No structure data available.')}
         </p>
       </section>
     );
@@ -379,8 +442,8 @@ export default function ChartInspector({
       return (
         <section className="inspector-card" data-testid="inspector-flow-card">
           <div className="inspector-card-head">
-            <h3>資金流代理</h3>
-            <span className="pill gray">日線 OHLCV</span>
+            <h3>{msg('資金流代理', 'Order-Flow Proxy')}</h3>
+            <span className="pill gray">{msg('日線 OHLCV', 'Daily OHLCV')}</span>
           </div>
           <dl className="inspector-kv-grid">
             <div>
@@ -397,11 +460,11 @@ export default function ChartInspector({
                 data-testid="flow-pp"
                 className={jlaw.order_flow.pocket_pivot ? 'tone-up' : ''}
               >
-                {jlaw.order_flow.pocket_pivot ? '觸發 PP' : '—'}
+                {jlaw.order_flow.pocket_pivot ? msg('觸發 PP', 'PP Triggered') : '—'}
               </dd>
             </div>
             <div>
-              <dt>U&amp;R 洗盤收回</dt>
+              <dt>{msg('U&R 洗盤收回', 'U&R Reclaim')}</dt>
               <dd
                 data-testid="flow-ur"
                 className={jlaw.order_flow.undercut_and_rally ? 'tone-up' : ''}
@@ -412,7 +475,12 @@ export default function ChartInspector({
               </dd>
             </div>
             <div className="kv-span-2">
-              <dt>Auto-AVWAP（錨點 {jlaw.avwap_anchor_day ?? '—'}）</dt>
+              <dt>
+                {msg(
+                  `Auto-AVWAP（錨點 ${jlaw.avwap_anchor_day ?? '—'}）`,
+                  `Auto-AVWAP (Anchor ${jlaw.avwap_anchor_day ?? '—'})`,
+                )}
+              </dt>
               <dd data-testid="flow-avwap">{avwap !== null ? `$${fmtMoney(avwap)}` : '—'}</dd>
             </div>
           </dl>
@@ -426,20 +494,20 @@ export default function ChartInspector({
       return (
         <section className="inspector-card" data-testid="inspector-flow-card">
           <div className="inspector-card-head">
-            <h3>Qullamaggie 旗形結構</h3>
-            <span className="pill gray">動能突破</span>
+            <h3>{msg('Qullamaggie 旗形結構', 'Qullamaggie Flag')}</h3>
+            <span className="pill gray">{msg('動能突破', 'Momentum Breakout')}</span>
           </div>
           <dl className="inspector-kv-grid">
             <div>
-              <dt>旗形天數</dt>
-              <dd>{flag ? `${flag.sessions} 日` : '無'}</dd>
+              <dt>{msg('旗形天數', 'Flag Days')}</dt>
+              <dd>{flag ? msg(`${flag.sessions} 日`, `${flag.sessions}D`) : msg('無', 'None')}</dd>
             </div>
             <div>
-              <dt>前波旗桿漲幅</dt>
+              <dt>{msg('前波旗桿漲幅', 'Prior Pole Gain')}</dt>
               <dd>{flag ? fmtPct(parseDec(flag.pole_return), 1) : '—'}</dd>
             </div>
             <div>
-              <dt>整理區間</dt>
+              <dt>{msg('整理區間', 'Consolidation Range')}</dt>
               <dd>
                 {flag
                   ? `$${fmtMoney(parseDec(flag.low))}–$${fmtMoney(parseDec(flag.high))}`
@@ -447,7 +515,7 @@ export default function ChartInspector({
               </dd>
             </div>
             <div>
-              <dt>突破量比</dt>
+              <dt>{msg('突破量比', 'Breakout Vol Ratio')}</dt>
               <dd>{brkVol !== null ? `${brkVol.toFixed(2)}×` : '—'}</dd>
             </div>
           </dl>
@@ -460,16 +528,16 @@ export default function ChartInspector({
       return (
         <section className="inspector-card" data-testid="inspector-flow-card">
           <div className="inspector-card-head">
-            <h3>Donchian + ATR 通道</h3>
-            <span className="pill gray">趨勢追蹤</span>
+            <h3>{msg('Donchian + ATR 通道', 'Donchian + ATR Channel')}</h3>
+            <span className="pill gray">{msg('趨勢追蹤', 'Trend Following')}</span>
           </div>
           <dl className="inspector-kv-grid">
             <div>
-              <dt>20D 突破上緣</dt>
+              <dt>{msg('20D 突破上緣', '20D Breakout High')}</dt>
               <dd>${fmtMoney(parseDec(d.entry_upper_20))}</dd>
             </div>
             <div>
-              <dt>10D 出場下緣</dt>
+              <dt>{msg('10D 出場下緣', '10D Exit Low')}</dt>
               <dd>${fmtMoney(parseDec(d.exit_lower_10))}</dd>
             </div>
             <div>
@@ -477,7 +545,7 @@ export default function ChartInspector({
               <dd>${fmtMoney(parseDec(d.atr_14))}</dd>
             </div>
             <div>
-              <dt>ATR 移動停損</dt>
+              <dt>{msg('ATR 移動止損', 'ATR Trailing Stop')}</dt>
               <dd className="tone-down">${fmtMoney(parseDec(d.atr_stop))}</dd>
             </div>
           </dl>
@@ -490,22 +558,27 @@ export default function ChartInspector({
       return (
         <section className="inspector-card" data-testid="inspector-flow-card">
           <div className="inspector-card-head">
-            <h3>RSI(2) 均值回歸</h3>
+            <h3>{msg('RSI(2) 均值回歸', 'RSI(2) Mean Reversion')}</h3>
             <span className={`pill ${r.oversold ? 'up' : 'gray'}`}>
-              {r.oversold ? '短線超賣' : '中性'}
+              {r.oversold ? msg('短線超賣', 'Oversold') : msg('中性', 'Neutral')}
             </span>
           </div>
           <dl className="inspector-kv-grid">
             <div>
-              <dt>RSI(2)（門檻 &lt; {r.oversold_threshold}）</dt>
+              <dt>
+                {msg(
+                  `RSI(2)（門檻 < ${r.oversold_threshold}）`,
+                  `RSI(2) (< ${r.oversold_threshold})`,
+                )}
+              </dt>
               <dd>{fmtMoney(parseDec(r.rsi_2), 1)}</dd>
             </div>
             <div>
-              <dt>SMA5 反彈目標</dt>
+              <dt>{msg('SMA5 反彈目標', 'SMA5 Rebound Target')}</dt>
               <dd>${fmtMoney(parseDec(r.sma_5))}</dd>
             </div>
             <div className="kv-span-2">
-              <dt>SMA200 趨勢底線</dt>
+              <dt>{msg('SMA200 趨勢底線', 'SMA200 Trend Floor')}</dt>
               <dd>${fmtMoney(parseDec(r.sma_200))}</dd>
             </div>
           </dl>
@@ -517,22 +590,30 @@ export default function ChartInspector({
   };
 
   return (
-    <div className="chart-inspector" data-testid="chart-inspector" aria-label="波段檢核與風險試算">
+    <div
+      className="chart-inspector"
+      data-testid="chart-inspector"
+      aria-label={msg('波段檢核與風險試算', 'Swing checklist & risk calculator')}
+    >
       {renderChecklistCard()}
       {renderLensOrderFlowCard()}
 
       <section className="inspector-card" data-testid="inspector-whatif-card">
         <div className="inspector-card-head">
-          <h3>What-If 風險試算</h3>
-          <span className="pill gray">{liveEquity !== null ? '連動帳戶' : '手動試算'}</span>
+          <h3>{msg('What-If 風險試算', 'What-If Risk Calculator')}</h3>
+          <span className="pill gray">
+            {liveEquity !== null ? msg('連動帳戶', 'Account Linked') : msg('手動試算', 'Manual')}
+          </span>
         </div>
 
         {spyBearWarning && (
           <div className="inspector-danger-banner" role="status" data-testid="spy-regime-warning">
-            <strong>SPY &lt; SMA200 大盤空頭警示</strong>
+            <strong>{msg('SPY < SMA200 大盤空頭警示', 'SPY < SMA200 Bear Regime Warning')}</strong>
             <span>
-              SPY {fmtMoney(parseDec(spyRegime?.close))} 低於 SMA200{' '}
-              {fmtMoney(parseDec(spyRegime?.sma_200))}，依 JLaw 漸進式曝險紀律宜嚴控倉位。
+              {msg(
+                `SPY ${fmtMoney(parseDec(spyRegime?.close))} 低於 SMA200 ${fmtMoney(parseDec(spyRegime?.sma_200))}，依 JLaw 漸進式曝險紀律宜嚴控倉位。`,
+                `SPY ${fmtMoney(parseDec(spyRegime?.close))} is below SMA200 ${fmtMoney(parseDec(spyRegime?.sma_200))}; follow JLaw progressive exposure discipline.`,
+              )}
             </span>
           </div>
         )}
@@ -540,14 +621,17 @@ export default function ChartInspector({
         {positionOverlay ? (
           <div className="inspector-position-box" data-testid="inspector-open-position">
             <span>
-              既有持倉：<b>{positionOverlay.quantity} 股</b> · 均價{' '}
+              {msg('既有持倉：', 'Open position: ')}
+              <b>{msg(`${positionOverlay.quantity} 股`, `${positionOverlay.quantity} sh`)}</b> ·{' '}
+              {msg('均價 ', 'Avg ')}
               <b>${fmtMoney(positionOverlay.entryPrice)}</b>
             </span>
             {positionOverlay.unrealizedPnl !== null && (
               <span
                 className={positionOverlay.unrealizedPnl >= 0 ? 'tone-up' : 'tone-down'}
               >
-                浮動盈虧 {positionOverlay.unrealizedPnl >= 0 ? '+' : ''}$
+                {msg('浮動盈虧 ', 'Unrealized P&L ')}
+                {positionOverlay.unrealizedPnl >= 0 ? '+' : ''}$
                 {fmtMoney(positionOverlay.unrealizedPnl)}
                 {positionOverlay.unrealizedPnlPct !== null
                   ? ` (${positionOverlay.unrealizedPnlPct >= 0 ? '+' : ''}${positionOverlay.unrealizedPnlPct.toFixed(1)}%)`
@@ -558,14 +642,16 @@ export default function ChartInspector({
         ) : heldPositionQty !== null && heldPositionQty > 0 ? (
           <div className="inspector-position-box" data-testid="inspector-open-position">
             <span>
-              既有持倉：<b>{heldPositionQty} 股</b> · 成本未知
+              {msg('既有持倉：', 'Open position: ')}
+              <b>{msg(`${heldPositionQty} 股`, `${heldPositionQty} sh`)}</b> ·{' '}
+              {msg('成本未知', 'Cost unknown')}
             </span>
           </div>
         ) : null}
 
         <div className="whatif-inputs">
           <label className="whatif-span-2">
-            帳戶淨值 (USD)
+            {msg('帳戶淨值 (USD)', 'Account Equity (USD)')}
             <input
               type="number"
               min="1"
@@ -577,7 +663,7 @@ export default function ChartInspector({
             />
           </label>
           <label>
-            單筆風險 %
+            {msg('單筆風險 %', 'Risk per Trade %')}
             <select
               className="select"
               data-testid="whatif-risk"
@@ -592,7 +678,7 @@ export default function ChartInspector({
             </select>
           </label>
           <label>
-            目前曝險 %
+            {msg('目前曝險 %', 'Current Exposure %')}
             <input
               type="number"
               min="0"
@@ -605,7 +691,7 @@ export default function ChartInspector({
             />
           </label>
           <label>
-            入場價 ($)
+            {msg('入場價 ($)', 'Entry Price ($)')}
             <input
               type="number"
               min="0.01"
@@ -617,7 +703,7 @@ export default function ChartInspector({
             />
           </label>
           <label>
-            停損價 ($)
+            {msg('止損價 ($)', 'Stop Price ($)')}
             <input
               type="number"
               min="0.01"
@@ -632,25 +718,30 @@ export default function ChartInspector({
 
         <dl className="inspector-kv-grid whatif-outputs">
           <div>
-            <dt>建議股數</dt>
+            <dt>{msg('建議股數', 'Suggested Shares')}</dt>
             <dd data-testid="whatif-shares">
-              {calc.shares !== null ? `${calc.shares.toLocaleString('en-US')} 股` : '—'}
+              {calc.shares !== null
+                ? msg(
+                    `${calc.shares.toLocaleString('en-US')} 股`,
+                    `${calc.shares.toLocaleString('en-US')} sh`,
+                  )
+                : '—'}
             </dd>
           </div>
           <div>
-            <dt>部位權重</dt>
+            <dt>{msg('部位權重', 'Position Weight')}</dt>
             <dd data-testid="whatif-weight">
               {calc.weightPct !== null ? `${calc.weightPct.toFixed(1)}%` : '—'}
             </dd>
           </div>
           <div>
-            <dt>最大虧損</dt>
+            <dt>{msg('最大虧損', 'Max Loss')}</dt>
             <dd data-testid="whatif-max-loss" className="tone-down">
               {calc.maxLoss !== null ? `$${fmtMoney(calc.maxLoss)}` : '—'}
             </dd>
           </div>
           <div>
-            <dt>交易後總曝險</dt>
+            <dt>{msg('交易後總曝險', 'Post-Trade Exposure')}</dt>
             <dd
               data-testid="whatif-total-exposure"
               className={
@@ -665,11 +756,19 @@ export default function ChartInspector({
         </dl>
 
         {!calc.valid && (
-          <p className="tiny muted-copy">請輸入正數帳戶淨值，並確保入場價高於停損價。</p>
+          <p className="tiny muted-copy">
+            {msg(
+              '請輸入正數帳戶淨值，並確保入場價高於止損價。',
+              'Enter positive account equity and ensure entry price exceeds stop price.',
+            )}
+          </p>
         )}
 
         <p className="inspector-earnings-notice" data-testid="earnings-honest-notice">
-          財報日未接入・下單前請核對
+          {msg(
+            '財報日未接入・下單前請核對',
+            'Earnings calendar not connected — verify before ordering',
+          )}
         </p>
       </section>
 
@@ -681,7 +780,7 @@ export default function ChartInspector({
             data-testid="action-ask-ai"
             onClick={() => onAskAi(symbol, mapLensToChat(lens))}
           >
-            問 AI JLaw 視角
+            {msg('問 AI JLaw 視角', 'Ask AI (JLaw Lens)')}
           </button>
           <button
             type="button"
@@ -689,7 +788,7 @@ export default function ChartInspector({
             data-testid="action-goto-account"
             onClick={onGoToAccount}
           >
-            前往帳戶草稿
+            {msg('前往帳戶草稿', 'Open Account Draft')}
           </button>
           <button
             type="button"
@@ -698,22 +797,22 @@ export default function ChartInspector({
             disabled={!paired || pineBusy}
             onClick={() => void handleCopyPineScript()}
           >
-            {pineBusy ? '載入腳本…' : '複製 PineScript'}
+            {pineBusy ? msg('載入腳本…', 'Loading script…') : msg('複製 PineScript', 'Copy PineScript')}
           </button>
         </div>
-        {pineStatus && (
+        {pineStatusText && (
           <p role="status" className="tiny tone-up" data-testid="pinescript-status">
-            {pineStatus}
+            {pineStatusText}
           </p>
         )}
         {pineCaveat && (
           <p className="tiny inspector-pine-caveat" data-testid="pinescript-caveat">
-            {pineCaveat}
+            {msg(pineCaveat.replaceAll('GabFin', 'BomFin'), translatePineCaveat(pineCaveat))}
           </p>
         )}
-        {pineError && (
+        {pineErrorText && (
           <p role="alert" className="tiny tone-down" data-testid="pinescript-error">
-            {pineError}
+            {pineErrorText}
           </p>
         )}
       </section>

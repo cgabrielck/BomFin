@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
-import { fetchCapabilities } from '../../shared/transport/analysis';
 import { useServerSession } from '../../app/ServerSession';
+import { localizeFeedReason, localizeMarketQuality } from '../../shared/i18n/backendText';
+import { useI18n, type I18nContextValue } from '../../shared/i18n/I18nContext';
+import { fetchCapabilities } from '../../shared/transport/analysis';
 import { useAnalysis } from '../analysis/useAnalysis';
 
 /**
@@ -17,27 +19,31 @@ import { useAnalysis } from '../analysis/useAnalysis';
  */
 
 /** How a delay reads in the badge. */
-function delayText(realtime?: boolean, delayMinutes?: number | null): string {
-  if (realtime === undefined) return '即時性未知';
-  if (realtime) return '即時';
+function delayText(
+  msg: I18nContextValue['msg'],
+  realtime?: boolean,
+  delayMinutes?: number | null,
+): string {
+  if (realtime === undefined) return msg('即時性未知', 'Latency unknown');
+  if (realtime) return msg('即時', 'Realtime');
   if (delayMinutes === undefined || delayMinutes === null)
-    return '非即時（延遲分鐘未知）';
-  return `非即時 · 延遲 ${delayMinutes} 分`;
+    return msg('非即時（延遲分鐘未知）', 'Delayed (minutes unknown)');
+  return msg(`非即時 · 延遲 ${delayMinutes} 分`, `Delayed · ${delayMinutes}m`);
 }
 
 /** The fee class, in the words the contract uses. */
-function feeText(feeClass?: string): string {
+function feeText(msg: I18nContextValue['msg'], feeClass?: string): string {
   switch (feeClass) {
     case 'none':
-      return '免費';
+      return msg('免費', 'Free');
     case 'exchange':
-      return '交易所收費';
+      return msg('交易所收費', 'Exchange fee');
     case 'per_quote':
-      return '按報價計費';
+      return msg('按報價計費', 'Per quote');
     case 'subscription':
-      return '訂閱制';
+      return msg('訂閱制', 'Subscription');
     case undefined:
-      return '費用未知';
+      return msg('費用未知', 'Fee unknown');
     default:
       return feeClass;
   }
@@ -57,6 +63,7 @@ export interface FeedCapabilityBadgesProps {
  */
 export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBadgesProps) {
   const session = useServerSession();
+  const { lang, msg } = useI18n();
   const enabled = !demo && session.mode === 'server' && session.status === 'paired';
   const view = useAnalysis(enabled ? 'capabilities' : null, fetchCapabilities);
   const sources = useMemo(
@@ -65,32 +72,40 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
     [view.state],
   );
 
+  const heading = msg('行情來源與權限狀態', 'Market Feed Sources & Permissions');
+
   if (demo || session.mode !== 'server')
     return (
-      <section className="feed-capabilities" aria-label="行情來源與權限狀態">
-        <h3>行情來源與權限狀態</h3>
+      <section className="feed-capabilities" aria-label={heading}>
+        <h3>{heading}</h3>
         <p className="tiny muted-copy" data-testid="capabilities-demo">
-          示範模式 · 尚未接入行情來源權限偵測。
+          {msg(
+            '示範模式 · 尚未接入行情來源權限偵測。',
+            'Demo mode · Feed permission probing is not connected.',
+          )}
         </p>
       </section>
     );
 
   if (session.status !== 'paired')
     return (
-      <section className="feed-capabilities" aria-label="行情來源與權限狀態">
-        <h3>行情來源與權限狀態</h3>
+      <section className="feed-capabilities" aria-label={heading}>
+        <h3>{heading}</h3>
         <p className="tiny muted-copy" data-testid="capabilities-unauthorized">
-          登入後即可查看各行情來源的即時性與交易權限。
+          {msg(
+            '登入後即可查看各行情來源的即時性與交易權限。',
+            'Sign in to inspect latency and trading permissions across feed sources.',
+          )}
         </p>
       </section>
     );
 
   return (
-    <section className="feed-capabilities" aria-label="行情來源與權限狀態">
-      <h3>行情來源與權限狀態</h3>
+    <section className="feed-capabilities" aria-label={heading}>
+      <h3>{heading}</h3>
       {view.loading && (
         <p role="status" className="tiny">
-          正在讀取行情來源權限…
+          {msg('正在讀取行情來源權限…', 'Loading feed capabilities…')}
         </p>
       )}
       {view.state.phase === 'missing' && (
@@ -113,13 +128,14 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
         // take the alert role, which would compete with the alerts that
         // do need a reader's attention.
         <p className="tiny muted-copy" data-testid="capabilities-refused">
-          {view.state.message}；行情與走勢圖不受影響。
+          {view.state.message}
+          {msg('；行情與走勢圖不受影響。', '; quotes and charts remain unaffected.')}
         </p>
       )}
       {sources.length > 0 && (
         <ul className="capability-list">
           {sources.map((source) => {
-            const coverage = source.venue_coverage ?? '口徑未知';
+            const coverage = source.venue_coverage ?? msg('口徑未知', 'Unknown');
             const tradable = source.tradable_for_entry;
             return (
               <li
@@ -129,15 +145,18 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
               >
                 <div className="capability-head">
                   <strong>{source.source}</strong>
-                  <span className="pill gray">口徑 {coverage}</span>
+                  <span className="pill gray">
+                    {msg('口徑 ', 'Coverage ')}
+                    {coverage}
+                  </span>
                   <span
                     className={`pill ${source.realtime ? 'up' : 'amber'}`}
                     data-testid={`capability-latency-${source.source}`}
                   >
-                    {delayText(source.realtime, source.delay_minutes)}
+                    {delayText(msg, source.realtime, source.delay_minutes)}
                   </span>
                   <span className="pill gray" data-testid={`capability-fee-${source.source}`}>
-                    {feeText(source.fee_class)}
+                    {feeText(msg, source.fee_class)}
                   </span>
                 </div>
                 {tradable === false && (
@@ -146,7 +165,10 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
                     role="alert"
                     data-testid={`capability-warning-${source.source}`}
                   >
-                    不可作為入場依據：僅供觀察，不適用進場決策。
+                    {msg(
+                      '不可作為入場依據：僅供觀察，不適用進場決策。',
+                      'Not eligible for entry decisions: observation only.',
+                    )}
                   </p>
                 )}
                 {source.unavailable_reason !== undefined &&
@@ -155,18 +177,27 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
                       className="capability-unavailable"
                       data-testid={`capability-reason-${source.source}`}
                     >
-                      權限限制：{source.unavailable_reason}
+                      {msg('權限限制：', 'Permission restriction: ')}
+                      {localizeFeedReason(source.unavailable_reason, lang)}
                     </p>
                   )}
                 {source.depth_levels !== undefined &&
                   source.depth_levels !== null && (
                     <p className="tiny muted-copy">
-                      盤口深度：{source.depth_levels} 檔
-                      {source.latency_label ? ` · ${source.latency_label}` : ''}
+                      {msg(
+                        `盤口深度：${source.depth_levels} 檔`,
+                        `Book depth: ${source.depth_levels} levels`,
+                      )}
+                      {source.latency_label
+                        ? ` · ${localizeMarketQuality(source.latency_label, lang)}`
+                        : ''}
                     </p>
                   )}
                 {source.checked_at && (
-                  <p className="tiny muted-copy">核對時間：{source.checked_at}</p>
+                  <p className="tiny muted-copy">
+                    {msg('核對時間：', 'Checked at: ')}
+                    {source.checked_at}
+                  </p>
                 )}
               </li>
             );
@@ -175,11 +206,17 @@ export default function FeedCapabilityBadges({ demo = false }: FeedCapabilityBad
       )}
       {sources.length === 0 && view.state.phase === 'ready' && (
         <p className="tiny muted-copy" data-testid="capabilities-empty">
-          尚未量測任何行情來源；僅顯示已實際探測的來源。
+          {msg(
+            '尚未量測任何行情來源；僅顯示已實際探測的來源。',
+            'No feed sources measured yet; only probed sources are shown.',
+          )}
         </p>
       )}
       <p className="tiny muted-copy">
-        不同口徑來源的量能指標（OBV／MFI／成交量均線）不可並列比較。
+        {msg(
+          '不同口徑來源的量能指標（OBV／MFI／成交量均線）不可並列比較。',
+          'Volume indicators (OBV / MFI / volume MA) from different venue coverages are not comparable side by side.',
+        )}
       </p>
     </section>
   );

@@ -25,12 +25,13 @@ class MassiveReference:
                 self._cache.move_to_end(symbol)
                 return deepcopy(cached[1])
             self._cache.pop(symbol, None)
-            result = self._lookup(symbol)
-            if result is not None:
-                self._cache[symbol] = (now, deepcopy(result))
+        result = self._lookup(symbol)
+        if result is not None:
+            with self._lock:
+                self._cache[symbol] = (self._clock(), deepcopy(result))
                 while len(self._cache) > 256:
                     self._cache.popitem(last=False)
-            return result
+        return deepcopy(result) if result is not None else None
 
     def _lookup(self, symbol):
         if not re.fullmatch(r'[A-Z]{1,6}(?:[.-][A-Z]{1,2})?', symbol):

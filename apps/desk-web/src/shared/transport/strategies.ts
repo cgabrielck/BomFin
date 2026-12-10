@@ -1,3 +1,5 @@
+import { tMsg } from '../i18n/I18nContext';
+
 /**
  * Authenticated strategy lab transport over `/v1/strategies/*`.
  *
@@ -361,6 +363,7 @@ export type AnnotationSeriesKey =
   | 'ema21'
   | 'sma5'
   | 'sma50'
+  | 'sma150'
   | 'sma200'
   | 'rs_line'
   | 'rsi2'
@@ -576,33 +579,51 @@ async function readDetail(response: Response): Promise<string | null> {
 async function readJson<T>(response: Response): Promise<T> {
   const text = await response.text();
   if (text.length > MAX_BODY_BYTES) {
-    throw new StrategyRequestError('策略回應資料過大', 503);
+    throw new StrategyRequestError(tMsg('策略回應資料過大', 'Strategy response payload too large'), 503);
   }
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new StrategyRequestError('策略回應格式無法解析', 503);
+    throw new StrategyRequestError(tMsg('策略回應格式無法解析', 'Unable to parse strategy response'), 503);
   }
 }
 
 async function ensureOk(response: Response): Promise<void> {
   if (response.ok) return;
   if (response.status === 401) {
-    throw new StrategyRequestError('登入狀態已失效或未授權，請重新配對登入。', 401);
+    throw new StrategyRequestError(
+      tMsg('登入狀態已失效或未授權，請重新配對登入。', 'Session expired or unauthorized; please pair and sign in again.'),
+      401,
+    );
   }
   if (response.status === 403) {
-    throw new StrategyRequestError('目前身分或 CSRF 憑證無權執行此操作。', 403);
+    throw new StrategyRequestError(
+      tMsg('目前身分或 CSRF 憑證無權執行此操作。', 'Current identity or CSRF token lacks permission for this action.'),
+      403,
+    );
   }
   if (response.status === 404) {
-    throw new StrategyRequestError((await readDetail(response)) ?? '找不到對應的策略或日線資料。', 404);
+    throw new StrategyRequestError(
+      (await readDetail(response)) ?? tMsg('找不到對應的策略或日線資料。', 'Matching strategy or daily tape data was not found.'),
+      404,
+    );
   }
   if (response.status === 400 || response.status === 422) {
-    throw new StrategyRequestError((await readDetail(response)) ?? '請求參數格式不正確。', response.status);
+    throw new StrategyRequestError(
+      (await readDetail(response)) ?? tMsg('請求參數格式不正確。', 'Invalid request parameters.'),
+      response.status,
+    );
   }
   if (response.status === 503) {
-    throw new StrategyRequestError((await readDetail(response)) ?? '策略實驗室資料或服務暫時不可用。', 503);
+    throw new StrategyRequestError(
+      (await readDetail(response)) ?? tMsg('策略實驗室資料或服務暫時不可用。', 'Strategy Lab data or service is temporarily unavailable.'),
+      503,
+    );
   }
-  throw new StrategyRequestError(`策略服務回報錯誤 (${response.status})`, response.status);
+  throw new StrategyRequestError(
+    tMsg(`策略服務回報錯誤 (${response.status})`, `Strategy service returned an error (${response.status})`),
+    response.status,
+  );
 }
 
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -638,7 +659,10 @@ export async function saveStrategyPreferences(
   signal?: AbortSignal,
 ): Promise<StrategyPreferencesView> {
   if (!navigator.onLine || document.visibilityState === 'hidden') {
-    throw new StrategyRequestError('離線或背景頁面不可儲存偏好；請重新連線後再試。', 0);
+    throw new StrategyRequestError(
+      tMsg('離線或背景頁面不可儲存偏好；請重新連線後再試。', 'Offline or background tab; reconnect and try saving preferences again.'),
+      0,
+    );
   }
   const token = csrfToken ?? readStrategyCsrfToken();
   const response = await fetch('/v1/strategies/preferences', {
@@ -774,7 +798,10 @@ export async function saveStrategyTriage(
   csrfToken?: string,
 ): Promise<SetTriageResponse> {
   if (!navigator.onLine || document.visibilityState === 'hidden') {
-    throw new StrategyRequestError('離線或背景頁面不可儲存分級標記；請重新連線後再試。', 0);
+    throw new StrategyRequestError(
+      tMsg('離線或背景頁面不可儲存分級標記；請重新連線後再試。', 'Offline or background tab; reconnect and try saving triage grade again.'),
+      0,
+    );
   }
   const token = csrfToken ?? readStrategyCsrfToken();
   const body: SetTriageRequest = {

@@ -325,3 +325,38 @@ def test_auth_failed_during_subsequent_subscribe_terminates_session_even_after_u
                 await asyncio.wait_for(stream.subscribe(['Q.SPY']), 0.5)
         assert wire.closed
     asyncio.run(scenario())
+
+
+def test_failed_aenter_marks_socket_closed_and_adapter_cleanup_confirmed():
+    from uuid import uuid4
+    from gabfin.contracts.subscriptions import SubscriptionKey
+    from gabfin.providers.massive.adapter import MassiveMarketAdapter
+
+    async def scenario():
+        class FailingConnect:
+            async def __aenter__(self):
+                raise RuntimeError('dns failed')
+
+            async def __aexit__(self, *args):
+                return False
+
+        cfg = MassiveConfig(base_url='https://proxy.example.test', api_key='fixture')
+        ws = MassiveWebSocket(cfg, connect=lambda url, key: FailingConnect())
+        with pytest.raises(MassiveWebSocketError, match='connect_failed'):
+            await ws.__aenter__()
+        assert ws.closed is True
+
+        aapl = uuid4()
+        key = SubscriptionKey(instrument_id=aapl, channel='quote', timeframe=None)
+        adapter = MassiveMarketAdapter(
+            symbols={aapl: 'AAPL'},
+            config=cfg,
+            _connect=lambda url, k: FailingConnect(),
+        )
+        with pytest.raises(RuntimeError, match='market_session_failed'):
+            await adapter.subscribe([key])
+        assert adapter.cleanup is not None
+        assert adapter.cleanup.context_closed is True
+        assert adapter.cleanup.release_confirmed is True
+        assert adapter.cleanup.requested_keys == (key,)
+    asyncio.run(scenario())

@@ -53,11 +53,41 @@ export interface NewsChartHighlight {
 
 export type CockpitTabId = 'checkup' | 'ai' | 'news' | 'sizing' | 'status';
 
+export type ChartIndicatorId =
+  | 'sma20'
+  | 'ema10'
+  | 'ema21'
+  | 'sma50'
+  | 'sma150'
+  | 'sma200'
+  | 'bollinger'
+  | 'rs_line'
+  | 'avwap'
+  | 'rsi14'
+  | 'macd'
+  | 'stochastic';
+
+export type PracticalRuleId =
+  | 'jlaw.stage2.trend-template'
+  | 'jlaw.vcp.contraction-pivot'
+  | 'jlaw.entry.anti-chase-2pct'
+  | 'jlaw.risk.8pct-hard-stop'
+  | 'jlaw.risk.expectancy-2r'
+  | 'jlaw.risk.progressive-exposure'
+  | 'jlaw.regime.bear-sit-out'
+  | 'jlaw.meta.ma-zone-layered-stop'
+  | 'minervini.vcp.failure-reset-dryup'
+  | 'qullamaggie.flag.20ma-tight-breakout'
+  | 'traderlion.leadership.rs-line-accumulation'
+  | 'uspa.avwap.institutional-cost'
+  | 'uspa.orderflow.daily-proxy'
+  | 'uspa.trap.failed-breakdown-bear-trap';
+
 export type ViewPresetId = 'breakout' | 'pullback' | 'vpfr' | 'clean';
 
 export interface ViewPresetDef {
   id: ViewPresetId;
-  lens: Lens;
+  lens?: Lens;
   defaultQueryZh: string;
   defaultQueryEn: string;
   labelZh: string;
@@ -65,6 +95,8 @@ export interface ViewPresetDef {
   descriptionZh: string;
   descriptionEn: string;
   layers: OverlayLayerMap;
+  indicators?: readonly ChartIndicatorId[];
+  rules?: readonly PracticalRuleId[];
   recommendedSessionMode?: SessionMode;
   recommendedVpWindow?: VpWindow;
 }
@@ -75,9 +107,9 @@ export const VIEW_PRESETS: readonly ViewPresetDef[] = [
     lens: 'jlaw_vcp',
     labelZh: '波段突破',
     labelEn: 'Breakout',
-    descriptionZh: 'VCP 收斂 + RS 藍點 + 買賣停損框',
+    descriptionZh: 'VCP 收斂 + RS 藍點 + 買賣止損框',
     descriptionEn: 'VCP contraction + RS blue dots + R:R trade plan',
-    defaultQueryZh: 'Stage 2 多頭且量縮突破樞紐，嚴守 +3% 禁追高與硬停損',
+    defaultQueryZh: 'Stage 2 多頭且量縮突破樞紐，嚴守 +3% 禁追高與硬止損',
     defaultQueryEn: 'Stage 2 uptrend VCP pivot breakout with <=3% chase limit and hard stop',
     layers: {
       ma: true,
@@ -89,6 +121,16 @@ export const VIEW_PRESETS: readonly ViewPresetDef[] = [
       flow: false,
       dtl: true,
     },
+    indicators: ['ema10', 'ema21', 'sma50', 'sma150', 'sma200', 'rs_line'],
+    rules: [
+      'jlaw.stage2.trend-template',
+      'jlaw.vcp.contraction-pivot',
+      'jlaw.entry.anti-chase-2pct',
+      'jlaw.risk.8pct-hard-stop',
+      'jlaw.risk.expectancy-2r',
+      'qullamaggie.flag.20ma-tight-breakout',
+      'traderlion.leadership.rs-line-accumulation',
+    ],
   },
   {
     id: 'pullback',
@@ -109,6 +151,16 @@ export const VIEW_PRESETS: readonly ViewPresetDef[] = [
       flow: true,
       dtl: false,
     },
+    indicators: ['sma20', 'ema10', 'ema21', 'sma50', 'sma200', 'avwap'],
+    rules: [
+      'jlaw.stage2.trend-template',
+      'jlaw.meta.ma-zone-layered-stop',
+      'jlaw.risk.8pct-hard-stop',
+      'jlaw.risk.progressive-exposure',
+      'uspa.avwap.institutional-cost',
+      'uspa.orderflow.daily-proxy',
+      'uspa.trap.failed-breakdown-bear-trap',
+    ],
   },
   {
     id: 'vpfr',
@@ -129,11 +181,19 @@ export const VIEW_PRESETS: readonly ViewPresetDef[] = [
       flow: false,
       dtl: false,
     },
+    indicators: ['sma20', 'sma50', 'sma200', 'bollinger', 'avwap'],
+    rules: [
+      'jlaw.stage2.trend-template',
+      'jlaw.risk.progressive-exposure',
+      'jlaw.regime.bear-sit-out',
+      'uspa.avwap.institutional-cost',
+      'uspa.orderflow.daily-proxy',
+      'uspa.trap.failed-breakdown-bear-trap',
+    ],
     recommendedVpWindow: 60,
   },
   {
     id: 'clean',
-    lens: 'none',
     labelZh: '趨勢純看',
     labelEn: 'Pure Trend',
     descriptionZh: '純淨 K 線圖面（保留使用者自訂水平線）',
@@ -150,5 +210,7 @@ export const VIEW_PRESETS: readonly ViewPresetDef[] = [
       flow: false,
       dtl: false,
     },
+    indicators: [],
+    rules: [],
   },
 ];

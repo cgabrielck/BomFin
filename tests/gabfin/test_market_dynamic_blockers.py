@@ -429,3 +429,84 @@ def test_the_browser_route_records_a_watchlist_demand_without_leaking(tmp_path):
         second = client.post('/market/subscriptions', json=body, headers=headers)
         assert second.status_code == 200
     assert len(subject.demands.active(now=NOW)) == 1
+
+
+def test_unconfirmed_release_during_apply_returns_503_instead_of_500(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from gabfin.api.app import create_market_app
+    from gabfin.api.market_gateway import MarketGateway
+    from gabfin.api.sessions import SessionStore
+
+    store = SessionStore(tmp_path / 'sessions.sqlite', owner_id=OWNER, session_seconds=600,
+                         pairing_seconds=60, max_failures=5)
+    subject = service(feeds=[FakeFeed(0, release_confirmed=False), FakeFeed(1)])
+    subject.seed([key(AAPL)], owner=OWNER, now=NOW)
+    asyncio.run(subject.apply(now=NOW))
+    gateway = MarketGateway(lambda ids: None, registered_keys=[], source='futu')
+    app = create_market_app(store, allowed_origin=ORIGIN, gateway=gateway,
+                            subscriptions=subject)
+    with TestClient(app, base_url=ORIGIN, raise_server_exceptions=False) as client:
+        response = client.post('/pair', json={'code': store.create_pairing()},
+                               headers={'Origin': ORIGIN})
+        headers = {'Origin': ORIGIN, 'X-CSRF-Token': response.json()['csrf']}
+        body = {'version': 1, 'keys': [
+            {'instrument_id': str(MSFT), 'channel': 'quote', 'timeframe': None}]}
+        refused = client.post('/market/subscriptions', json=body, headers=headers)
+        assert refused.status_code == 503
+        assert refused.json()['detail'] == 'release_not_confirmed'
+
+
+def test_watchlist_lru_eviction_frees_slot_without_evicting_protected_holding(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from gabfin.api.app import create_market_app
+    from gabfin.api.market_gateway import MarketGateway
+    from gabfin.api.sessions import SessionStore
+    from gabfin.providers.futu.symbols import InstrumentCatalog
+
+    goog = uuid4()
+    nvda = uuid4()
+    full_catalog = InstrumentCatalog([
+        instrument(AAPL, 'US.AAPL'),
+        instrument(MSFT, 'US.MSFT'),
+        instrument(goog, 'US.GOOG'),
+        instrument(nvda, 'US.NVDA'),
+    ])
+    clock = [NOW]
+    subject = service(
+        feeds=[FakeFeed(0), FakeFeed(1), FakeFeed(2), FakeFeed(3)],
+        catalog=full_catalog,
+        quota=QuotaSnapshot(slots={'equity': 2}, checked_at=NOW),
+        clock=lambda: clock[0],
+    )
+    subject.seed([key(AAPL)], owner=OWNER, now=NOW)
+    store = SessionStore(tmp_path / 'sessions.sqlite', owner_id=OWNER, session_seconds=600,
+                         pairing_seconds=60, max_failures=5)
+    gateway = MarketGateway(lambda ids: None, registered_keys=[], source='futu')
+    app = create_market_app(store, allowed_origin=ORIGIN, gateway=gateway,
+                            subscriptions=subject)
+    with TestClient(app, base_url=ORIGIN) as client:
+        response = client.post('/pair', json={'code': store.create_pairing()},
+                               headers={'Origin': ORIGIN})
+        headers = {'Origin': ORIGIN, 'X-CSRF-Token': response.json()['csrf']}
+        # Takes the single non-protected slot next to protected AAPL
+        clock[0] = NOW + timedelta(seconds=1)
+        res_msft = client.post('/market/subscriptions', json={'version': 1, 'keys': [
+            {'instrument_id': str(MSFT), 'channel': 'quote', 'timeframe': None}]}, headers=headers)
+        assert res_msft.status_code == 200
+        # Quota=2 is now full (AAPL protected + MSFT watchlist). Adding GOOG must evict MSFT, never AAPL!
+        clock[0] = NOW + timedelta(seconds=2)
+        res_goog = client.post('/market/subscriptions', json={'version': 1, 'keys': [
+            {'instrument_id': str(goog), 'channel': 'quote', 'timeframe': None}]}, headers=headers)
+        assert res_goog.status_code == 200
+        owned_ids = {k.instrument_id for k in subject.owned_keys}
+        assert owned_ids == {AAPL, goog}
+
+        # Multi-key request when quota is only 2 and AAPL is protected cannot succeed even after evicting GOOG -> rolls back cleanly to 422 quota_exhausted
+        clock[0] = NOW + timedelta(seconds=3)
+        res_multi = client.post('/market/subscriptions', json={'version': 1, 'keys': [
+            {'instrument_id': str(nvda), 'channel': 'quote', 'timeframe': None},
+            {'instrument_id': str(nvda), 'channel': 'trade', 'timeframe': None}]}, headers=headers)
+        assert res_multi.status_code == 422
+        assert res_multi.json()['detail'] in ('quota_exhausted', 'unsupported_channel')

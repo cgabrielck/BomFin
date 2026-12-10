@@ -38,7 +38,10 @@ class FeedSupervisor:
     async def _collect(self, feed):
         async for event in feed.events():
             if self._event_sink is not None:
-                await asyncio.to_thread(self._event_sink, event)
+                if getattr(self._event_sink, 'nonblocking', False):
+                    self._event_sink(event)
+                else:
+                    await asyncio.to_thread(self._event_sink, event)
             self.market.apply(event, epoch=self._epoch)
             if event.kind == 'quote':
                 self._cycle_quotes[event.instrument_id] = event.model_copy(deep=True)

@@ -30,31 +30,44 @@ export type IndicatorPresetId =
 export interface IndicatorPreset {
   id: IndicatorPresetId;
   label: string;
+  labelEn: string;
   standardGroups: string[];
   swingKeys: SwingSeriesKey[];
 }
 
 export const INDICATOR_PRESETS: readonly IndicatorPreset[] = [
-  { id: 'standard', label: '標準', standardGroups: [], swingKeys: [] },
+  { id: 'standard', label: '標準', labelEn: 'Standard', standardGroups: [], swingKeys: [] },
   {
     id: 'jlaw_vcp',
     label: 'JLaw 波段組',
+    labelEn: 'JLaw Swing',
     standardGroups: [],
     swingKeys: ['ema10', 'ema21', 'sma50', 'sma150', 'sma200', 'rs_vs_spy'],
   },
   {
     id: 'classic_trend',
     label: '經典趨勢組',
+    labelEn: 'Classic Trend',
     standardGroups: ['ATR14'],
     swingKeys: ['sma200'],
   },
   {
     id: 'mean_reversion',
     label: '均值回歸組',
+    labelEn: 'Mean Reversion',
     standardGroups: ['BOLL', 'RSI14'],
     swingKeys: ['sma200'],
   },
 ] as const;
+
+export function presetLabel(preset: IndicatorPreset, lang?: 'zh-TW' | 'en'): string {
+  const activeLang =
+    lang ??
+    (typeof document !== 'undefined' && document.documentElement.dataset.lang === 'en'
+      ? 'en'
+      : 'zh-TW');
+  return activeLang === 'en' ? preset.labelEn : preset.label;
+}
 
 /**
  * The indicator groups a chart can toggle.

@@ -7,9 +7,10 @@ import type { TradePlanOverride, TradePlanSizingHint } from './types';
 const MIN_RISK = 0.25;
 const MAX_RISK = 5;
 const RISK_OPTIONS = Array.from({ length: 20 }, (_, index) => (index + 1) * MIN_RISK);
+const QUICK_RISK_PRESETS = [0.25, 0.5, 1, 1.5] as const;
 const PRICE_FIELDS = [
   ['entry', '入場價（USD）', 'Entry (USD)'],
-  ['stop', '停損價（USD）', 'Stop (USD)'],
+  ['stop', '止損價（USD）', 'Stop (USD)'],
   ['target', '目標價（USD）', 'Target (USD)'],
 ] as const;
 
@@ -172,12 +173,17 @@ export function PositionSizingTab({
 
   useEffect(() => () => publishSizing(null), []);
 
-  const locale = lang === 'en' ? 'en-US' : 'zh-TW';
+  const locale = lang === 'en' ? 'en-US' : 'zh-HK';
   const number = (value: number | null | undefined, digits = 2) =>
     value == null || !Number.isFinite(value) ? '—' : value.toLocaleString(locale, { maximumFractionDigits: digits });
   const money = (value: number | null | undefined) =>
     value == null || !Number.isFinite(value) ? '—' : value.toLocaleString(locale, { style: 'currency', currency: 'USD' });
   const percent = (value: number | null | undefined) => value == null ? '—' : number(value) + '%';
+
+  function applyRiskPreset(next: number) {
+    setManualRisk(next);
+    onRiskPctChange?.(next);
+  }
 
   function changePrice(field: PriceField, input: string) {
     const next = { ...prices, [field]: input };
@@ -191,86 +197,158 @@ export function PositionSizingTab({
   }
 
   return (
-    <section className="inspector-card">
-      <div className="inspector-card-head">
-        <h3>{msg('部位與風險試算', 'Position and risk sizing')}</h3>
+    <section className="cockpit-tab-stack" aria-label={msg('部位與風險試算', 'Position and risk sizing')}>
+      <div className="cockpit-summary-strip">
+        <span className="tabular-nums">
+          {live.equity === null
+            ? msg('目前沒有 USD 帳戶淨值，請輸入試算值。', 'USD account equity is unavailable. Enter an amount to model a position.')
+            : <>
+              <strong>{msg('帳戶淨值', 'Account equity')} {money(live.equity)}</strong> ·{' '}
+              {msg('現有總曝險', 'Current gross exposure')}{' '}
+              {live.gross === null ? '—' : money(live.gross) + ' (' + percent(live.exposure) + ')'}
+            </>}
+        </span>
+        <span className="muted tabular-nums">
+          {held ? (
+            <>
+              {msg('既有持倉', 'Held position')} {number(held.quantity, 4)} ·{' '}
+              {msg('每股平均成本', 'Average cost per share')}{' '}
+              {held.entryPrice === null ? msg('未提供', 'Unavailable') : money(held.entryPrice)}
+            </>
+          ) : (
+            msg('無既有持倉', 'No held position')
+          )}
+        </span>
+      </div>
+
+      <div className="cockpit-presets-row">
+        <div className="cockpit-quick-chips" role="group" aria-label={msg('快速風險預設', 'Quick risk presets')}>
+          <span className="cockpit-chips-label">{msg('快速風險：', 'Risk presets:')}</span>
+          {QUICK_RISK_PRESETS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              className={'cockpit-chip-btn tabular-nums' + (risk === preset ? ' active' : '')}
+              aria-pressed={risk === preset}
+              onClick={() => applyRiskPreset(preset)}
+            >
+              {preset}%
+            </button>
+          ))}
+        </div>
         {tradePlanOverride?.customized && (
-          <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
-            setDraft(null);
-            onTradePlanOverrideChange(null);
-          }}>
+          <button
+            type="button"
+            className="cockpit-tool-btn"
+            onClick={() => {
+              setDraft(null);
+              onTradePlanOverrideChange(null);
+            }}
+          >
             {msg('重設建議價', 'Reset suggested prices')}
           </button>
         )}
       </div>
-      <p className="tiny muted-copy">
-        {live.equity === null
-          ? msg('目前沒有 USD 帳戶淨值，請輸入試算值。', 'USD account equity is unavailable. Enter an amount to model a position.')
-          : <>
-            {msg('帳戶淨值', 'Account equity')} {money(live.equity)} ·{' '}
-            {msg('現有總曝險', 'Current gross exposure')}{' '}
-            {live.gross === null ? '—' : money(live.gross) + ' (' + percent(live.exposure) + ')'}
-          </>}
-      </p>
-      {held && (
-        <p className="inspector-position-box">
-          {msg('既有持倉', 'Held position')} {number(held.quantity, 4)} ·{' '}
-          {msg('每股平均成本', 'Average cost per share')} {held.entryPrice === null ? msg('未提供', 'Unavailable') : money(held.entryPrice)}
-        </p>
-      )}
-      <div className="whatif-inputs">
-        <label>
-          {msg('試算淨值（USD）', 'Sizing equity (USD)')}
-          <input className="input" type="number" min="0.01" step="any" data-testid="cockpit-sizing-equity" value={equityText}
+
+      <div className="cockpit-sim-grid">
+        <label className="cockpit-sim-field">
+          <span>{msg('試算淨值（USD）', 'Sizing equity (USD)')}</span>
+          <input
+            className="input"
+            type="number"
+            min="0.01"
+            step="any"
+            data-testid="cockpit-sizing-equity"
+            value={equityText}
             onChange={(event) => {
               setManualEquity(event.target.value);
               onEquityChange?.(parseFiniteDecimal(event.target.value));
-            }} />
+            }}
+          />
         </label>
-        <label>
-          {msg('單筆風險 %', 'Risk per trade %')}
-          <select className="select" data-testid="cockpit-sizing-risk" value={risk} onChange={(event) => {
-            const next = Number(event.target.value);
-            setManualRisk(next);
-            onRiskPctChange?.(next);
-          }}>
+        <label className="cockpit-sim-field">
+          <span>{msg('單筆風險 %', 'Risk per trade %')}</span>
+          <select
+            className="select"
+            data-testid="cockpit-sizing-risk"
+            value={risk}
+            onChange={(event) => applyRiskPreset(Number(event.target.value))}
+          >
             {!RISK_OPTIONS.includes(risk) && <option value={risk}>{risk}%</option>}
             {RISK_OPTIONS.map((option) => <option key={option} value={option}>{option.toFixed(2)}%</option>)}
           </select>
         </label>
-        <label>
-          {msg('現有曝險 %', 'Existing exposure %')}
-          <input className="input" type="number" min="0" step="any" data-testid="cockpit-sizing-exposure" value={exposureText}
+        <label className="cockpit-sim-field">
+          <span>{msg('現有曝險 %', 'Existing exposure %')}</span>
+          <input
+            className="input"
+            type="number"
+            min="0"
+            step="any"
+            data-testid="cockpit-sizing-exposure"
+            value={exposureText}
             onChange={(event) => {
               setManualExposure(event.target.value);
               onExistingExposurePctChange?.(parseFiniteDecimal(event.target.value));
-            }} />
+            }}
+          />
         </label>
         {PRICE_FIELDS.map(([field, zh, en]) => (
-          <label key={field}>
-            {msg(zh, en)}
-            <input className="input" type="number" min="0.01" step="any" value={prices[field]}
-              data-testid={'cockpit-sizing-' + field} onChange={(event) => changePrice(field, event.target.value)} />
+          <label key={field} className="cockpit-sim-field">
+            <span>{msg(zh, en)}</span>
+            <input
+              className="input"
+              type="number"
+              min="0.01"
+              step="any"
+              value={prices[field]}
+              data-testid={'cockpit-sizing-' + field}
+              onChange={(event) => changePrice(field, event.target.value)}
+            />
           </label>
         ))}
       </div>
-      <dl className="inspector-kv-grid whatif-outputs">
-        <div><dt>{msg('整股股數', 'Whole shares')}</dt><dd data-testid="cockpit-sizing-shares">{number(sizing?.shares, 0)}</dd></div>
-        <div><dt>{msg('部位市值', 'Position value')}</dt><dd>{money(sizing?.positionValue)}</dd></div>
-        <div><dt>{msg('部位權重', 'Position weight')}</dt><dd>{percent(sizing?.weightPct)}</dd></div>
-        <div><dt>{msg('按停損價估算虧損', 'Estimated loss at stop')}</dt><dd>{money(sizing?.maxLossUsd)}</dd></div>
-        <div><dt>{msg('交易後總曝險', 'Total exposure after trade')}</dt><dd>{percent(sizing?.totalExposurePct)}</dd></div>
-        <div><dt>{msg('報酬風險比', 'Reward-to-risk')}</dt><dd>{sizing?.rMultiple != null ? number(sizing.rMultiple) + ' R' : '—'}</dd></div>
-      </dl>
+
+      <div className="cockpit-kpi-grid">
+        <div className="cockpit-kpi-box">
+          <span className="muted">{msg('整股股數', 'Whole shares')}</span>
+          <b className="tabular-nums tone-primary" data-testid="cockpit-sizing-shares">{number(sizing?.shares, 0)}</b>
+        </div>
+        <div className="cockpit-kpi-box">
+          <span className="muted">{msg('部位市值', 'Position value')}</span>
+          <b className="tabular-nums">{money(sizing?.positionValue)}</b>
+        </div>
+        <div className="cockpit-kpi-box">
+          <span className="muted">{msg('部位權重', 'Position weight')}</span>
+          <b className={'tabular-nums' + (sizing && sizing.weightPct > 25 ? ' tone-warn' : '')}>
+            {percent(sizing?.weightPct)}
+          </b>
+        </div>
+        <div className="cockpit-kpi-box">
+          <span className="muted">{msg('按止損價估算虧損', 'Estimated loss at stop')}</span>
+          <b className={'tabular-nums' + (sizing ? ' tone-down' : '')}>{money(sizing?.maxLossUsd)}</b>
+        </div>
+        <div className="cockpit-kpi-box">
+          <span className="muted">{msg('交易後總曝險', 'Total exposure after trade')}</span>
+          <b className="tabular-nums">{percent(sizing?.totalExposurePct)}</b>
+        </div>
+        <div className="cockpit-kpi-box">
+          <span className="muted">{msg('報酬風險比', 'Reward-to-risk')}</span>
+          <b className={'tabular-nums' + (sizing?.rMultiple != null ? ' tone-up' : '')}>
+            {sizing?.rMultiple != null ? number(sizing.rMultiple) + ' R' : '—'}
+          </b>
+        </div>
+      </div>
+
       {draftUnapplied && (
-        <p className="tiny muted-copy" data-testid="cockpit-sizing-unapplied">{msg(
-          '草稿價位尚未套用至圖表（需滿足 目標價 > 入場價 > 停損價）。',
+        <p className="cockpit-warn-banner" data-testid="cockpit-sizing-unapplied">{msg(
+          '草稿價位尚未套用至圖表（需滿足 目標價 > 入場價 > 止損價）。',
           'Draft prices are not applied to the chart yet (requires Target > Entry > Stop).',
         )}</p>
       )}
       {sizing === null && (
         <p className="tiny muted-copy">{msg(
-          '請填寫正數淨值與價位，並使入場價高於停損價。',
+          '請填寫正數淨值與價位，並使入場價高於止損價。',
           'Enter positive equity and prices with the entry above the stop.',
         )}</p>
       )}

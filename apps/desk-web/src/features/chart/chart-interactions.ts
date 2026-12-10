@@ -82,11 +82,20 @@ export function movePlanLevel(
   return { ...plan, [level]: next, customized: true };
 }
 
-export function fitChartContent(chart: IChartApi): void {
+export function fitChartContent(chart: IChartApi, barCount?: number): void {
   chart.panes()[0]?.priceScale('right').applyOptions({ autoScale: true });
   const scale = chart.timeScale();
-  scale.applyOptions({ rightOffset: 0 });
-  scale.fitContent();
+  const paneWidth = chart.paneSize(0)?.width ?? 800;
+  const rightOffset = paneWidth < 520 ? 10 : 20;
+  scale.applyOptions({ rightOffset });
+  if (barCount !== undefined && barCount > 105) {
+    scale.setVisibleLogicalRange({
+      from: barCount - 95,
+      to: barCount - 1 + rightOffset,
+    });
+  } else {
+    scale.fitContent();
+  }
 }
 
 interface InteractionBindings {
@@ -205,7 +214,13 @@ export function attachChartInteractions(
   function startDrag(event: PointerEvent, next: Drag) {
     cancelZoom();
     const options = chart.options();
-    const handleScroll = structuredClone(options.handleScroll);
+    const prevScroll = typeof options.handleScroll === 'object' ? options.handleScroll : undefined;
+    const handleScroll = {
+      mouseWheel: prevScroll?.mouseWheel ?? false,
+      pressedMouseMove: true,
+      horzTouchDrag: true,
+      vertTouchDrag: false,
+    };
     const handleScale = structuredClone(options.handleScale);
     const touchAction = node.style.touchAction;
     restoreChartInput = () => {
@@ -363,11 +378,44 @@ export function attachChartInteractions(
     if (frame === null) frame = requestAnimationFrame(applyZoom);
   }
 
+  function panByBars(deltaBars: number) {
+    if (!Number.isFinite(deltaBars) || deltaBars === 0) return;
+    cancelZoom();
+    const range = scale.getVisibleLogicalRange();
+    if (!range) return;
+    const span = range.to - range.from;
+    if (!(span > 0)) return;
+    const minFrom = -10;
+    const maxTo = Math.max(10, bindings.getBarCount()) + 26;
+    let nextFrom = range.from + deltaBars;
+    let nextTo = nextFrom + span;
+    if (nextFrom < minFrom) {
+      nextFrom = minFrom;
+      nextTo = nextFrom + span;
+    }
+    if (nextTo > maxTo) {
+      nextTo = maxTo;
+      nextFrom = Math.max(minFrom, nextTo - span);
+    }
+    if (Math.abs(nextFrom - range.from) > 1e-6 || Math.abs(nextTo - range.to) > 1e-6) {
+      scale.setVisibleLogicalRange({ from: nextFrom, to: nextTo });
+    }
+  }
+
   function onWheel(event: WheelEvent) {
     const { x } = localPoint(event);
-    if (x < 0 || x >= chart.paneSize(0).width || !event.deltaY) return;
+    const paneWidth = chart.paneSize(0).width;
+    if (x < 0 || x >= paneWidth || (!event.deltaX && !event.deltaY)) return;
     event.preventDefault();
     if (drag || gestureScale !== null) return;
+    const isHorzPan = Math.abs(event.deltaX) > Math.abs(event.deltaY) || event.shiftKey;
+    if (isHorzPan) {
+      const raw = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? paneWidth : 1;
+      const deltaBars = (raw * unit) / Math.max(4, scale.options().barSpacing);
+      panByBars(deltaBars);
+      return;
+    }
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? node.clientHeight : 1;
     queueZoom(event.deltaY * unit * (event.ctrlKey ? 0.012 : 0.0025), event.clientX);
   }
@@ -415,9 +463,18 @@ export function attachChartInteractions(
       clearMeasurement();
       armRuler(!rulerArmed);
     },
+    pan(direction: -1 | 1) {
+      cancelZoom();
+      const range = scale.getVisibleLogicalRange();
+      if (!range) return;
+      const span = range.to - range.from;
+      if (!(span > 0)) return;
+      const step = Math.max(5, Math.round(span * 0.25));
+      panByBars(direction * step);
+    },
     reset() {
       cancelZoom();
-      fitChartContent(chart);
+      fitChartContent(chart, bindings.getBarCount());
     },
     clear,
     destroy() {

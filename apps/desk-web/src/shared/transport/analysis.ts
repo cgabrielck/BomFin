@@ -3,6 +3,7 @@ import type {
   IndicatorResponse,
   MacroResponse,
 } from '../contracts/generated';
+import { tMsg } from '../i18n/I18nContext';
 
 /**
  * The three read-only analysis surfaces.
@@ -67,21 +68,31 @@ export class AnalysisRefused extends Error {
   }
 }
 
-const MISSING: Record<string, string> = {
-  '/v1/indicators': '此標的尚無可計算的歷史序列',
-  '/v1/macro': '此宏觀序列尚無已發布的觀測值',
-  '/v1/capabilities': '尚無已量測的行情來源',
+const MISSING_COPY: Record<string, readonly [string, string]> = {
+  '/v1/indicators': ['此標的尚無可計算的歷史序列', 'No historical series available for this symbol'],
+  '/v1/macro': ['此宏觀序列尚無已發布的觀測值', 'No published observations for this macro series'],
+  '/v1/capabilities': ['尚無已量測的行情來源', 'No measured market feed sources available'],
 };
 
-const UNAVAILABLE: Record<string, string> = {
-  '/v1/indicators': '指標服務暫時不可用',
-  '/v1/macro': '宏觀服務暫時不可用',
-  '/v1/capabilities': '來源能力服務暫時不可用',
+const UNAVAILABLE_COPY: Record<string, readonly [string, string]> = {
+  '/v1/indicators': ['指標服務暫時不可用', 'Indicator service is temporarily unavailable'],
+  '/v1/macro': ['宏觀服務暫時不可用', 'Macro service is temporarily unavailable'],
+  '/v1/capabilities': ['來源能力服務暫時不可用', 'Capabilities service is temporarily unavailable'],
 };
+
+function localizedEntry(
+  table: Record<string, readonly [string, string]>,
+  path: string,
+  fallbackZh: string,
+  fallbackEn: string,
+): string {
+  const pair = Object.hasOwn(table, path) ? table[path] : undefined;
+  return pair ? tMsg(pair[0], pair[1]) : tMsg(fallbackZh, fallbackEn);
+}
 
 async function detailOf(response: Response): Promise<string> {
   const text = await response.text();
-  if (text.length > 1048576) return '分析資料過大';
+  if (text.length > 1048576) return tMsg('分析資料過大', 'Analysis response too large');
   try {
     const body: unknown = JSON.parse(text);
     if (body && typeof body === 'object' && 'detail' in body)
@@ -89,7 +100,7 @@ async function detailOf(response: Response): Promise<string> {
   } catch {
     /* A body that is not JSON carries no detail worth showing. */
   }
-  return '請求參數不被接受';
+  return tMsg('請求參數不被接受', 'Invalid analysis request parameters');
 }
 
 async function get<T>(
@@ -103,24 +114,38 @@ async function get<T>(
     headers: { Accept: 'application/json' },
   });
   if (response.status === 401)
-    throw new AnalysisRefused('分析請求被拒絕（工作台登入狀態可能已失效）', 401);
+    throw new AnalysisRefused(
+      tMsg('分析請求被拒絕（工作台登入狀態可能已失效）', 'Analysis request refused (session may have expired)'),
+      401,
+    );
   if (response.status === 403)
-    throw new AnalysisUnavailable('此身分沒有行情讀取權限', 403);
+    throw new AnalysisUnavailable(
+      tMsg('此身分沒有行情讀取權限', 'Current identity lacks market read permission'),
+      403,
+    );
   if (response.status === 404)
-    throw new AnalysisMissing(MISSING[path] ?? '找不到該資料');
+    throw new AnalysisMissing(
+      localizedEntry(MISSING_COPY, path, '找不到該資料', 'Requested analysis data not found'),
+    );
   if (response.status === 400)
     throw new AnalysisInvalid(await detailOf(response));
   if (response.status === 503)
-    throw new AnalysisUnavailable(UNAVAILABLE[path] ?? '分析服務暫時不可用', 503);
+    throw new AnalysisUnavailable(
+      localizedEntry(UNAVAILABLE_COPY, path, '分析服務暫時不可用', 'Analysis service is temporarily unavailable'),
+      503,
+    );
   if (!response.ok)
-    throw new AnalysisUnavailable(UNAVAILABLE[path] ?? '分析服務暫時不可用', response.status);
+    throw new AnalysisUnavailable(
+      localizedEntry(UNAVAILABLE_COPY, path, '分析服務暫時不可用', 'Analysis service is temporarily unavailable'),
+      response.status,
+    );
   const text = await response.text();
   if (text.length > 1048576)
-    throw new AnalysisUnavailable('分析資料過大', 503);
+    throw new AnalysisUnavailable(tMsg('分析資料過大', 'Analysis response too large'), 503);
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new AnalysisUnavailable('分析回應格式無法解析', 503);
+    throw new AnalysisUnavailable(tMsg('分析回應格式無法解析', 'Unable to parse analysis response'), 503);
   }
 }
 

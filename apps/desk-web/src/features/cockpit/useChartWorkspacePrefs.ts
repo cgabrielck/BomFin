@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Lens, SessionMode, VpWindow } from '../../shared/transport/strategies';
 import {
+  CHART_INDICATOR_CATALOG,
+  DEFAULT_SELECTED_INDICATORS,
+  DEFAULT_SELECTED_RULES,
+  PRACTICAL_RULE_CATALOG,
+} from './strategyCatalog';
+import type { ParsedStrategyResult } from './strategySentenceParser';
+import {
   DEFAULT_COCKPIT_LAYERS,
   VIEW_PRESETS,
+  type ChartIndicatorId,
   type ChartLayerKey,
   type ChartTimeframeMode,
   type CockpitTabId,
   type CustomPriceLine,
   type OverlayLayerMap,
+  type PracticalRuleId,
   type TradePlanOverride,
   type ViewPresetId,
 } from './types';
@@ -24,6 +33,14 @@ const TIMEFRAMES: readonly ChartTimeframeMode[] = [
 ];
 const TABS: readonly CockpitTabId[] = ['checkup', 'ai', 'news', 'sizing', 'status'];
 const PRESET_IDS = VIEW_PRESETS.map(({ id }) => id);
+const INDICATOR_IDS = CHART_INDICATOR_CATALOG.map(({ id }) => id);
+const RULE_IDS = PRACTICAL_RULE_CATALOG.map(({ id }) => id);
+const MA_AND_BAND_INDICATORS = new Set<ChartIndicatorId>([
+  'sma20', 'ema10', 'ema21', 'sma50', 'sma150', 'sma200', 'bollinger',
+]);
+const CLEAN_LAYERS: OverlayLayerMap = {
+  ma: false, zones: false, patterns: false, rr: false, avwap: false, vpfr: false, flow: false, dtl: false,
+};
 
 type RuleLayers = Partial<Record<ChartLayerKey, boolean>>;
 type PresetQueries = Partial<Record<ViewPresetId, string>>;
@@ -41,6 +58,10 @@ interface GlobalPrefs {
   baseLayers: OverlayLayerMap;
   activeTab: CockpitTabId;
   presetQueries: PresetQueries;
+  selectedIndicators: ChartIndicatorId[];
+  selectedRules: PracticalRuleId[];
+  customPanelOpen: boolean;
+  strategySentence: string;
 }
 
 interface StoredPrefs extends GlobalPrefs {
@@ -56,12 +77,16 @@ const DEFAULT_PREFS: StoredPrefs = {
   baseLayers: DEFAULT_COCKPIT_LAYERS,
   activeTab: 'checkup',
   presetQueries: {},
+  selectedIndicators: [...DEFAULT_SELECTED_INDICATORS],
+  selectedRules: [...DEFAULT_SELECTED_RULES],
+  customPanelOpen: false,
+  strategySentence: '',
   symbols: {},
   symbolOrder: [],
 };
 
 export interface PresetRecommendation {
-  lens: Lens;
+  lens?: Lens;
   vpWindow?: VpWindow;
   sessionMode?: SessionMode;
 }
@@ -83,6 +108,11 @@ export interface ChartWorkspacePrefs extends GlobalPrefs {
   setLayers(partial: Partial<OverlayLayerMap>): void;
   toggleRuleLayer(keys: ChartLayerKey[]): void;
   isRuleApplied(keys: ChartLayerKey[]): boolean;
+  toggleIndicator(id: ChartIndicatorId): void;
+  toggleRule(id: PracticalRuleId): void;
+  setSelectedRules(next: readonly PracticalRuleId[]): void;
+  setCustomPanelOpen(open: boolean): void;
+  applyParsedStrategy(result: ParsedStrategyResult, rawSentence: string): void;
   setTradePlanOverride(next: TradePlanOverride | null): void;
   setCustomLines(next: CustomPriceLine[] | ((previous: CustomPriceLine[]) => CustomPriceLine[])): void;
   resetSymbolPrefs(): void;
@@ -96,6 +126,15 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function isChoice<T>(choices: readonly T[], value: unknown): value is T {
   return choices.some((choice) => choice === value);
+}
+
+function readChoiceList<T>(choices: readonly T[], value: unknown, fallback: readonly T[]): T[] {
+  if (!Array.isArray(value)) return [...fallback];
+  const out: T[] = [];
+  for (const item of value) {
+    if (isChoice(choices, item) && !out.includes(item)) out.push(item);
+  }
+  return out;
 }
 
 function isPrice(value: unknown): value is number {
@@ -165,6 +204,10 @@ function parsePrefsRaw(raw: string | null): StoredPrefs {
       baseLayers,
       activeTab: isChoice(TABS, data.activeTab) ? data.activeTab : 'checkup',
       presetQueries,
+      selectedIndicators: readChoiceList(INDICATOR_IDS, data.selectedIndicators, DEFAULT_SELECTED_INDICATORS),
+      selectedRules: readChoiceList(RULE_IDS, data.selectedRules, DEFAULT_SELECTED_RULES),
+      customPanelOpen: typeof data.customPanelOpen === 'boolean' ? data.customPanelOpen : false,
+      strategySentence: typeof data.strategySentence === 'string' ? data.strategySentence : '',
       symbols,
       symbolOrder,
     };
@@ -267,6 +310,45 @@ function areRulesApplied(layers: RuleLayers, keys: ChartLayerKey[]): boolean {
   return keys.length > 0 && keys.every((key) => layers[key] === true);
 }
 
+function syncLinkedIndicator(
+  indicators: readonly ChartIndicatorId[],
+  id: ChartIndicatorId,
+  enabled: boolean,
+): ChartIndicatorId[] {
+  const has = indicators.includes(id);
+  if (enabled && !has) return [...indicators, id];
+  if (!enabled && has) return indicators.filter((item) => item !== id);
+  return [...indicators];
+}
+
+function hasAnyMaIndicator(indicators: readonly ChartIndicatorId[]): boolean {
+  return indicators.some((item) => MA_AND_BAND_INDICATORS.has(item));
+}
+
+function mergeDefaultMaIndicators(indicators: readonly ChartIndicatorId[]): ChartIndicatorId[] {
+  if (hasAnyMaIndicator(indicators)) return [...indicators];
+  const next = [...indicators];
+  for (const id of DEFAULT_SELECTED_INDICATORS) {
+    if (!next.includes(id)) next.push(id);
+  }
+  return next;
+}
+
+function syncIndicatorsWithLayerChanges(
+  indicators: readonly ChartIndicatorId[],
+  prevLayers: OverlayLayerMap,
+  nextLayers: OverlayLayerMap,
+): ChartIndicatorId[] {
+  let next = [...indicators];
+  if (prevLayers.patterns !== nextLayers.patterns) {
+    next = syncLinkedIndicator(next, 'rs_line', nextLayers.patterns);
+  }
+  if (prevLayers.avwap !== nextLayers.avwap) {
+    next = syncLinkedIndicator(next, 'avwap', nextLayers.avwap);
+  }
+  return next;
+}
+
 export function useChartWorkspacePrefs(symbol: string): ChartWorkspacePrefs {
   const symbolKey = symbol.trim().toUpperCase();
   const prefs = useSyncExternalStore(subscribeStore, getStoreSnapshot);
@@ -323,6 +405,8 @@ export function useChartWorkspacePrefs(symbol: string): ChartWorkspacePrefs {
       ...previous,
       activePreset: presetId,
       baseLayers: { ...preset.layers },
+      selectedIndicators: preset.indicators ? [...preset.indicators] : [...DEFAULT_SELECTED_INDICATORS],
+      selectedRules: preset.rules ? [...preset.rules] : [...DEFAULT_SELECTED_RULES],
       vpWindow: vpWindow ?? previous.vpWindow,
       sessionMode: sessionMode ?? previous.sessionMode,
     }));
@@ -339,6 +423,9 @@ export function useChartWorkspacePrefs(symbol: string): ChartWorkspacePrefs {
       ...previous,
       activePreset: DEFAULT_PREFS.activePreset,
       baseLayers: { ...DEFAULT_COCKPIT_LAYERS },
+      selectedIndicators: [...DEFAULT_SELECTED_INDICATORS],
+      selectedRules: [...DEFAULT_SELECTED_RULES],
+      strategySentence: '',
       sessionMode: DEFAULT_PREFS.sessionMode,
       vpWindow: DEFAULT_PREFS.vpWindow,
     }));
@@ -346,10 +433,23 @@ export function useChartWorkspacePrefs(symbol: string): ChartWorkspacePrefs {
   }, [clearRuleLayers]);
 
   const toggleLayer = useCallback((key: ChartLayerKey) => {
-    updateStore((previous) => ({
-      ...previous,
-      baseLayers: { ...previous.baseLayers, [key]: !previous.baseLayers[key] },
-    }));
+    updateStore((previous) => {
+      const nextBaseLayers = { ...previous.baseLayers, [key]: !previous.baseLayers[key] };
+      let nextIndicators = syncIndicatorsWithLayerChanges(
+        previous.selectedIndicators,
+        previous.baseLayers,
+        nextBaseLayers,
+      );
+      if (key === 'ma' && nextBaseLayers.ma) {
+        nextIndicators = mergeDefaultMaIndicators(nextIndicators);
+      }
+      return {
+        ...previous,
+        activePreset: null,
+        baseLayers: nextBaseLayers,
+        selectedIndicators: nextIndicators,
+      };
+    });
   }, []);
 
   const setLayers = useCallback((partial: Partial<OverlayLayerMap>) => {
@@ -363,12 +463,130 @@ export function useChartWorkspacePrefs(symbol: string): ChartWorkspacePrefs {
           changed = true;
         }
       }
-      return changed ? { ...previous, baseLayers: next } : previous;
+      if (!changed) return previous;
+      let nextIndicators = syncIndicatorsWithLayerChanges(
+        previous.selectedIndicators,
+        previous.baseLayers,
+        next,
+      );
+      if (!previous.baseLayers.ma && next.ma) {
+        nextIndicators = mergeDefaultMaIndicators(nextIndicators);
+      }
+      return {
+        ...previous,
+        activePreset: null,
+        baseLayers: next,
+        selectedIndicators: nextIndicators,
+      };
     });
   }, []);
 
+  const toggleIndicator = useCallback((id: ChartIndicatorId) => {
+    updateStore((previous) => {
+      const wasSelected = previous.selectedIndicators.includes(id);
+      const nextSelected = !wasSelected;
+      const selectedIndicators = wasSelected
+        ? previous.selectedIndicators.filter((item) => item !== id)
+        : [...previous.selectedIndicators, id];
+      const baseLayers = { ...previous.baseLayers };
+      if (id === 'rs_line') baseLayers.patterns = nextSelected;
+      if (id === 'avwap') baseLayers.avwap = nextSelected;
+      if (MA_AND_BAND_INDICATORS.has(id)) {
+        if (nextSelected) {
+          baseLayers.ma = true;
+        } else if (!hasAnyMaIndicator(selectedIndicators)) {
+          baseLayers.ma = false;
+        }
+      }
+      return { ...previous, activePreset: null, selectedIndicators, baseLayers };
+    });
+  }, []);
+
+  const toggleRule = useCallback((id: PracticalRuleId) => {
+    updateStore((previous) => {
+      const exists = previous.selectedRules.includes(id);
+      const selectedRules = exists
+        ? previous.selectedRules.filter((item) => item !== id)
+        : [...previous.selectedRules, id];
+      return { ...previous, activePreset: null, selectedRules };
+    });
+  }, []);
+
+  const setSelectedRules = useCallback((next: readonly PracticalRuleId[]) => {
+    const validated = readChoiceList(RULE_IDS, next, []);
+    updateStore((previous) => ({ ...previous, activePreset: null, selectedRules: validated }));
+  }, []);
+
+  const setCustomPanelOpen = useCallback((customPanelOpen: boolean) => {
+    updateStore((previous) => previous.customPanelOpen === customPanelOpen
+      ? previous
+      : { ...previous, customPanelOpen });
+  }, []);
+
+  const applyParsedStrategy = useCallback((result: ParsedStrategyResult, rawSentence: string) => {
+    if (!result.matched) {
+      updateStore((previous) => previous.strategySentence === rawSentence
+        ? previous
+        : { ...previous, strategySentence: rawSentence });
+      return;
+    }
+    if (result.isClean) {
+      updateStore((previous) => ({
+        ...previous,
+        activePreset: 'clean',
+        baseLayers: { ...CLEAN_LAYERS },
+        selectedIndicators: [],
+        selectedRules: [],
+        strategySentence: rawSentence,
+      }));
+      clearRuleLayers();
+      return;
+    }
+    updateStore((previous) => {
+      const nextLayers: OverlayLayerMap = { ...previous.baseLayers };
+      for (const key of LAYER_KEYS) {
+        const val = result.layers[key];
+        if (typeof val === 'boolean') nextLayers[key] = val;
+      }
+      const nextIndicators = [...previous.selectedIndicators];
+      for (const id of result.indicators ?? []) {
+        if (!nextIndicators.includes(id)) nextIndicators.push(id);
+      }
+      if (result.layers.patterns === true && !nextIndicators.includes('rs_line')) {
+        nextIndicators.push('rs_line');
+      }
+      if (nextIndicators.includes('rs_line')) {
+        nextLayers.patterns = true;
+      }
+      if (result.layers.avwap === true && !nextIndicators.includes('avwap')) {
+        nextIndicators.push('avwap');
+      }
+      if (nextIndicators.includes('avwap')) {
+        nextLayers.avwap = true;
+      }
+      if ((result.indicators ?? []).some((id) => MA_AND_BAND_INDICATORS.has(id))) {
+        nextLayers.ma = true;
+      }
+
+      const nextRules = [...previous.selectedRules];
+      for (const id of result.rules ?? []) {
+        if (!nextRules.includes(id)) nextRules.push(id);
+      }
+
+      return {
+        ...previous,
+        activePreset: null,
+        baseLayers: nextLayers,
+        selectedIndicators: nextIndicators,
+        selectedRules: nextRules,
+        strategySentence: rawSentence,
+      };
+    });
+  }, [clearRuleLayers]);
+
   const toggleRuleLayer = useCallback((keys: ChartLayerKey[]) => {
     if (keys.length === 0) return;
+    const removing = areRulesApplied(ruleAddedLayers, keys);
     setRuleState((previous) => {
       const current = previous.symbol === symbolKey ? previous.layers : NO_RULE_LAYERS;
       const next = { ...current };
@@ -379,7 +597,20 @@ export function useChartWorkspacePrefs(symbol: string): ChartWorkspacePrefs {
       }
       return { symbol: symbolKey, layers: next };
     });
-  }, [symbolKey]);
+    if (!removing) {
+      updateStore((previous) => {
+        const needsDefaultMa = keys.includes('ma') && !hasAnyMaIndicator(previous.selectedIndicators);
+        if (previous.activePreset === null && !needsDefaultMa) return previous;
+        return {
+          ...previous,
+          activePreset: null,
+          ...(needsDefaultMa
+            ? { selectedIndicators: mergeDefaultMaIndicators(previous.selectedIndicators) }
+            : {}),
+        };
+      });
+    }
+  }, [ruleAddedLayers, symbolKey]);
 
   const isRuleApplied = useCallback(
     (keys: ChartLayerKey[]) => areRulesApplied(ruleAddedLayers, keys),
@@ -407,14 +638,19 @@ export function useChartWorkspacePrefs(symbol: string): ChartWorkspacePrefs {
     clearRuleLayers();
   }, [clearRuleLayers, symbolKey]);
 
-  const { savedTimeframe, sessionMode, vpWindow, activePreset, baseLayers, activeTab, presetQueries } = prefs;
+  const {
+    savedTimeframe, sessionMode, vpWindow, activePreset, baseLayers, activeTab, presetQueries,
+    selectedIndicators, selectedRules, customPanelOpen, strategySentence,
+  } = prefs;
   return {
     savedTimeframe, sessionMode, vpWindow, activePreset, baseLayers, activeTab, presetQueries,
+    selectedIndicators, selectedRules, customPanelOpen, strategySentence,
     ruleAddedLayers, effectiveLayers,
     tradePlanOverride: symbolPrefs?.tradePlanOverride ?? null,
     customLines: symbolPrefs?.customLines ?? NO_CUSTOM_LINES,
     setSavedTimeframe, setSessionMode, setVpWindow, setActiveTab, setPresetQuery,
     applyPreset, applyCleanChart, resetDefaults, toggleLayer, setLayers, toggleRuleLayer, isRuleApplied,
+    toggleIndicator, toggleRule, setSelectedRules, setCustomPanelOpen, applyParsedStrategy,
     setTradePlanOverride, setCustomLines, resetSymbolPrefs,
   };
 }

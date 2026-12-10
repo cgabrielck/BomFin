@@ -31,7 +31,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from unicodedata import category
 from uuid import UUID, uuid4
 
@@ -621,7 +621,8 @@ class ChatService:
                       report_id: str | None = None,
                       playbook_lens: str | None = None,
                       chart_context: Mapping[str, Any] | None = None,
-                      image_data_url: str | None = None) -> dict[str, Any]:
+                      image_data_url: str | None = None,
+                      language: Literal['zh-TW', 'en'] | None = None) -> dict[str, Any]:
         """Run one chat turn and return a displayable answer.
 
         The result is always a dict with `ok`, `answer`, `mode` and
@@ -673,6 +674,10 @@ class ChatService:
             if tools.playbooks is not None and Capability.READ_REPORT in principal.scope:
                 system += '\n' + PLAYBOOK_CHAT_PROMPT
                 user += await asyncio.to_thread(_playbook_context, tools.playbooks, playbook_lens)
+            if language == 'en':
+                system += '\n\nOutput language rule: Respond exclusively in clear, natural English. Do not output Chinese characters.'
+            elif language == 'zh-TW':
+                system += '\n\n輸出語言規範：請全程使用繁體中文（台灣財經用語）清楚回答。'
             request = ModelRequest(role='chat', system=system, user=user,
                                    max_output_tokens=self.max_output_tokens,
                                    max_input_tokens=input_tokens, images=images)

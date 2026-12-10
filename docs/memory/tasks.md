@@ -14,7 +14,7 @@
   1. **多批次歷史期權覆蓋**：續跑 `run_options_coverage_v2.py` 補齊 2022–2025 交易日覆蓋，確認達 `trades>=30` 後方能重新評估 G7（目前 `G7_not_passed`、`holdout_consumed=false`；Massive 歷史 REST 亦不提供歷史 OI）。
   2. **20 日真實券商紙上觀察**：依序累積 20 個完整 XNYS 正常盤真實 `oms.sqlite`＋收盤快照證據日（目前 `0/20`，`simulated_drill` 嚴格排除）與 owner 人工簽核。
   3. **Task 7 期權 Level 2 資格核實**：維持 `spy_options_paper` 預設停用（`0/10%`），待 Alpaca Options Level 2 核實與 G7 通過後再另案評估啟用。
-  4. **選配私有遠端存取**：目前 `tailscale_cli_not_installed`；若需 LAN 之外零 Funnel 存取，安裝 Tailscale CLI 後重跑 [setup-local-tailscale.ps1](../../scripts/setup-local-tailscale.ps1)。
+  4. **私有遠端存取（已完成）**：已透過 [setup-local-tailscale.ps1](../../scripts/setup-local-tailscale.ps1) 完成本機 Tailscale Serve 私人 HTTPS（`https://desktop-btbr5sc.tail2a3fa4.ts.net`，Zero Funnel、上游僅監聽 `127.0.0.1:19443`）；手機／他機跨網實機瀏覽器登入與重連驗證待由 owner 操作確認。
 
 ## 美股波段副駕駛、策略回測與 YouTube 知識庫（2026-12-07 — Phase A–D ＋ Rev 3.1 Wave 1A–2C 全部完成）
 

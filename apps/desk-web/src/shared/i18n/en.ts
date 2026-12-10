@@ -31,11 +31,11 @@ export const en: I18nMessages = {
     toggleTheme: 'Toggle Light / Dark Theme',
     themeLight: 'Light',
     themeDark: 'Dark',
-    toggleLang: 'Switch UI Language (繁中 / EN)',
-    langShort: '繁中',
+    toggleLang: 'Switch UI Language (ZH-HK / EN)',
+    langShort: 'ZH-HK',
   },
   footer: {
-    left: 'GabFin Personal Research Desk · Analysis only, not investment advice',
+    left: 'BomFin Personal Research Desk · Analysis only, not investment advice',
     right: 'Read-only simulation state · No automatic execution',
   },
   loading: {
@@ -96,6 +96,7 @@ export const en: I18nMessages = {
     refusedNote: 'Quotes and charts are still available.',
     allRoles: 'Full workflow (Discovery → Technical Analysis → Portfolio Review)',
     submitting: 'Submitting…',
+    translating: 'Translating research report…',
     start: 'Run Research',
     noInstrument: 'Choose a stock to run research for that symbol.',
     disabledNote: 'You can view past reports and service status while model setup is pending.',

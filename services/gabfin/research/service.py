@@ -28,7 +28,8 @@ class ResearchService:
         # budget cannot price it and the run is refused.
         self.budget_model = budget_model
 
-    async def run(self, snapshot_id: UUID, *, role: str | None = None):
+    async def run(self, snapshot_id: UUID, *, role: str | None = None,
+                  language: str | None = None):
         payload = self.store.get_snapshot(snapshot_id)
         payload['snapshot_id'] = str(payload['snapshot_id'])
         payload['as_of'] = payload['as_of'].isoformat()
@@ -45,7 +46,8 @@ class ResearchService:
             model_version=model_version, tool_version=SnapshotTools.VERSION,
             tools=SnapshotTools(payload['context']).mapping(),
             snapshot_evidence={snapshot_id: self.store.evidence_ids(snapshot_id)},
-            audit_sink=self.store.append_check)
+            audit_sink=self.store.append_check,
+            output_language=language)
         try:
             if role == 'postmortem':
                 from gabfin.research.nodes import build_postmortem_graph

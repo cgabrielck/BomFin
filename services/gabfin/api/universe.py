@@ -43,7 +43,7 @@ def universe_router(store, *, allowed_origin, candidates, lookup, directory=None
             raise HTTPException(403, 'Research access denied') from None
 
     @router.get('/v1/universe')
-    async def universe(request: Request):
+    def universe(request: Request):
         guard(request)
         now = datetime.now(timezone.utc)
         results = []
@@ -62,10 +62,10 @@ def universe_router(store, *, allowed_origin, candidates, lookup, directory=None
 
     @router.post('/v1/universe/resolve')
     async def resolve(request: Request):
-        guard(request, write=True)
+        await asyncio.to_thread(guard, request, write=True)
         try:
             body = SymbolList.model_validate(await _json_body(request))
-            results = await asyncio.to_thread(resolve_batch, body.symbols, lookup)
+            results = await asyncio.to_thread(resolve_batch, body.symbols, lookup, max_workers=6)
         except (ValidationError, ValueError):
             raise HTTPException(422, 'Provide between 1 and 50 valid list entries') from None
         return {'results': results}

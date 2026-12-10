@@ -61,78 +61,111 @@ export interface SwingChartPalette {
   cyan: string;
   purple: string;
   riskFill: string;
+  riskStroke: string;
   rewardFill: string;
+  rewardStroke: string;
   antiChaseFill: string;
   supportFill: string;
   resistanceFill: string;
   flagFill: string;
   vpfrFill: string;
+  vpfrHvnFill: string;
   vpfrPocFill: string;
+  extBand: string;
+  nightBand: string;
+  vcpFill: string;
   pillText: string;
   badgeBg: string;
   costLine: string;
+  planTargetBg: string;
+  planEntryBg: string;
+  planEntryBorder: string;
+  planStopBg: string;
+  plan2rBg: string;
 }
 
 export const SWING_CHART_PALETTES: Record<Theme, SwingChartPalette> = {
   dark: {
-    background: '#131722',
-    surface: '#1E222D',
-    text: '#95A2B8',
-    textStrong: '#E1E6EF',
-    grid: '#232938',
-    border: '#323B4E',
-    up: '#26A69A',
-    down: '#EF5350',
-    volUp: 'rgba(38, 166, 154, 0.42)',
-    volDown: 'rgba(239, 83, 80, 0.42)',
-    volBreakout: 'rgba(38, 166, 154, 0.92)',
-    volDry: 'rgba(176, 149, 237, 0.78)',
-    blue: '#2962FF',
-    blueGlow: 'rgba(41, 98, 255, 0.32)',
-    gold: '#E6AD54',
-    cyan: '#4DD0E1',
-    purple: '#B388FF',
-    riskFill: 'rgba(239, 83, 80, 0.14)',
-    rewardFill: 'rgba(38, 166, 154, 0.15)',
-    antiChaseFill: 'rgba(230, 173, 84, 0.12)',
-    supportFill: 'rgba(38, 166, 154, 0.12)',
-    resistanceFill: 'rgba(239, 83, 80, 0.12)',
-    flagFill: 'rgba(41, 98, 255, 0.12)',
-    vpfrFill: 'rgba(121, 170, 255, 0.17)',
-    vpfrPocFill: 'rgba(230, 173, 84, 0.36)',
-    pillText: '#FFFFFF',
-    badgeBg: '#1E222D',
-    costLine: '#4DD0E1',
+    background: '#141923',
+    surface: '#1b2230',
+    text: '#94a3b8',
+    textStrong: '#e5eaf3',
+    grid: '#1f2737',
+    border: '#2a3447',
+    up: '#10b981',
+    down: '#ef4444',
+    volUp: 'rgba(16, 185, 129, 0.36)',
+    volDown: 'rgba(239, 68, 68, 0.36)',
+    volBreakout: 'rgba(16, 185, 129, 0.88)',
+    volDry: 'rgba(167, 139, 250, 0.72)',
+    blue: '#3b82f6',
+    blueGlow: 'rgba(59, 130, 246, 0.34)',
+    gold: '#f59e0b',
+    cyan: '#22d3ee',
+    purple: '#a78bfa',
+    riskFill: 'rgba(239, 68, 68, 0.16)',
+    riskStroke: 'rgba(239, 68, 68, 0.62)',
+    rewardFill: 'rgba(16, 185, 129, 0.16)',
+    rewardStroke: 'rgba(16, 185, 129, 0.62)',
+    antiChaseFill: 'rgba(245, 158, 11, 0.10)',
+    supportFill: 'rgba(16, 185, 129, 0.11)',
+    resistanceFill: 'rgba(239, 68, 68, 0.11)',
+    flagFill: 'rgba(59, 130, 246, 0.12)',
+    vpfrFill: 'rgba(56, 189, 248, 0.18)',
+    vpfrHvnFill: 'rgba(34, 211, 238, 0.28)',
+    vpfrPocFill: 'rgba(245, 158, 11, 0.42)',
+    extBand: 'rgba(59, 130, 246, 0.065)',
+    nightBand: 'rgba(99, 102, 241, 0.085)',
+    vcpFill: 'rgba(245, 158, 11, 0.06)',
+    pillText: '#ffffff',
+    badgeBg: '#0f172a',
+    costLine: '#22d3ee',
+    planTargetBg: '#047857',
+    planEntryBg: '#1f2937',
+    planEntryBorder: '#60a5fa',
+    planStopBg: '#b91c1c',
+    plan2rBg: '#065f46',
   },
   light: {
-    background: '#FFFFFF',
-    surface: '#F8FAFC',
-    text: '#516276',
-    textStrong: '#152235',
-    grid: '#E8EDF4',
-    border: '#D1DAE6',
-    up: '#089981',
-    down: '#F23645',
-    volUp: 'rgba(8, 153, 129, 0.38)',
-    volDown: 'rgba(242, 54, 69, 0.38)',
-    volBreakout: 'rgba(8, 153, 129, 0.90)',
-    volDry: 'rgba(121, 80, 189, 0.72)',
-    blue: '#2962FF',
-    blueGlow: 'rgba(41, 98, 255, 0.24)',
-    gold: '#A16207',
-    cyan: '#007A8D',
-    purple: '#7950BD',
-    riskFill: 'rgba(242, 54, 69, 0.10)',
-    rewardFill: 'rgba(8, 153, 129, 0.11)',
-    antiChaseFill: 'rgba(161, 98, 7, 0.10)',
-    supportFill: 'rgba(8, 153, 129, 0.10)',
-    resistanceFill: 'rgba(242, 54, 69, 0.10)',
-    flagFill: 'rgba(41, 98, 255, 0.09)',
-    vpfrFill: 'rgba(40, 91, 166, 0.14)',
-    vpfrPocFill: 'rgba(161, 98, 7, 0.30)',
-    pillText: '#FFFFFF',
-    badgeBg: '#F8FAFC',
-    costLine: '#007A8D',
+    background: '#ffffff',
+    surface: '#f8fafc',
+    text: '#475569',
+    textStrong: '#0f172a',
+    grid: '#e2e8f0',
+    border: '#cbd5e1',
+    up: '#059669',
+    down: '#dc2626',
+    volUp: 'rgba(5, 150, 105, 0.32)',
+    volDown: 'rgba(220, 38, 38, 0.32)',
+    volBreakout: 'rgba(5, 150, 105, 0.86)',
+    volDry: 'rgba(124, 58, 237, 0.68)',
+    blue: '#2563eb',
+    blueGlow: 'rgba(37, 99, 235, 0.26)',
+    gold: '#b45309',
+    cyan: '#0284c7',
+    purple: '#7c3aed',
+    riskFill: 'rgba(239, 68, 68, 0.16)',
+    riskStroke: 'rgba(220, 38, 38, 0.60)',
+    rewardFill: 'rgba(16, 185, 129, 0.16)',
+    rewardStroke: 'rgba(5, 150, 105, 0.60)',
+    antiChaseFill: 'rgba(180, 83, 9, 0.09)',
+    supportFill: 'rgba(5, 150, 105, 0.10)',
+    resistanceFill: 'rgba(220, 38, 38, 0.10)',
+    flagFill: 'rgba(37, 99, 235, 0.09)',
+    vpfrFill: 'rgba(37, 99, 235, 0.14)',
+    vpfrHvnFill: 'rgba(2, 132, 199, 0.24)',
+    vpfrPocFill: 'rgba(217, 119, 6, 0.36)',
+    extBand: 'rgba(37, 99, 235, 0.05)',
+    nightBand: 'rgba(99, 102, 241, 0.065)',
+    vcpFill: 'rgba(180, 83, 9, 0.055)',
+    pillText: '#ffffff',
+    badgeBg: '#ffffff',
+    costLine: '#0284c7',
+    planTargetBg: '#059669',
+    planEntryBg: '#1e293b',
+    planEntryBorder: '#2563eb',
+    planStopBg: '#dc2626',
+    plan2rBg: '#047857',
   },
 };
 
@@ -151,6 +184,128 @@ function volumeProfile(overlays: ChartOverlays | null): RollingVolumeBucket[] {
   return overlays?.rolling_volume_profile?.length
     ? overlays.rolling_volume_profile
     : overlays?.volume_profile ?? [];
+}
+
+export function computeVisibleVolumeProfile(
+  bars: readonly ChartBar[],
+  startIdx: number,
+  endIdx: number,
+  binCount = 36,
+): RollingVolumeBucket[] {
+  const count = Math.max(1, Math.floor(Number.isFinite(binCount) ? binCount : 36));
+  if (bars.length === 0 || !Number.isFinite(startIdx) || !Number.isFinite(endIdx)) return [];
+  const from = Math.max(0, Math.floor(startIdx));
+  const to = Math.min(bars.length - 1, Math.ceil(endIdx));
+  if (to < from) return [];
+
+  let minLow = Infinity;
+  let maxHigh = -Infinity;
+  let realVolSum = 0;
+  let validBars = 0;
+
+  for (let i = from; i <= to; i++) {
+    const bar = bars[i];
+    const rawLo = parseFiniteDecimal(bar.low);
+    const rawHi = parseFiniteDecimal(bar.high);
+    if (rawLo === null || rawHi === null) continue;
+    const lo = Math.min(rawLo, rawHi);
+    const hi = Math.max(rawLo, rawHi);
+    if (lo < minLow) minLow = lo;
+    if (hi > maxHigh) maxHigh = hi;
+    const vol = parseFiniteDecimal(bar.volume);
+    if (vol !== null && vol > 0) realVolSum += vol;
+    validBars++;
+  }
+
+  if (validBars === 0 || !Number.isFinite(minLow) || !Number.isFinite(maxHigh)) {
+    return [];
+  }
+
+  const hasRealVol = realVolSum > 0;
+  const totalVol = hasRealVol ? Math.round(realVolSum) : validBars;
+
+  if (maxHigh - minLow < 1e-6) {
+    return [
+      {
+        price_low: (minLow - 0.01).toFixed(4),
+        price_high: (maxHigh + 0.01).toFixed(4),
+        volume: String(totalVol),
+        volume_share: '1.000000',
+        is_poc: true,
+        zone_type: 'hvn',
+        bin_count: 1,
+      },
+    ];
+  }
+
+  const bins = new Float64Array(count);
+  const step = (maxHigh - minLow) / count;
+
+  for (let i = from; i <= to; i++) {
+    const bar = bars[i];
+    const rawLo = parseFiniteDecimal(bar.low);
+    const rawHi = parseFiniteDecimal(bar.high);
+    if (rawLo === null || rawHi === null) continue;
+    const lo = Math.min(rawLo, rawHi);
+    const hi = Math.max(rawLo, rawHi);
+    const w = hasRealVol ? Math.max(0, parseFiniteDecimal(bar.volume) ?? 0) : 1;
+    if (w <= 0) continue;
+
+    const bStart = Math.max(0, Math.min(count - 1, Math.floor((lo - minLow) / step)));
+    const bEnd = Math.max(0, Math.min(count - 1, Math.floor((hi - minLow) / step)));
+
+    if (hi <= lo || bStart === bEnd) {
+      bins[bStart] += w;
+      continue;
+    }
+
+    const barSpan = hi - lo;
+    for (let b = bStart; b <= bEnd; b++) {
+      const binLo = minLow + b * step;
+      const binHi = b === count - 1 ? maxHigh : minLow + (b + 1) * step;
+      const overlap = Math.min(hi, binHi) - Math.max(lo, binLo);
+      if (overlap > 0) {
+        bins[b] += w * (overlap / barSpan);
+      }
+    }
+  }
+
+  let pocIdx = 0;
+  let maxBinVol = -1;
+  let sumBins = 0;
+  for (let b = 0; b < count; b++) {
+    const v = bins[b];
+    sumBins += v;
+    if (v > maxBinVol) {
+      maxBinVol = v;
+      pocIdx = b;
+    }
+  }
+  if (!(sumBins > 0) || !(maxBinVol > 0)) return [];
+
+  const buckets: RollingVolumeBucket[] = [];
+  for (let b = 0; b < count; b++) {
+    const binVol = bins[b];
+    const lowEdge = minLow + b * step;
+    const highEdge = b === count - 1 ? maxHigh : minLow + (b + 1) * step;
+    const isPoc = b === pocIdx;
+    const zoneType: RollingVolumeBucket['zone_type'] =
+      isPoc || binVol >= maxBinVol * 0.7
+        ? 'hvn'
+        : binVol <= maxBinVol * 0.25
+          ? 'lvn'
+          : 'neutral';
+    buckets.push({
+      price_low: lowEdge.toFixed(4),
+      price_high: highEdge.toFixed(4),
+      volume: binVol.toFixed(0),
+      volume_share: (binVol / sumBins).toFixed(6),
+      is_poc: isPoc,
+      zone_type: zoneType,
+      bin_count: count,
+    });
+  }
+  return buckets;
 }
 
 export function tradingDay(bar: ChartBar): Day {
@@ -185,8 +340,43 @@ function fmtPrice(value: number): string {
 interface PricePill {
   text: string;
   price: number;
-  color: string;
+  bg: string;
+  border: string | null;
+  fg: string;
+  anchor: 'above' | 'below';
   companion?: string;
+}
+
+interface PlacedRect {
+  x1: number;
+  x2: number;
+  y1: number;
+  y2: number;
+}
+
+function rectsOverlap(a: PlacedRect, b: PlacedRect, pad = 2): boolean {
+  return a.x1 < b.x2 + pad && a.x2 + pad > b.x1 && a.y1 < b.y2 + pad && a.y2 + pad > b.y1;
+}
+
+function fmtSignedPct(value: number): string {
+  return `${value >= 0 ? '+' : ''}${value.toFixed(1)}%`;
+}
+
+function twoRPrice(plan: TradePlanOverride): number | null {
+  const price = plan.entry + 2 * (plan.entry - plan.stop);
+  return price < plan.target - 0.01 ? price : null;
+}
+
+export type ChartLang = 'zh-TW' | 'en';
+
+function detectPrimitiveLang(): ChartLang {
+  return typeof document !== 'undefined' && document.documentElement.dataset.lang === 'en'
+    ? 'en'
+    : 'zh-TW';
+}
+
+function defaultPrimitiveMsg(zh: string, en: string): string {
+  return detectPrimitiveLang() === 'en' ? en : zh;
 }
 
 interface InteractionOverlay {
@@ -199,8 +389,9 @@ interface InteractionOverlay {
   msg: (zh: string, en: string) => string;
 }
 
-const PILL_HEIGHT = 18;
-const PILL_FONT = '600 12px Inter, "Segoe UI", sans-serif';
+const PILL_HEIGHT = 20;
+const PILL_GAP = 3;
+const PILL_FONT = '600 12px Inter, "Segoe UI", "Microsoft JhengHei", sans-serif';
 
 function drawPill(
   ctx: CanvasRenderingContext2D,
@@ -208,21 +399,25 @@ function drawPill(
   top: number,
   width: number,
   text: string,
-  color: string,
+  fg: string,
   background: string,
+  border: string | null = fg,
+  radius = 4,
 ) {
   ctx.font = PILL_FONT;
   ctx.fillStyle = background;
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.roundRect(left, top, width, PILL_HEIGHT, PILL_HEIGHT / 2);
+  ctx.roundRect(left, top, width, PILL_HEIGHT, radius);
   ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = color;
+  if (border) {
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+  ctx.fillStyle = fg;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, left + width / 2, top + PILL_HEIGHT / 2, Math.max(1, width - 10));
+  ctx.fillText(text, left + width / 2, top + PILL_HEIGHT / 2 + 0.5, Math.max(1, width - 10));
 }
 
 class FixedAxisView implements ISeriesPrimitiveAxisView {
@@ -270,6 +465,7 @@ class OverlayPaneView implements IPrimitivePaneView {
 export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
   private attachedParam: SeriesAttachedParameter<Time> | null = null;
   private data: ChartAnnotationsResponse | null = null;
+  private dailyReference: ChartAnnotationsResponse | null = null;
   private bars: readonly ChartBar[] = [];
   private interaction: InteractionOverlay = {
     planOverride: null,
@@ -278,18 +474,31 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
     aiDrawings: [],
     activeLevel: null,
     measurement: null,
-    msg: (zh) => zh,
+    msg: defaultPrimitiveMsg,
   };
   private options: OverlayLayerOptions = { ...DEFAULT_OVERLAY_OPTIONS };
   private theme: Theme = 'dark';
+  private lang: ChartLang = detectPrimitiveLang();
   private position: PositionCostOverlay | null = null;
   private dragScalePlan: TradePlanOverride | null = null;
+  private barsRef: readonly ChartBar[] | null = null;
+  private fromIdx = -1;
+  private toIdx = -1;
+  private cachedBinCount = 0;
+  private tailClose = '';
+  private tailVol: Num = null;
+  private buckets: RollingVolumeBucket[] = [];
   private readonly views: readonly IPrimitivePaneView[];
   private axisViews: readonly ISeriesPrimitiveAxisView[] = [];
 
-  constructor(theme: Theme = 'dark', options: OverlayLayerOptions = DEFAULT_OVERLAY_OPTIONS) {
+  constructor(
+    theme: Theme = 'dark',
+    options: OverlayLayerOptions = DEFAULT_OVERLAY_OPTIONS,
+    lang: ChartLang = detectPrimitiveLang(),
+  ) {
     this.theme = theme;
     this.options = { ...options };
+    this.lang = lang;
     this.views = [
       new OverlayPaneView(this, 'underlay'),
       new OverlayPaneView(this, 'foreground'),
@@ -304,11 +513,20 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
   detached(): void {
     this.attachedParam = null;
     this.axisViews = [];
+    this.barsRef = null;
+    this.buckets = [];
   }
 
-  setData(data: ChartAnnotationsResponse | null, bars: readonly ChartBar[]): void {
+  setData(
+    data: ChartAnnotationsResponse | null,
+    bars: readonly ChartBar[],
+    dailyReference: ChartAnnotationsResponse | null = null,
+  ): void {
     this.data = data;
+    this.dailyReference = dailyReference;
     this.bars = bars;
+    this.barsRef = null;
+    this.buckets = [];
     this.updateAllViews();
     this.attachedParam?.requestUpdate();
   }
@@ -326,6 +544,17 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
     this.attachedParam?.requestUpdate();
   }
 
+  setLang(lang: ChartLang): void {
+    if (this.lang === lang) return;
+    this.lang = lang;
+    this.interaction = {
+      ...this.interaction,
+      msg: (zh, en) => (lang === 'en' ? en : zh),
+    };
+    this.updateAllViews();
+    this.attachedParam?.requestUpdate();
+  }
+
   setPosition(position: PositionCostOverlay | null): void {
     this.position = position;
     this.updateAllViews();
@@ -335,16 +564,107 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
   setInteraction(next: Partial<InteractionOverlay>): void {
     if ('activeLevel' in next) this.dragScalePlan = next.activeLevel ? this.getPlan() : null;
     this.interaction = { ...this.interaction, ...next };
+    this.updateAllViews();
     this.attachedParam?.requestUpdate();
+  }
+
+  private isIntradayBars(): boolean {
+    return this.bars.length > 0 && 'session_tag' in this.bars[0];
+  }
+
+  private getCachedVisibleProfile(fromIdx: number, toIdx: number, binCount: number): RollingVolumeBucket[] {
+    if (!this.bars.length || toIdx < fromIdx) return [];
+    const lastBar = this.bars[this.bars.length - 1];
+    const nextTailClose = lastBar.close;
+    const nextTailVol = lastBar.volume;
+    if (
+      this.barsRef === this.bars &&
+      this.fromIdx === fromIdx &&
+      this.toIdx === toIdx &&
+      this.cachedBinCount === binCount &&
+      this.tailClose === nextTailClose &&
+      this.tailVol === nextTailVol
+    ) {
+      return this.buckets;
+    }
+    const computed = computeVisibleVolumeProfile(this.bars, fromIdx, toIdx, binCount);
+    this.barsRef = this.bars;
+    this.fromIdx = fromIdx;
+    this.toIdx = toIdx;
+    this.cachedBinCount = binCount;
+    this.tailClose = nextTailClose;
+    this.tailVol = nextTailVol;
+    this.buckets = computed;
+    return computed;
+  }
+
+  private activeVolumeProfile(): RollingVolumeBucket[] {
+    if (!this.bars.length) return [];
+    const lastIdx = this.bars.length - 1;
+    if (this.isIntradayBars()) {
+      const visible = this.attachedParam?.chart.timeScale().getVisibleLogicalRange() ?? null;
+      const from = visible ? Math.max(0, Math.min(lastIdx, Math.floor(visible.from))) : 0;
+      const to = visible ? Math.max(from, Math.min(lastIdx, Math.ceil(visible.to))) : lastIdx;
+      return this.getCachedVisibleProfile(from, to, 36);
+    }
+    const supplied = volumeProfile(this.effectiveOverlays());
+    if (supplied.length > 0) return supplied;
+    return this.getCachedVisibleProfile(0, lastIdx, 30);
+  }
+
+  notifyViewportChange(): void {
+    this.updateAllViews();
+    this.attachedParam?.requestUpdate();
+  }
+
+  private effectiveActive() {
+    const own = this.data?.active_structure;
+    const ref = this.dailyReference?.active_structure;
+    if (!own) return ref ?? null;
+    if (!ref) return own;
+    return {
+      ...own,
+      jlaw: own.jlaw ?? ref.jlaw,
+      qullamaggie: own.qullamaggie ?? ref.qullamaggie,
+      donchian_atr: own.donchian_atr ?? ref.donchian_atr,
+      rsi2_pullback: own.rsi2_pullback ?? ref.rsi2_pullback,
+    };
+  }
+
+  private effectiveOverlays(): ChartOverlays | null {
+    const own = hasChartOverlays(this.data?.overlays) ? this.data.overlays : null;
+    const ref = hasChartOverlays(this.dailyReference?.overlays) ? this.dailyReference.overlays : null;
+    if (!own) return ref;
+    if (!ref) return own;
+    const ownBuckets = volumeProfile(own);
+    return {
+      ...own,
+      markers: own.markers.length > 0 ? own.markers : ref.markers,
+      volume_profile: ownBuckets.length > 0 ? own.volume_profile : ref.volume_profile,
+      rolling_volume_profile:
+        (own.rolling_volume_profile?.length ?? 0) > 0
+          ? own.rolling_volume_profile
+          : ref.rolling_volume_profile,
+    };
   }
 
   getPlan(): TradePlanOverride | null {
     if (!this.options.rr || this.data?.lens === 'none') return null;
     const override = this.interaction.planOverride;
-    const suggested = this.data?.active_structure?.jlaw?.risk_reward;
-    const entry = override?.entry ?? parseFiniteDecimal(suggested?.entry);
-    const stop = override?.stop ?? parseFiniteDecimal(suggested?.stop);
-    const target = override?.target ?? parseFiniteDecimal(suggested?.target);
+    const jlaw = this.effectiveActive()?.jlaw;
+    const suggested = jlaw?.risk_reward;
+    let entry = override?.entry ?? parseFiniteDecimal(suggested?.entry);
+    let stop = override?.stop ?? parseFiniteDecimal(suggested?.stop);
+    let target = override?.target ?? parseFiniteDecimal(suggested?.target);
+    if ((entry === null || stop === null || target === null) && jlaw) {
+      const pivot = parseFiniteDecimal(jlaw.pivot);
+      const hardStop = parseFiniteDecimal(jlaw.hard_stop);
+      if (pivot !== null && hardStop !== null && pivot > hardStop && hardStop > 0) {
+        entry ??= pivot;
+        stop ??= hardStop;
+        target ??= Number((pivot + 3 * (pivot - hardStop)).toFixed(2));
+      }
+    }
     if (entry === null || stop === null || target === null) return null;
     if (![entry, stop, target].every(Number.isFinite) || !(target > entry && entry > stop && stop > 0)) {
       return null;
@@ -355,7 +675,23 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
   autoscaleInfo(_startLogical: number, endLogical: number): AutoscaleInfo | null {
     if (!this.bars.length || endLogical < this.bars.length - 30) return null;
     const plan = this.dragScalePlan ?? this.getPlan();
-    return plan ? { priceRange: { minValue: plan.stop, maxValue: plan.target } } : null;
+    if (!plan) return null;
+    // On intraday charts, keep candlesticks legible unless actively dragging or plan fits near bar range.
+    if (this.isIntradayBars() && !this.dragScalePlan) {
+      let minBar = Infinity;
+      let maxBar = -Infinity;
+      const start = Math.max(0, this.bars.length - 60);
+      for (let i = start; i < this.bars.length; i++) {
+        const lo = Number(this.bars[i].low);
+        const hi = Number(this.bars[i].high);
+        if (lo < minBar) minBar = lo;
+        if (hi > maxBar) maxBar = hi;
+      }
+      const barSpan = Math.max(0.5, maxBar - minBar);
+      const planSpan = plan.target - plan.stop;
+      if (planSpan > barSpan * 3.5) return null;
+    }
+    return { priceRange: { minValue: plan.stop, maxValue: plan.target } };
   }
 
   paneViews(): readonly IPrimitivePaneView[] {
@@ -389,24 +725,41 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
     return coord !== null && Number.isFinite(coord) ? coord : null;
   }
 
+  private planBounds(width: number): { left: number; right: number } {
+    const lastIdx = this.bars.length - 1;
+    const lastX = this.xOfIndex(lastIdx) ?? width - 36;
+    const right = width - 6;
+    const minBoxW = Math.min(96, Math.max(64, width * 0.14));
+    const maxBoxW = Math.min(186, Math.max(minBoxW, width * 0.24));
+    const preferredLeft = lastX + 8;
+    const left = Math.max(
+      8,
+      Math.min(
+        Math.max(preferredLeft, right - maxBoxW),
+        right - minBoxW,
+      ),
+    );
+    return { left, right };
+  }
+
   private buildAxisViews(): readonly ISeriesPrimitiveAxisView[] {
     const param = this.attachedParam;
     if (!param || !this.bars.length) return [];
     const palette = this.palette();
-    const candidates: PricePill[] = [];
+    const candidates: Array<{ text: string; price: number; color: string }> = [];
     const { msg, activeLevel } = this.interaction;
     const plan = this.getPlan();
     if (activeLevel && plan) {
       candidates.push({ text: fmtPrice(plan[activeLevel]), price: plan[activeLevel], color: this.planColor(activeLevel) });
     }
-    const anchoredCost = this.options.avwap ? parseFiniteDecimal(this.data?.active_structure?.jlaw?.anchored_vwap) : null;
+    const jlaw = this.effectiveActive()?.jlaw ?? null;
+    const anchoredCost = this.options.avwap ? parseFiniteDecimal(jlaw?.anchored_vwap) : null;
     const cost = this.position?.entryPrice ?? anchoredCost;
     if (cost !== null) {
       const label = this.position ? msg('成本', 'Cost') : 'AVWAP';
       candidates.push({ text: `${label} ${fmtPrice(cost)}`, price: cost, color: palette.costLine });
     }
-    const overlays = hasChartOverlays(this.data?.overlays) ? this.data.overlays : null;
-    const poc = this.options.vpfr ? volumeProfile(overlays).find((bucket) => bucket.is_poc) : undefined;
+    const poc = this.options.vpfr ? this.activeVolumeProfile().find((bucket) => bucket.is_poc) : undefined;
     const low = parseFiniteDecimal(poc?.price_low);
     const high = parseFiniteDecimal(poc?.price_high);
     if (low !== null && high !== null) {
@@ -427,8 +780,8 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
   }
 
   private planColor(level: PlanLevel): string {
-    const { cyan, down, up } = this.palette();
-    return level === 'entry' ? cyan : level === 'stop' ? down : up;
+    const { blue, down, up } = this.palette();
+    return level === 'entry' ? blue : level === 'stop' ? down : up;
   }
 
   private drawPricePills(
@@ -436,32 +789,42 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
     width: number,
     height: number,
     pills: PricePill[],
+    placed: PlacedRect[],
   ) {
-    const placed: Array<{ left: number; right: number; y: number }> = [];
-    for (const { text, price, color, companion } of pills) {
+    for (const { text, price, bg, border, fg, anchor, companion } of pills) {
       const y = this.yOfPrice(price);
-      if (y === null || y < 0 || y >= height || width < 16) continue;
+      if (y === null || y < 2 || y > height - 2 || width < 24) continue;
       ctx.font = PILL_FONT;
-      const companionWidth = companion ? ctx.measureText(companion).width + 12 : 0;
-      const pillWidth = Math.min(ctx.measureText(text).width + 12, width - 12);
-      const showCompanion = companionWidth > 0 && companionWidth + pillWidth + 4 <= width - 12;
-      const totalWidth = pillWidth + (showCompanion ? companionWidth + 4 : 0);
-      let right = width - 6;
-      while (right - totalWidth >= 4) {
-        const other = placed.find((pill) =>
-          Math.abs(y - pill.y) < PILL_HEIGHT && right > pill.left && right - totalWidth < pill.right,
-        );
-        if (!other) break;
-        right = other.left - 5;
+      const companionWidth = companion ? Math.ceil(ctx.measureText(companion).width) + 14 : 0;
+      const pillWidth = Math.min(Math.ceil(ctx.measureText(text).width) + 14, width - 16);
+      const showCompanion = companionWidth > 0 && companionWidth + pillWidth + 6 <= width - 16;
+      const totalWidth = pillWidth + (showCompanion ? companionWidth + 6 : 0);
+
+      // Anchor strictly above or below the price line (with PILL_GAP clearance) so the pill NEVER covers its own line.
+      let top = anchor === 'above' ? y - PILL_HEIGHT - PILL_GAP : y + PILL_GAP;
+      if (top < 2) top = y + PILL_GAP;
+      if (top + PILL_HEIGHT > height - 2) top = y - PILL_HEIGHT - PILL_GAP;
+      if (top < 2 || top + PILL_HEIGHT > height - 2) continue;
+
+      let right = width - 8;
+      let fits = false;
+      while (right - totalWidth >= 8) {
+        const box: PlacedRect = { x1: right - totalWidth, x2: right, y1: top, y2: top + PILL_HEIGHT };
+        const hit = placed.find((other) => rectsOverlap(box, other, 4));
+        if (!hit) {
+          fits = true;
+          break;
+        }
+        right = hit.x1 - 6;
       }
+      if (!fits) continue;
+
       const left = right - totalWidth;
-      if (left < 4) continue;
-      const top = y - PILL_HEIGHT / 2;
       if (showCompanion && companion) {
-        drawPill(ctx, left, top, companionWidth, companion, color, this.palette().badgeBg);
+        drawPill(ctx, left, top, companionWidth, companion, fg, bg, border, 4);
       }
-      drawPill(ctx, right - pillWidth, top, pillWidth, text, color, this.palette().badgeBg);
-      placed.push({ left, right, y });
+      drawPill(ctx, right - pillWidth, top, pillWidth, text, fg, bg, border, 4);
+      placed.push({ x1: left, x2: right, y1: top, y2: top + PILL_HEIGHT });
     }
   }
 
@@ -489,15 +852,15 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
     ctx.strokeRect(left, top, boxWidth, boxHeight);
     const change = end.price - start.price;
     const sign = change >= 0 ? '+' : '-';
-    const percent = Math.abs(change / start.price * 100).toFixed(1);
+    const percent = Math.abs((change / start.price) * 100).toFixed(1);
     const unit = this.interaction.msg(`${count} 根 K 線`, `${count} ${count === 1 ? 'bar' : 'bars'}`);
     const copy = `${sign}${percent}% (${sign}$${fmtPrice(Math.abs(change))}) · ${unit}`;
     ctx.font = PILL_FONT;
-    const pillWidth = Math.min(ctx.measureText(copy).width + 12, width - 8);
+    const pillWidth = Math.min(Math.ceil(ctx.measureText(copy).width) + 14, width - 8);
     if (pillWidth <= 0 || height < PILL_HEIGHT + 8) return;
     const pillLeft = Math.max(4, Math.min(width - pillWidth - 4, left + (boxWidth - pillWidth) / 2));
     const pillTop = Math.max(4, Math.min(height - PILL_HEIGHT - 4, top - PILL_HEIGHT - 5));
-    drawPill(ctx, pillLeft, pillTop, pillWidth, copy, palette.blue, palette.badgeBg);
+    drawPill(ctx, pillLeft, pillTop, pillWidth, copy, palette.blue, palette.badgeBg, palette.blue, 4);
   }
 
   drawUnderlay(target: CanvasRenderingTarget2D): void {
@@ -507,10 +870,10 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
     if (!bars.length) return;
 
     const palette = this.palette();
-    const active = data.active_structure;
+    const active = this.effectiveActive();
     const jlaw = active?.jlaw ?? null;
-    const overlays = hasChartOverlays(data.overlays) ? data.overlays : null;
     const { msg } = this.interaction;
+    const isIntraday = this.isIntradayBars();
 
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       const width = mediaSize.width;
@@ -518,18 +881,71 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
       if (width <= 0 || height <= 0) return;
 
       const lastIdx = bars.length - 1;
-      const lastBarX = this.xOfIndex(lastIdx) ?? width - 12;
-      const rightEdge = Math.min(width, Math.max(lastBarX + 8, width - 4));
+      const lastBarX = this.xOfIndex(lastIdx) ?? width - 24;
+      const rightEdge = width - 2;
 
       ctx.save();
 
-      // 1. Subtle Right-Edge 24-Bucket VPFR
-      const buckets = this.options.vpfr ? volumeProfile(overlays) : [];
+      // 0a. Intraday Extended-Hours / Overnight Shading Bands (Demo v3.4)
+      if (isIntraday && this.attachedParam) {
+        const timeScale = this.attachedParam.chart.timeScale();
+        const visible = timeScale.getVisibleLogicalRange();
+        if (visible) {
+          const halfBar = timeScale.options().barSpacing / 2;
+          const end = Math.min(bars.length, Math.ceil(visible.to) + 1);
+          for (let i = Math.max(0, Math.floor(visible.from)); i < end;) {
+            const bar = bars[i];
+            const session = 'session_tag' in bar ? bar.session_tag : 'rth';
+            const start = i++;
+            while (i < end && ('session_tag' in bars[i] ? (bars[i] as IntradayCandle).session_tag : 'rth') === session) {
+              i++;
+            }
+            if (session === 'rth') continue;
+            const xStart = this.xOfIndex(start);
+            const xEnd = this.xOfIndex(i - 1);
+            if (xStart === null || xEnd === null) continue;
+            const left = Math.max(0, xStart - halfBar);
+            const right = Math.min(width, xEnd + halfBar);
+            if (right <= left) continue;
+            ctx.fillStyle = session === 'overnight' ? palette.nightBand : palette.extBand;
+            ctx.beginPath();
+            ctx.roundRect(left, 0, right - left, height, 4);
+            ctx.fill();
+          }
+        }
+      }
+
+      // 0b. Subtle VCP Contraction Bowl Fill (Demo v3.4)
+      if (this.options.patterns && jlaw && jlaw.vcp.legs.length > 0) {
+        ctx.fillStyle = palette.vcpFill;
+        for (const leg of jlaw.vcp.legs) {
+          const iHi = findBarIndex(bars, leg.high.day);
+          const iLo = findBarIndex(bars, leg.low.day);
+          if (iHi < 0 || iLo < iHi) continue;
+          const x1 = this.xOfIndex(iHi);
+          const x2 = this.xOfIndex(iLo);
+          const y1 = this.yOfPrice(parseFiniteDecimal(leg.high.price));
+          const y2 = this.yOfPrice(parseFiniteDecimal(leg.low.price));
+          if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
+          const left = iHi === iLo ? x1 - 7 : x1;
+          const right = iHi === iLo ? x2 + 7 : x2;
+          const bowl = Math.min(height - 26, Math.max(y1, y2) + 18);
+          ctx.beginPath();
+          ctx.moveTo(left, y1);
+          ctx.quadraticCurveTo((left + right) / 2, bowl + 10, right, y2);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      // 1. Right-Margin Rounded Volume Profile (HVN + POC, Demo v3.4)
+      const buckets = this.options.vpfr ? this.activeVolumeProfile() : [];
       if (buckets.length > 0) {
         const shares = buckets.map((b) => parseFiniteDecimal(b.volume_share) ?? 0);
         const maxShare = Math.max(...shares, 0);
         if (maxShare > 0) {
-          const maxBarW = Math.min(112, width * 0.24);
+          const maxBarW = Math.min(118, width * 0.24);
+          let pocPrice: number | null = null;
           buckets.forEach((bucket, idx) => {
             const share = shares[idx];
             if (share <= 0) return;
@@ -540,34 +956,44 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
             if (yTop === null || yBottom === null) return;
             const barW = Math.max(2, (share / maxShare) * maxBarW);
             const yStart = Math.min(yTop, yBottom);
-            const barH = Math.max(1.5, Math.abs(yBottom - yTop) - 1);
-            ctx.fillStyle = bucket.is_poc ? palette.vpfrPocFill :
-              bucket.zone_type === 'hvn' ? palette.blueGlow :
-                bucket.zone_type === 'lvn' ? palette.flagFill : palette.vpfrFill;
-            ctx.fillRect(width - barW, yStart, barW, barH);
-            if (bucket.is_poc) {
+            const barH = Math.max(1.5, Math.abs(yBottom - yTop) - 0.8);
+            ctx.fillStyle = bucket.is_poc
+              ? palette.vpfrPocFill
+              : bucket.zone_type === 'hvn'
+                ? palette.vpfrHvnFill
+                : bucket.zone_type === 'lvn'
+                  ? palette.flagFill
+                  : palette.vpfrFill;
+            ctx.beginPath();
+            ctx.roundRect(width - barW, yStart, barW, barH, [4, 0, 0, 4]);
+            ctx.fill();
+            if (bucket.is_poc && low !== null && high !== null) {
+              pocPrice = (low + high) / 2;
+            }
+          });
+          if (pocPrice !== null) {
+            const yPoc = this.yOfPrice(pocPrice);
+            if (yPoc !== null && yPoc >= 4 && yPoc <= height - 4) {
+              const pocLeft = Math.max(12, width * 0.28);
               ctx.strokeStyle = palette.gold;
-              ctx.lineWidth = 1;
-              ctx.setLineDash([3, 3]);
+              ctx.lineWidth = 1.4;
+              ctx.setLineDash([5, 4]);
               ctx.beginPath();
-              const yPoc = this.yOfPrice(low !== null && high !== null ? (low + high) / 2 : null);
-              if (yPoc !== null) {
-                ctx.moveTo(width - barW, yPoc);
-                ctx.lineTo(width, yPoc);
-              }
+              ctx.moveTo(pocLeft, yPoc);
+              ctx.lineTo(width, yPoc);
               ctx.stroke();
               ctx.setLineDash([]);
             }
-          });
+          }
         }
       }
 
-      // 2. Support & Resistance Zones + Pivot + +3% Anti-Chase Band
+      // 2. Support & Resistance Zones + Pivot + +3% Anti-Chase Band (Demo v3.4 rounded bands)
       if (this.options.zones && jlaw) {
         for (const zone of jlaw.zones) {
           const idx = findBarIndex(bars, zone.day, true);
-          const startX = Math.max(0, this.xOfIndex(idx) ?? 0);
-          const endX = Math.max(startX + 12, Math.min(width, lastBarX + 6));
+          const startX = isIntraday ? 0 : Math.max(0, this.xOfIndex(idx) ?? 0);
+          const endX = Math.max(startX + 16, rightEdge);
           const yHigh = this.yOfPrice(parseFiniteDecimal(zone.high));
           const yLow = this.yOfPrice(parseFiniteDecimal(zone.low));
           const yLevel = this.yOfPrice(parseFiniteDecimal(zone.price));
@@ -575,10 +1001,12 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
           const top = Math.min(yHigh, yLow);
           const bandH = Math.max(2, Math.abs(yLow - yHigh));
           ctx.fillStyle = zone.kind === 'support' ? palette.supportFill : palette.resistanceFill;
-          ctx.fillRect(startX, top, endX - startX, bandH);
+          ctx.beginPath();
+          ctx.roundRect(startX, top, endX - startX, bandH, 4);
+          ctx.fill();
           if (yLevel !== null) {
             ctx.strokeStyle = zone.kind === 'support' ? palette.up : palette.down;
-            ctx.lineWidth = 1;
+            ctx.lineWidth = 1.1;
             ctx.setLineDash([4, 4]);
             ctx.beginPath();
             ctx.moveTo(startX, yLevel);
@@ -593,20 +1021,18 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
         const yPivot = this.yOfPrice(pivot);
         const yAnti = this.yOfPrice(antiChase);
         if (yPivot !== null) {
-          const left = Math.max(0, lastBarX - Math.min(width * 0.45, 220));
-          if (yAnti !== null) {
+          const left = isIntraday ? 0 : Math.max(12, lastBarX - Math.min(width * 0.42, 220));
+          if (yAnti !== null && rightEdge > left) {
             const top = Math.min(yPivot, yAnti);
             const bandH = Math.max(2, Math.abs(yPivot - yAnti));
             ctx.fillStyle = palette.antiChaseFill;
-            ctx.fillRect(left, top, rightEdge - left, bandH);
-            ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
-            ctx.fillStyle = palette.gold;
-            ctx.textAlign = 'left';
-            ctx.fillText(msg('+3% 禁追高', '+3% Chase Limit'), left + 6, top + 13);
+            ctx.beginPath();
+            ctx.roundRect(left, top, rightEdge - left, bandH, 4);
+            ctx.fill();
           }
           ctx.strokeStyle = palette.blue;
-          ctx.lineWidth = 1.25;
-          ctx.setLineDash([5, 4]);
+          ctx.lineWidth = 1.3;
+          ctx.setLineDash([6, 4]);
           ctx.beginPath();
           ctx.moveTo(left, yPivot);
           ctx.lineTo(rightEdge, yPivot);
@@ -615,18 +1041,91 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
         }
       }
 
+      // 3. TradingView Long Position Risk-Reward Block (Demo v3.4: rounded boxes, borders, 2R line, handles)
       const plan = this.getPlan();
       if (plan) {
         const yEntry = this.yOfPrice(plan.entry);
         const yStop = this.yOfPrice(plan.stop);
         const yTarget = this.yOfPrice(plan.target);
-        if (yEntry !== null && yStop !== null && yTarget !== null) {
-          const boxWidth = Math.min(130, Math.max(64, width * 0.16));
-          const left = Math.max(8, Math.min(lastBarX - boxWidth * 0.45, width - boxWidth - 4));
+        if (yEntry !== null && yStop !== null && yTarget !== null && plan.entry > plan.stop) {
+          const { left: boxLeft, right: boxRight } = this.planBounds(width);
+          const boxW = Math.max(24, boxRight - boxLeft);
+
+          // Profit zone (top rounded)
           ctx.fillStyle = palette.rewardFill;
-          ctx.fillRect(left, yTarget, boxWidth, yEntry - yTarget);
+          ctx.beginPath();
+          ctx.roundRect(boxLeft, yTarget, boxW, Math.max(1, yEntry - yTarget), [6, 6, 0, 0]);
+          ctx.fill();
+          ctx.strokeStyle = palette.rewardStroke;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          // Risk zone (bottom rounded)
           ctx.fillStyle = palette.riskFill;
-          ctx.fillRect(left, yEntry, boxWidth, yStop - yEntry);
+          ctx.beginPath();
+          ctx.roundRect(boxLeft, yEntry, boxW, Math.max(1, yStop - yEntry), [0, 0, 6, 6]);
+          ctx.fill();
+          ctx.strokeStyle = palette.riskStroke;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          // 2R midpoint dashed line inside box
+          const p2r = twoRPrice(plan);
+          const y2r = this.yOfPrice(p2r);
+          if (y2r !== null) {
+            ctx.strokeStyle = palette.rewardStroke;
+            ctx.lineWidth = 1.1;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.moveTo(boxLeft, y2r);
+            ctx.lineTo(boxRight, y2r);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          // Solid blue Entry line spanning box width only
+          ctx.strokeStyle = palette.blue;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(boxLeft, yEntry);
+          ctx.lineTo(boxRight, yEntry);
+          ctx.stroke();
+
+          // Drag handles & active level highlight
+          const levelCoords: Record<PlanLevel, number> = {
+            target: yTarget,
+            entry: yEntry,
+            stop: yStop,
+          };
+          for (const level of PLAN_LEVELS) {
+            const y = levelCoords[level];
+            const color = this.planColor(level);
+            const highlighted = this.interaction.activeLevel === level;
+            if (highlighted) {
+              ctx.strokeStyle = color;
+              ctx.lineWidth = 1;
+              ctx.setLineDash([4, 4]);
+              ctx.beginPath();
+              ctx.moveTo(0, y);
+              ctx.lineTo(boxLeft, y);
+              ctx.stroke();
+              ctx.setLineDash([]);
+
+              ctx.lineWidth = 2.5;
+              ctx.beginPath();
+              ctx.moveTo(boxLeft, y);
+              ctx.lineTo(boxRight, y);
+              ctx.stroke();
+            }
+            if (level === 'entry' && !highlighted) continue;
+            ctx.fillStyle = highlighted ? color : palette.blue;
+            const size = highlighted ? 8 : 6;
+            for (const hx of [boxLeft, boxRight]) {
+              ctx.beginPath();
+              ctx.roundRect(hx - size / 2, y - size / 2, size, size, 2);
+              ctx.fill();
+            }
+          }
         }
       }
 
@@ -645,13 +1144,15 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
           const top = Math.min(yHigh, yLow);
           const h = Math.max(4, Math.abs(yLow - yHigh));
           ctx.fillStyle = palette.flagFill;
-          ctx.fillRect(left, top, w, h);
+          ctx.beginPath();
+          ctx.roundRect(left, top, w, h, 4);
+          ctx.fill();
           ctx.strokeStyle = palette.blue;
           ctx.lineWidth = 1.2;
           ctx.setLineDash([4, 3]);
-          ctx.strokeRect(left, top, w, h);
+          ctx.stroke();
           ctx.setLineDash([]);
-          ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
+          ctx.font = PILL_FONT;
           ctx.fillStyle = palette.blue;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'alphabetic';
@@ -685,14 +1186,16 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
         const startX = Math.max(0, width * 0.25);
         const endX = Math.max(startX + 24, width - 6);
         ctx.fillStyle = palette.flagFill;
-        ctx.fillRect(startX, top, endX - startX, bandH);
+        ctx.beginPath();
+        ctx.roundRect(startX, top, endX - startX, bandH, 4);
+        ctx.fill();
         ctx.strokeStyle = palette.blue;
         ctx.lineWidth = 1.2;
         ctx.setLineDash([4, 3]);
-        ctx.strokeRect(startX, top, endX - startX, bandH);
+        ctx.stroke();
         ctx.setLineDash([]);
         if (drawing.label) {
-          ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
+          ctx.font = PILL_FONT;
           ctx.fillStyle = palette.blue;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'top';
@@ -715,10 +1218,11 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
     if (!bars.length) return;
 
     const palette = this.palette();
-    const active = data.active_structure;
+    const active = this.effectiveActive();
     const jlaw = active?.jlaw ?? null;
-    const overlays = hasChartOverlays(data.overlays) ? data.overlays : null;
+    const overlays = this.effectiveOverlays();
     const { msg } = this.interaction;
+    const isIntraday = this.isIntradayBars();
 
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       const width = mediaSize.width;
@@ -726,13 +1230,14 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
       if (width <= 0 || height <= 0) return;
 
       const lastIdx = bars.length - 1;
-      const lastBarX = this.xOfIndex(lastIdx) ?? width - 12;
+      const lastBarX = this.xOfIndex(lastIdx) ?? width - 24;
+      const placedBoxes: PlacedRect[] = [];
 
       ctx.save();
 
-      // 1. Smooth VCP Contraction Bowl Arcs + Base Weeks Label
+      // 1. VCP Contraction Bowl Arcs (Demo v3.4 2px amber quadratic curves; pills placed after price labels)
+      const contractions: Array<{ text: string; x: number; y: number }> = [];
       if (this.options.patterns && jlaw && jlaw.vcp.legs.length > 0) {
-        let lastLabelRight = -Infinity;
         jlaw.vcp.legs.forEach((leg, idx) => {
           const a = findBarIndex(bars, leg.high.day);
           const b = findBarIndex(bars, leg.low.day);
@@ -743,64 +1248,31 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
           const yB = this.yOfPrice(parseFiniteDecimal(leg.low.price));
           if (xA === null || xB === null || yA === null || yB === null) return;
 
-          const x1 = a === b ? xA - 8 : xA;
-          const x2 = a === b ? xB + 8 : xB;
-          const bowlY = Math.min(height - 20, Math.max(yA, yB) + 14);
-          const dx = x2 - x1;
+          const x1 = a === b ? xA - 7 : xA;
+          const x2 = a === b ? xB + 7 : xB;
+          const bowlY = Math.min(height - 26, Math.max(yA, yB) + 18);
 
           ctx.strokeStyle = palette.gold;
-          ctx.lineWidth = 1.65;
+          ctx.lineWidth = 2;
           ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(x1, yA);
-          ctx.bezierCurveTo(x1 + dx * 0.22, bowlY, x1 + dx * 0.78, bowlY, x2, yB);
+          ctx.quadraticCurveTo((x1 + x2) / 2, bowlY + 10, x2, yB);
           ctx.stroke();
 
           const depthVal = parseFiniteDecimal(leg.depth);
           const labelText =
             depthVal !== null ? `T${idx + 1} -${(depthVal * 100).toFixed(1)}%` : `T${idx + 1}`;
-          const centerX = (x1 + x2) / 2;
-          ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
-          const textW = ctx.measureText(labelText).width;
-          if (centerX - textW / 2 > lastLabelRight + 6) {
-            ctx.fillStyle = palette.gold;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'top';
-            ctx.fillText(labelText, centerX, Math.min(height - 16, bowlY + 2));
-            lastLabelRight = centerX + textW / 2;
-          }
+          contractions.push({
+            text: labelText,
+            x: (x1 + x2) / 2,
+            y: Math.min(height - PILL_HEIGHT - 2, bowlY + 2),
+          });
         });
-
-        const baseWeeks = parseFiniteDecimal(jlaw.vcp.base_weeks);
-        const baseDepth = parseFiniteDecimal(jlaw.vcp.base_depth);
-        if (baseWeeks !== null || baseDepth !== null) {
-          const firstLeg = jlaw.vcp.legs[0];
-          const firstIdx = findBarIndex(bars, firstLeg.high.day);
-          const anchorX = this.xOfIndex(firstIdx);
-          const anchorY = this.yOfPrice(parseFiniteDecimal(firstLeg.high.price));
-          if (anchorX !== null && anchorY !== null) {
-            const parts: string[] = ['VCP'];
-            if (baseWeeks !== null) parts.push(msg(`${baseWeeks.toFixed(1)}週`, `${baseWeeks.toFixed(1)}W`));
-            if (baseDepth !== null) parts.push(msg(`深 ${(baseDepth * 100).toFixed(1)}%`, `Depth ${(baseDepth * 100).toFixed(1)}%`));
-            const text = parts.join(' · ');
-            ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
-            const tw = ctx.measureText(text).width;
-            const bx = Math.max(8, Math.min(width - tw - 16, anchorX - 4));
-            const by = Math.max(8, anchorY - 26);
-            ctx.fillStyle = palette.badgeBg;
-            ctx.fillRect(bx, by, tw + 10, 18);
-            ctx.strokeStyle = palette.gold;
-            ctx.lineWidth = 1;
-            ctx.strokeRect(bx, by, tw + 10, 18);
-            ctx.fillStyle = palette.gold;
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(text, bx + 5, by + 9.5);
-          }
-        }
       }
 
       // 2. DTL Descending Trendline
+      let dtlTag: { x: number; y: number } | null = null;
       if (this.options.dtl && jlaw?.dtl) {
         const [first, second] = jlaw.dtl;
         const idxA = findBarIndex(bars, first.day);
@@ -823,51 +1295,55 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
             ctx.lineTo(xEnd, yEnd);
             ctx.stroke();
             ctx.setLineDash([]);
-            ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
-            ctx.fillStyle = palette.purple;
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'bottom';
-            ctx.fillText('DTL', Math.min(width - 34, xA + 4), Math.max(16, yA - 4));
+            dtlTag = { x: Math.min(width - 42, Math.max(8, xA + 4)), y: Math.max(6, yA - PILL_HEIGHT - 4) };
           }
         }
       }
 
-      // 3. Auto-Anchored VWAP Anchor Callout
-      if (this.options.avwap && jlaw?.avwap_anchor_day) {
-        const anchorIdx = findBarIndex(bars, jlaw.avwap_anchor_day, true);
-        if (anchorIdx >= 0) {
-          const anchorBar = bars[anchorIdx];
-          const xAnchor = this.xOfIndex(anchorIdx);
-          const lowVal = parseFiniteDecimal(anchorBar.low);
-          const yAnchor = this.yOfPrice(lowVal);
-          if (xAnchor !== null && yAnchor !== null) {
-            ctx.fillStyle = palette.cyan;
-            ctx.beginPath();
-            ctx.arc(xAnchor, yAnchor, 3.8, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.strokeStyle = palette.background;
-            ctx.lineWidth = 1.2;
-            ctx.stroke();
-
-            const tag = `AVWAP ${jlaw.avwap_anchor_day.slice(5)}`;
-            ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
-            const tw = ctx.measureText(tag).width;
-            const tx = Math.max(6, Math.min(width - tw - 12, xAnchor - tw / 2));
-            const ty = Math.min(height - 20, yAnchor + 8);
-            ctx.fillStyle = palette.badgeBg;
-            ctx.fillRect(tx - 4, ty, tw + 8, 17);
+      // 3. Auto-Anchored VWAP Anchor Dot + Reference Line on Intraday/Weekly
+      let avwapBadge: { tag: string; x: number; y: number } | null = null;
+      if (this.options.avwap && jlaw) {
+        const avwapVal = parseFiniteDecimal(jlaw.anchored_vwap);
+        if (avwapVal !== null && (isIntraday || data.timeframe === '1week')) {
+          const yAvwap = this.yOfPrice(avwapVal);
+          if (yAvwap !== null && yAvwap >= 4 && yAvwap <= height - 4) {
             ctx.strokeStyle = palette.cyan;
-            ctx.lineWidth = 1;
-            ctx.strokeRect(tx - 4, ty, tw + 8, 17);
-            ctx.fillStyle = palette.cyan;
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(tag, tx, ty + 8.5);
+            ctx.lineWidth = 1.3;
+            ctx.setLineDash([5, 4]);
+            ctx.beginPath();
+            ctx.moveTo(0, yAvwap);
+            ctx.lineTo(width, yAvwap);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+        }
+        if (jlaw.avwap_anchor_day) {
+          const anchorIdx = findBarIndex(bars, jlaw.avwap_anchor_day, false);
+          if (anchorIdx >= 0) {
+            const anchorBar = bars[anchorIdx];
+            const xAnchor = this.xOfIndex(anchorIdx);
+            const lowVal = parseFiniteDecimal(anchorBar.low);
+            const yAnchor = this.yOfPrice(lowVal);
+            if (xAnchor !== null && yAnchor !== null && xAnchor >= 0 && xAnchor <= width) {
+              ctx.fillStyle = palette.cyan;
+              ctx.beginPath();
+              ctx.arc(xAnchor, yAnchor, 4.2, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+              avwapBadge = {
+                tag: `AVWAP ${jlaw.avwap_anchor_day.slice(5)}`,
+                x: xAnchor,
+                y: Math.min(height - PILL_HEIGHT - 4, yAnchor + 8),
+              };
+            }
           }
         }
       }
 
-      // 4. Markers Layer: RS Blue Dots, PP, U&R + Reclaim Level Line
+      // 4. Markers Layer: RS Blue Dots + Geometric Order-Flow Markers (Demo v3.4)
+      let latestFlowHit: { x: number; y: number; label: string; color: string } | null = null;
       if (overlays && overlays.markers.length > 0) {
         let lastFlowX = -Infinity;
         for (const marker of overlays.markers) {
@@ -877,11 +1353,10 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
           const x = this.xOfIndex(idx);
           if (x === null || x < -8 || x > width + 8) continue;
 
-          // RS Blue Dot
           if (this.options.patterns && marker.rs_blue_dot) {
             const yHigh = this.yOfPrice(parseFiniteDecimal(bar.high));
             if (yHigh !== null) {
-              const dotY = Math.max(10, yHigh - 10);
+              const dotY = Math.max(12, yHigh - 10);
               ctx.fillStyle = palette.blueGlow;
               ctx.beginPath();
               ctx.arc(x, dotY, 7, 0, Math.PI * 2);
@@ -891,52 +1366,57 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
               ctx.beginPath();
               ctx.arc(x, dotY, 3.8, 0, Math.PI * 2);
               ctx.fill();
-              ctx.strokeStyle = '#FFFFFF';
+              ctx.strokeStyle = '#ffffff';
               ctx.lineWidth = 1.1;
               ctx.stroke();
             }
           }
 
-          // Pocket Pivot / Undercut & Rally
           if (this.options.flow && (marker.pocket_pivot || marker.undercut_and_rally)) {
             const yLow = this.yOfPrice(parseFiniteDecimal(bar.low));
-            if (yLow !== null && x - lastFlowX >= 28) {
-              const labelText =
-                marker.pocket_pivot && marker.undercut_and_rally
-                  ? 'PP/U&R'
-                  : marker.pocket_pivot
-                    ? 'PP'
-                    : 'U&R';
-              ctx.font = '700 12px Inter, "Segoe UI", sans-serif';
-              ctx.fillStyle = marker.undercut_and_rally ? palette.gold : palette.up;
-              ctx.textAlign = 'center';
-              ctx.textBaseline = 'top';
-              ctx.fillText(labelText, x, Math.min(height - 16, yLow + 6));
+            if (yLow !== null && x >= 8 && x <= width - 8 && x - lastFlowX >= 14) {
+              const my = Math.min(height - 14, yLow + 8);
+              ctx.fillStyle = marker.pocket_pivot ? palette.up : palette.gold;
+              ctx.beginPath();
+              if (marker.pocket_pivot) {
+                ctx.moveTo(x, my - 4);
+                ctx.lineTo(x - 4, my + 3);
+                ctx.lineTo(x + 4, my + 3);
+                ctx.closePath();
+              } else {
+                ctx.arc(x, my, 3.2, 0, Math.PI * 2);
+              }
+              ctx.fill();
               lastFlowX = x;
+              latestFlowHit = {
+                x,
+                y: Math.min(height - PILL_HEIGHT - 2, my + 5),
+                label: marker.pocket_pivot
+                  ? msg('口袋買點', 'Pocket Pivot')
+                  : msg('洗盤拉回', 'Support Reclaim'),
+                color: marker.pocket_pivot ? palette.up : palette.gold,
+              };
             }
           }
         }
       }
 
       // Active U&R Reclaim Level Dashed Line
+      let reclaimPrice: number | null = null;
       if (this.options.flow && jlaw?.order_flow.undercut_and_rally) {
         const reclaim = parseFiniteDecimal(jlaw.order_flow.undercut_reclaim_level);
         const yReclaim = this.yOfPrice(reclaim);
-        if (yReclaim !== null) {
-          const left = Math.max(0, lastBarX - Math.min(width * 0.4, 180));
+        if (reclaim !== null && yReclaim !== null) {
+          const left = isIntraday ? 0 : Math.max(0, lastBarX - Math.min(width * 0.4, 180));
           ctx.strokeStyle = palette.gold;
           ctx.lineWidth = 1.2;
           ctx.setLineDash([4, 3]);
           ctx.beginPath();
           ctx.moveTo(left, yReclaim);
-          ctx.lineTo(Math.min(width, lastBarX + 8), yReclaim);
+          ctx.lineTo(width - 2, yReclaim);
           ctx.stroke();
           ctx.setLineDash([]);
-          ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
-          ctx.fillStyle = palette.gold;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'bottom';
-          ctx.fillText(msg(`U&R 收回 $${fmtPrice(reclaim!)}`, `U&R Reclaim $${fmtPrice(reclaim!)}`), left + 4, Math.max(15, yReclaim - 3));
+          reclaimPrice = reclaim;
         }
       }
 
@@ -974,7 +1454,7 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
                 ctx.fill();
                 const realized = parseFiniteDecimal(setup.realized_r);
                 if (realized !== null) {
-                  ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
+                  ctx.font = PILL_FONT;
                   ctx.textAlign = 'center';
                   ctx.textBaseline = 'bottom';
                   ctx.fillText(
@@ -989,51 +1469,84 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
         }
       }
 
+      // 6. Horizontal Reference Lines & Non-Overlapping Demo v3.4 Price Pills
       const pills: PricePill[] = [];
-      const drawLevel = (price: number, color: string, active = false) => {
+      const drawFullLevel = (price: number, color: string) => {
         const y = this.yOfPrice(price);
         if (y === null || y < 0 || y >= height) return;
         ctx.strokeStyle = color;
-        ctx.lineWidth = active ? 2 : 1.2;
-        ctx.setLineDash(active ? [] : [5, 4]);
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([5, 4]);
         ctx.beginPath();
         ctx.moveTo(0, y);
         ctx.lineTo(width, y);
         ctx.stroke();
         ctx.setLineDash([]);
       };
+      const pushSecondary = (text: string, price: number, color: string, anchor: 'above' | 'below' = 'above') => {
+        pills.push({ text, price, bg: palette.badgeBg, border: color, fg: color, anchor });
+      };
 
+      // Priority 1: Trade Plan Opaque Badges (Demo v3.4 style — anchored above/below lines, NEVER covering lines!)
       const plan = this.getPlan();
       if (plan) {
         const risk = plan.entry - plan.stop;
         const ratio = (plan.target - plan.entry) / risk;
         const ratioLabel = `${Number(Math.max(0.01, ratio).toFixed(2))}R`;
-        const labels = {
-          entry: msg('觀察買點', 'Watch Entry'),
-          stop: msg('停損底線', 'Stop Floor'),
-          target: msg('止盈目標', 'Take Profit'),
-        };
-        for (const level of PLAN_LEVELS) {
-          const price = plan[level];
-          const color = this.planColor(level);
-          const text = `${labels[level]} $${fmtPrice(price)}`;
-          const sizing = level === 'entry' ? this.interaction.sizing : null;
-          const loss = sizing && plan.customized ? sizing.shares * risk : sizing?.maxLossUsd;
-          const companion = sizing && loss !== undefined
-            ? msg(`${sizing.shares}股 · 最大損失 $${fmtPrice(loss)}`, `${sizing.shares} sh · Max loss $${fmtPrice(loss)}`)
+        const pctFromEntry = (price: number) => fmtSignedPct(((price - plan.entry) / plan.entry) * 100);
+        const sizing = this.interaction.sizing;
+        const loss = sizing && plan.customized ? sizing.shares * risk : sizing?.maxLossUsd;
+        const entryCompanion =
+          sizing && loss !== undefined
+            ? msg(`${sizing.shares}股 · 風險 $${fmtPrice(loss)}`, `${sizing.shares} sh · Risk $${fmtPrice(loss)}`)
             : undefined;
-          drawLevel(price, color, this.interaction.activeLevel === level);
-          pills.push({ text: level === 'target' ? `${text} · ${ratioLabel}` : text, price, color, companion });
+
+        pills.push({
+          text: `${msg('止盈目標', 'Take Profit')} $${fmtPrice(plan.target)} (${pctFromEntry(plan.target)} · ${ratioLabel})`,
+          price: plan.target,
+          bg: palette.planTargetBg,
+          border: null,
+          fg: palette.pillText,
+          anchor: 'above',
+        });
+        pills.push({
+          text: `${msg('觀察買點', 'Watch Entry')} $${fmtPrice(plan.entry)} · ${ratioLabel}`,
+          price: plan.entry,
+          bg: palette.planEntryBg,
+          border: palette.planEntryBorder,
+          fg: palette.pillText,
+          anchor: 'above',
+          companion: entryCompanion,
+        });
+        pills.push({
+          text: `${msg('止損底線', 'Stop Floor')} $${fmtPrice(plan.stop)} (${pctFromEntry(plan.stop)})`,
+          price: plan.stop,
+          bg: palette.planStopBg,
+          border: null,
+          fg: palette.pillText,
+          anchor: 'below',
+        });
+        const p2r = twoRPrice(plan);
+        if (p2r !== null) {
+          pills.push({
+            text: `2R $${fmtPrice(p2r)} (${pctFromEntry(p2r)})`,
+            price: p2r,
+            bg: palette.plan2rBg,
+            border: null,
+            fg: palette.pillText,
+            anchor: 'above',
+          });
         }
       }
 
+      // Priority 2: AI drawings & User custom lines & Position cost
       for (const drawing of this.interaction.aiDrawings) {
         if (drawing.kind === 'hline') {
           const price = parseFiniteDecimal(drawing.price);
           if (price !== null) {
-            drawLevel(price, palette.blue);
-            const tag = drawing.label ? `${msg('AI', 'AI')} · ${drawing.label}` : msg('AI 參考', 'AI Ref');
-            pills.push({ text: `${tag} $${fmtPrice(price)}`, price, color: palette.blue });
+            drawFullLevel(price, palette.blue);
+            const tag = drawing.label ? `AI · ${drawing.label}` : msg('AI 參考', 'AI Ref');
+            pushSecondary(`${tag} $${fmtPrice(price)}`, price, palette.blue);
           }
           continue;
         }
@@ -1063,7 +1576,7 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
                 ctx.fill();
               }
               if (drawing.label) {
-                ctx.font = '600 12px Inter, "Segoe UI", sans-serif';
+                ctx.font = PILL_FONT;
                 ctx.fillStyle = palette.blue;
                 ctx.textAlign = 'left';
                 ctx.textBaseline = 'bottom';
@@ -1079,12 +1592,12 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
       }
 
       for (const line of this.interaction.customLines) {
-        drawLevel(line.price, palette.purple);
-        pills.push({
-          text: `${line.label || msg('自訂價', 'My Line')} $${fmtPrice(line.price)}`,
-          price: line.price,
-          color: palette.purple,
-        });
+        drawFullLevel(line.price, palette.purple);
+        pushSecondary(
+          `${line.label || msg('自訂價', 'My Line')} $${fmtPrice(line.price)}`,
+          line.price,
+          palette.purple,
+        );
       }
 
       if (this.position && Number.isFinite(this.position.entryPrice)) {
@@ -1092,43 +1605,116 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
         const pnlText = unrealizedPnlPct !== null && Number.isFinite(unrealizedPnlPct)
           ? ` · ${unrealizedPnlPct >= 0 ? '+' : ''}${unrealizedPnlPct.toFixed(1)}%`
           : '';
-        drawLevel(entryPrice, palette.costLine);
-        pills.push({
-          text: msg(`持倉 ${quantity}股 @ $${fmtPrice(entryPrice)}${pnlText}`,
-            `Position ${quantity} sh @ $${fmtPrice(entryPrice)}${pnlText}`),
-          price: entryPrice,
-          color: palette.costLine,
-        });
+        drawFullLevel(entryPrice, palette.costLine);
+        pushSecondary(
+          msg(
+            `持倉 ${quantity}股 @ $${fmtPrice(entryPrice)}${pnlText}`,
+            `Position ${quantity} sh @ $${fmtPrice(entryPrice)}${pnlText}`,
+          ),
+          entryPrice,
+          palette.costLine,
+        );
       }
 
+      // Priority 3: POC, AVWAP, U&R Reclaim, Pivot, +3% Anti-Chase, Support/Resistance
       if (this.options.vpfr) {
-        const poc = volumeProfile(overlays).find((bucket) => bucket.is_poc);
+        const poc = this.activeVolumeProfile().find((bucket) => bucket.is_poc);
         const low = parseFiniteDecimal(poc?.price_low);
         const high = parseFiniteDecimal(poc?.price_high);
         if (low !== null && high !== null) {
           const price = (low + high) / 2;
-          pills.push({ text: `POC $${fmtPrice(price)}`, price, color: palette.gold });
+          pushSecondary(`${msg('最大量價區 (POC)', 'POC')} $${fmtPrice(price)}`, price, palette.gold);
         }
       }
       if (this.options.avwap) {
         const price = parseFiniteDecimal(jlaw?.anchored_vwap);
-        if (price !== null) pills.push({ text: `AVWAP $${fmtPrice(price)}`, price, color: palette.cyan });
+        if (price !== null) {
+          const avwapLabel = isIntraday
+            ? msg('機構成本 (日AVWAP)', 'Daily AVWAP')
+            : msg('機構平均成本', 'AVWAP');
+          pushSecondary(`${avwapLabel} $${fmtPrice(price)}`, price, palette.cyan);
+        }
+      }
+      if (reclaimPrice !== null) {
+        pushSecondary(
+          msg(`U&R 收回 $${fmtPrice(reclaimPrice)}`, `U&R Reclaim $${fmtPrice(reclaimPrice)}`),
+          reclaimPrice,
+          palette.gold,
+        );
       }
       if (this.options.zones && jlaw) {
         const pivot = parseFiniteDecimal(jlaw.pivot);
         if (pivot !== null && (!plan || Math.abs(plan.entry - pivot) >= 0.05)) {
-          pills.push({ text: `${msg('觀察突破價', 'Breakout Level')} $${fmtPrice(pivot)}`, price: pivot, color: palette.blue });
+          pushSecondary(`${msg('觀察突破價', 'Breakout Level')} $${fmtPrice(pivot)}`, pivot, palette.blue);
+        }
+        const antiChase = parseFiniteDecimal(jlaw.anti_chase_limit);
+        if (antiChase !== null) {
+          pushSecondary(`${msg('+3% 禁追高', '+3% Chase Limit')} $${fmtPrice(antiChase)}`, antiChase, palette.gold);
         }
         for (const zone of jlaw.zones) {
           const price = parseFiniteDecimal(zone.price);
           if (price === null) continue;
           const support = zone.kind === 'support';
           const label = support ? msg('波段支撐', 'Swing Support') : msg('前高壓力', 'Prior Resistance');
-          pills.push({ text: `${label} $${fmtPrice(price)}`, price, color: support ? palette.up : palette.down });
+          pushSecondary(`${label} $${fmtPrice(price)}`, price, support ? palette.up : palette.down, support ? 'below' : 'above');
         }
       }
 
-      this.drawPricePills(ctx, width, height, pills);
+      this.drawPricePills(ctx, width, height, pills, placedBoxes);
+
+      // 7. Collision-Checked Structural Badges (T1/T2/T3, VCP summary, DTL, AVWAP anchor, Latest Flow)
+      const tryPlaceCenteredPill = (
+        text: string,
+        centerX: number,
+        topY: number,
+        color: string,
+      ) => {
+        ctx.font = PILL_FONT;
+        const pw = Math.ceil(ctx.measureText(text).width) + 12;
+        const x1 = Math.max(4, Math.min(width - pw - 4, centerX - pw / 2));
+        const y1 = Math.max(4, Math.min(height - PILL_HEIGHT - 4, topY));
+        const box: PlacedRect = { x1, x2: x1 + pw, y1, y2: y1 + PILL_HEIGHT };
+        if (placedBoxes.some((other) => rectsOverlap(box, other, 3))) return;
+        drawPill(ctx, x1, y1, pw, text, color, palette.badgeBg, color, 4);
+        placedBoxes.push(box);
+      };
+
+      for (const item of contractions) {
+        tryPlaceCenteredPill(item.text, item.x, item.y, palette.gold);
+      }
+
+      if (this.options.patterns && jlaw && jlaw.vcp.legs.length > 0) {
+        const baseWeeks = parseFiniteDecimal(jlaw.vcp.base_weeks);
+        const baseDepth = parseFiniteDecimal(jlaw.vcp.base_depth);
+        if (baseWeeks !== null || baseDepth !== null) {
+          const firstLeg = jlaw.vcp.legs[0];
+          const firstIdx = findBarIndex(bars, firstLeg.high.day);
+          const anchorX = this.xOfIndex(firstIdx);
+          const anchorY = this.yOfPrice(parseFiniteDecimal(firstLeg.high.price));
+          if (anchorX !== null && anchorY !== null) {
+            const parts: string[] = ['VCP'];
+            if (baseWeeks !== null) parts.push(msg(`${baseWeeks.toFixed(1)}週`, `${baseWeeks.toFixed(1)}W`));
+            if (baseDepth !== null) parts.push(msg(`深 ${(baseDepth * 100).toFixed(1)}%`, `Depth ${(baseDepth * 100).toFixed(1)}%`));
+            const text = parts.join(' · ');
+            ctx.font = PILL_FONT;
+            const pw = Math.ceil(ctx.measureText(text).width) + 14;
+            tryPlaceCenteredPill(text, anchorX + pw / 2 - 4, Math.max(6, anchorY - PILL_HEIGHT - 8), palette.gold);
+          }
+        }
+      }
+
+      if (dtlTag) {
+        tryPlaceCenteredPill('DTL', dtlTag.x + 18, dtlTag.y, palette.purple);
+      }
+
+      if (avwapBadge) {
+        tryPlaceCenteredPill(avwapBadge.tag, avwapBadge.x, avwapBadge.y, palette.cyan);
+      }
+
+      if (latestFlowHit) {
+        tryPlaceCenteredPill(latestFlowHit.label, latestFlowHit.x, latestFlowHit.y, latestFlowHit.color);
+      }
+
       this.drawMeasurement(ctx, width, height);
 
       ctx.restore();

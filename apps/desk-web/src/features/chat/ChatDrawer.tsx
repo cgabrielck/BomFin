@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
+import { localizeChatReadOnlyAnswer } from '../../shared/i18n/backendText';
 import { useI18n, type I18nContextValue } from '../../shared/i18n/I18nContext';
 import { deskRequest } from '../../shared/transport/desk';
 import { CloseIcon } from '../../shared/ui/Icons';
 import {
+  buildChatPostBody,
   CHAT_PLAYBOOK_LENSES,
-  originLabel,
   parseChartActions,
   sanitizeChatChartContext,
   startedJobs,
@@ -122,6 +123,13 @@ const TOOL_LABEL: Record<ReadOnlyTool, readonly [string, string]> = {
   read_report: ['讀取研究報告', 'Read research report'],
 };
 
+const LENS_LABEL_ZH: Record<ChatPlaybookLens, string> = {
+  standard: '標準綜合',
+  jlaw_vcp: 'JLaw VCP',
+  qullamaggie: 'Qullamaggie 動能',
+  defensive: '穩健防禦',
+};
+
 const LENS_LABEL_EN: Record<ChatPlaybookLens, string> = {
   standard: 'Standard Overview',
   jlaw_vcp: 'JLaw VCP',
@@ -207,7 +215,7 @@ export default function ChatDrawer({
   onApplyChartAction,
 }: ChatDrawerProps) {
   const session = useServerSession();
-  const { msg } = useI18n();
+  const { lang, msg } = useI18n();
   const [message, setMessage] = useState(() => initialContext?.message ?? '');
   const [playbookLens, setPlaybookLens] = useState<ChatPlaybookLens>(
     () => initialContext?.lens ?? 'standard',
@@ -291,31 +299,29 @@ export default function ChatDrawer({
       setVisionNote('');
       const cleanContext = kind === 'model' ? sanitizeChatChartContext(chartContext) : null;
       try {
-        const body: Record<string, unknown> = { message };
-        if (kind === 'tool') {
-          body.tool = tool;
-          if (tool === 'read_report') body.report_id = report;
-        } else {
-          if (playbookLens !== 'standard') {
-            body.playbook_lens = playbookLens;
-          }
-          if (cleanContext) {
-            body.chart_context = cleanContext;
-          }
-          if (attachChart && visionReady && captureChartScreenshot) {
-            const shot = captureChartScreenshot();
-            if (shot) {
-              body.image_data_url = shot;
-            } else {
-              setVisionNote(
-                msg(
-                  '無法擷取目前 K 線截圖（請確認圖表已載入），本次僅以文字與圖表上下文送出。',
-                  'Could not capture a valid chart screenshot; sent text and chart context only.',
-                ),
-              );
-            }
+        let shot: string | undefined;
+        if (kind === 'model' && attachChart && visionReady && captureChartScreenshot) {
+          const captured = captureChartScreenshot();
+          if (captured) {
+            shot = captured;
+          } else {
+            setVisionNote(
+              msg(
+                '無法擷取目前 K 線截圖（請確認圖表已載入），本次僅以文字與圖表上下文送出。',
+                'Could not capture a valid chart screenshot; sent text and chart context only.',
+              ),
+            );
           }
         }
+        const body = buildChatPostBody({
+          message,
+          tool: kind === 'tool' ? tool : undefined,
+          report_id: kind === 'tool' && tool === 'read_report' ? report : undefined,
+          playbook_lens: kind === 'model' ? playbookLens : undefined,
+          chart_context: cleanContext ?? undefined,
+          image_data_url: shot,
+          language: lang,
+        });
         const result = await deskRequest<ChatReply>('/v1/chat', body);
         if (current !== generation.current) return;
         setReply(result);
@@ -329,7 +335,7 @@ export default function ChatDrawer({
         if (current === generation.current) setBusy(false);
       }
     },
-    [message, playbookLens, report, tool, chartContext, attachChart, visionReady, captureChartScreenshot, msg],
+    [message, playbookLens, report, tool, chartContext, attachChart, visionReady, captureChartScreenshot, lang, msg],
   );
 
   const refusal =
@@ -337,7 +343,7 @@ export default function ChatDrawer({
       ? refusalCopy(reply.reason, msg)
       : '';
   const cited = reply?.reports ?? [];
-  const answered = reply?.answer ?? '';
+  const answered = reply?.answer ? localizeChatReadOnlyAnswer(reply.answer, lang) : '';
   // The research jobs this turn actually started. The list comes from
   // the server's structured payload, so the drawer shows a job only
   // when the server says it started one.
@@ -445,7 +451,7 @@ export default function ChatDrawer({
             >
               {CHAT_PLAYBOOK_LENSES.map((option) => (
                 <option key={option.value} value={option.value}>
-                  {msg(option.label, LENS_LABEL_EN[option.value])}
+                  {msg(LENS_LABEL_ZH[option.value], LENS_LABEL_EN[option.value])}
                 </option>
               ))}
             </select>
@@ -680,7 +686,9 @@ export default function ChatDrawer({
               {jobs.map((job) => (
                 <li key={job.job_id}>
                   <span className="pill amber" data-testid="chat-started-origin">
-                    {msg(originLabel(job.origin), job.origin === 'chat' ? 'Started via Chat' : 'Manual')}
+                    {job.origin === 'chat'
+                      ? msg('由聊天發起', 'Started via Chat')
+                      : msg('手動發起', 'Manual')}
                   </span>{' '}
                   <code data-testid="chat-started-job-id">{job.job_id.slice(0, 8)}</code>
                   {job.role ? ` · ${job.role}` : ''}

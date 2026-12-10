@@ -412,3 +412,39 @@ def test_legacy_video_hash_is_unchanged_and_serialized_ids_cannot_be_forged():
     assert card.content_hash == hashlib.sha256(legacy_bytes).hexdigest()
     with pytest.raises(ValidationError, match="do not match"):
         RuleCard.model_validate(card.model_dump(mode="json") | {"content_hash": "0" * 64})
+
+
+def test_all_local_playbooks_have_english_frontend_translations():
+    import re
+    from pathlib import Path
+
+    from gabfin.api.strategies import StrategyPlaybooks
+
+    repo_root = Path(__file__).resolve().parents[3]
+    notes = repo_root / "docs/knowledge/traders"
+    cards = notes / "rule-cards"
+    ts_path = repo_root / "apps/desk-web/src/shared/i18n/playbookTranslationsEn.ts"
+
+    with StrategyPlaybooks.from_directory(notes, cards) as playbooks:
+        expected_ids = set(playbooks.episode_ids) | {card.card_id for card in playbooks.index.cards()}
+
+    assert len(expected_ids) >= 86
+    source = ts_path.read_text(encoding="utf-8")
+    assert not re.search(r"[\u4e00-\u9fff]", source), "English playbook translations must not contain CJK characters"
+    assert "switch to ZH-TW" not in source
+
+    entry_pattern = re.compile(
+        r"""['"]([^'"]+)['"]\s*:\s*\{\s*title:\s*(['"])(.*?)\2,\s*summary:\s*(['"])(.*?)\4,?\s*\}""",
+        re.DOTALL,
+    )
+    parsed = {
+        match.group(1): (match.group(3).strip(), match.group(5).strip())
+        for match in entry_pattern.finditer(source)
+    }
+
+    missing = sorted(expected_ids - set(parsed))
+    assert missing == [], f"Missing English translations for playbook IDs: {missing}"
+    for doc_id in expected_ids:
+        title, summary = parsed[doc_id]
+        assert len(title) >= 8, f"English title too short for {doc_id}"
+        assert len(summary) >= 30, f"English summary too short for {doc_id}"

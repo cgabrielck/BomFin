@@ -39,12 +39,10 @@ import type {
 const TIMEFRAME = '1min';
 const SWING_LIMIT = 260;
 
-const PRESET_LABEL_EN: Record<IndicatorPresetId, string> = {
-  standard: 'Standard',
-  jlaw_vcp: 'JLaw Swing',
-  classic_trend: 'Classic Trend',
-  mean_reversion: 'Mean Reversion',
-};
+function safeErrorText(text: string, lang: 'zh-TW' | 'en', fallbackEn: string): string {
+  if (lang === 'en' && /\p{Script=Han}/u.test(text)) return fallbackEn;
+  return text;
+}
 
 /** The reason an indicator has no value, in the words of the backend. */
 function statusText(status: IndicatorStatus, msg: I18nContextValue['msg']): string {
@@ -112,7 +110,7 @@ export default function IndicatorOverlay({
   candleCoverage,
 }: IndicatorOverlayProps) {
   const session = useServerSession();
-  const { msg } = useI18n();
+  const { lang, msg } = useI18n();
   const [presetId, setPresetId] = useState<IndicatorPresetId>('standard');
   const [selected, setSelected] = useState<string[]>([]);
   const [swingState, setSwingState] = useState<SwingState>({ phase: 'idle' });
@@ -227,7 +225,7 @@ export default function IndicatorOverlay({
               data-testid={`indicator-preset-${preset.id}`}
               onClick={() => applyPreset(preset.id)}
             >
-              {msg(preset.label, PRESET_LABEL_EN[preset.id])}
+              {msg(preset.label, preset.labelEn)}
             </button>
           ))}
         </div>
@@ -236,7 +234,7 @@ export default function IndicatorOverlay({
           {presetId !== 'standard'
             ? msg(
                 `（${activePreset.label} 需切換至伺服器行情後載入）`,
-                ` (${PRESET_LABEL_EN[activePreset.id]} loads when switched to server feed)`,
+                ` (${activePreset.labelEn} loads when switched to server feed)`,
               )
             : ''}
         </p>
@@ -286,7 +284,7 @@ export default function IndicatorOverlay({
             data-testid={`indicator-preset-${preset.id}`}
             onClick={() => applyPreset(preset.id)}
           >
-            {msg(preset.label, PRESET_LABEL_EN[preset.id])}
+            {msg(preset.label, preset.labelEn)}
           </button>
         ))}
       </div>
@@ -322,7 +320,7 @@ export default function IndicatorOverlay({
         <p className="tiny" data-testid="swing-indicator-error">
           {msg(
             `波段指標暫無資料：${swingState.message}；不影響既有 K 線與標準指標。`,
-            `Swing indicators unavailable (${swingState.message}); existing candles and standard indicators are unaffected.`,
+            `Swing indicators unavailable (${safeErrorText(swingState.message, lang, 'unavailable')}); existing candles and standard indicators are unaffected.`,
           )}
         </p>
       )}
@@ -397,7 +395,8 @@ export default function IndicatorOverlay({
       )}
       {view.state.phase === 'missing' && (
         <p className="tiny" data-testid="indicator-missing">
-          {view.state.message}{msg('；保留既有 K 線，不以其他標的或估算值補上。', '; keeping existing candles without substituting or estimating.')}
+          {safeErrorText(view.state.message, lang, 'No indicator history for this symbol')}
+          {msg('；保留既有 K 線，不以其他標的或估算值補上。', '; keeping existing candles without substituting or estimating.')}
         </p>
       )}
       {view.state.phase === 'unavailable' && (
@@ -406,12 +405,13 @@ export default function IndicatorOverlay({
           className="state-banner"
           data-testid="indicator-unavailable"
         >
-          {view.state.message}{msg('；不顯示上一次的值當成新的。', '; stale values are not shown as current.')}
+          {safeErrorText(view.state.message, lang, 'Indicator service temporarily unavailable')}
+          {msg('；不顯示上一次的值當成新的。', '; stale values are not shown as current.')}
         </p>
       )}
       {view.state.phase === 'invalid' && (
         <p role="alert" className="state-banner" data-testid="indicator-invalid">
-          {view.state.message}
+          {safeErrorText(view.state.message, lang, 'Invalid indicator response')}
         </p>
       )}
       {view.state.phase === 'refused' && (
@@ -419,7 +419,8 @@ export default function IndicatorOverlay({
         // take the alert role, which would compete with the alerts that
         // do need a reader's attention.
         <p className="tiny" data-testid="indicator-refused">
-          {view.state.message}{msg('；K 線與其他行情不受影響。', '; candles and quotes are unaffected.')}
+          {safeErrorText(view.state.message, lang, 'Indicator request was refused')}
+          {msg('；K 線與其他行情不受影響。', '; candles and quotes are unaffected.')}
         </p>
       )}
       {shown.length > 0 && (

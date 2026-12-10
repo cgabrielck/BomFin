@@ -1,3 +1,5 @@
+import { tMsg } from '../i18n/I18nContext';
+
 export interface DeskView {
   mode: string; source: string; as_of: string | null; quality: string; controls_connected?: boolean;
   account: { equity: { amount: string; currency: string }; buying_power: { amount: string; currency: string } } | null;
@@ -15,12 +17,26 @@ export interface DeskView {
   orders: { order_id: string; intent_id: string; instrument: string; side: string; quantity: string; filled_quantity: string; fill_price: string | null; status: string }[];
 }
 export async function deskRequest<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  if (body !== undefined && (!navigator.onLine || document.visibilityState === 'hidden')) throw new Error('離線或背景頁面不可操作；請重新連線並刷新狀態。');
+  if (body !== undefined && (!navigator.onLine || document.visibilityState === 'hidden')) {
+    throw new Error(tMsg(
+      '離線或背景頁面不可操作；請重新連線並刷新狀態。',
+      'Offline or background tab; reconnect and refresh before taking action.',
+    ));
+  }
   const nonce = document.cookie.split('; ').find(v => v.startsWith('__Host-gabfin_csrf='))?.split('=').slice(1).join('=');
   const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', signal,
     headers: body === undefined ? {} : { 'Content-Type': 'application/json', 'X-CSRF-Token': nonce ? decodeURIComponent(nonce) : '' },
     body: body === undefined ? undefined : JSON.stringify(body) });
-  if (response.status === 401) { window.dispatchEvent(new Event('gabfin-session-expired')); throw new Error('登入失效，請重新配對。'); }
-  if (!response.ok) throw new Error(response.status === 503 ? '服務未配置或暫時不可用。' : `請求被拒絕 (${response.status})`);
+  if (response.status === 401) {
+    window.dispatchEvent(new Event('gabfin-session-expired'));
+    throw new Error(tMsg('登入失效，請重新配對。', 'Session expired. Please pair again.'));
+  }
+  if (!response.ok) {
+    throw new Error(
+      response.status === 503
+        ? tMsg('服務未配置或暫時不可用。', 'Service is unconfigured or temporarily unavailable.')
+        : tMsg(`請求被拒絕 (${response.status})`, `Request rejected (${response.status})`),
+    );
+  }
   return response.json() as Promise<T>;
 }

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
+import { tMsg } from '../../shared/i18n/I18nContext';
 import type {
   MarketSnapshot,
   SubscriptionKey,
@@ -19,6 +20,7 @@ export interface MarketViewState {
   demo: boolean;
   resetId: string;
   streamStatus: StreamStatus | 'demo' | 'needs_pair';
+  retry?: () => void;
 }
 
 export function useMarketSubscription(
@@ -27,7 +29,9 @@ export function useMarketSubscription(
   const session = useServerSession();
   const expire = useRef(session.expire);
   const resetCounter = useRef(0);
+  const [retryNonce, setRetryNonce] = useState(0);
   expire.current = session.expire;
+  const triggerRetry = () => setRetryNonce((n) => n + 1);
   const signature = JSON.stringify(keys);
   const [live, setLive] = useState<{
     trace?:MarketTrace;
@@ -76,15 +80,94 @@ export function useMarketSubscription(
     const fail = (error: Error) => {
       if (controller.signal.aborted) return;
       snapshot = undefined;
-      setLive({ signature, error, status: 'error', resetId: '' });
+      const status: StreamStatus =
+        error.name === 'MarketServiceUnavailableError' ? 'unavailable' : 'error';
+      setLive({ signature, error, status, resetId: '' });
       if (error.name === 'SessionRequired') expire.current();
     };
+    const waitDelay = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (controller.signal.aborted) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(() => {
+          controller.signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        controller.signal.addEventListener('abort', onAbort, { once: true });
+      });
     void import('../../shared/transport/live')
       .then(async (transport) => {
-        snapshot = await transport.fetchSnapshot(selected, controller.signal);
+        const fetchOnceWithAutoSub = async (): Promise<MarketSnapshot> => {
+          try {
+            return await transport.fetchSnapshot(selected, controller.signal);
+          } catch (err) {
+            if (
+              err instanceof transport.MarketNotSubscribedError &&
+              !controller.signal.aborted
+            ) {
+              const outcome = await transport.requestMarketSubscription(
+                selected,
+                controller.signal,
+              );
+              if (controller.signal.aborted) throw err;
+              if (!outcome.ok) throw transport.subscriptionRefusalError(outcome);
+              try {
+                return await transport.fetchSnapshot(selected, controller.signal);
+              } catch (retryErr) {
+                if (
+                  controller.signal.aborted ||
+                  (retryErr instanceof Error && retryErr.name === 'SessionRequired') ||
+                  retryErr instanceof transport.MarketNotSubscribedError
+                ) {
+                  throw retryErr;
+                }
+                await waitDelay(400);
+                if (controller.signal.aborted) throw err;
+                return await transport.fetchSnapshot(selected, controller.signal);
+              }
+            }
+            throw err;
+          }
+        };
+        const retryDelays = [1000, 2500, 5000];
+        for (let attempt = 0; ; attempt++) {
+          try {
+            snapshot = await fetchOnceWithAutoSub();
+            break;
+          } catch (err) {
+            if (controller.signal.aborted) throw err;
+            if (
+              err instanceof transport.MarketServiceUnavailableError &&
+              attempt < retryDelays.length
+            ) {
+              snapshot = undefined;
+              setLive({
+                signature,
+                error: err,
+                status: 'unavailable',
+                resetId: '',
+              });
+              await waitDelay(retryDelays[attempt]);
+              if (controller.signal.aborted) throw err;
+              continue;
+            }
+            throw err;
+          }
+        }
         trace=snapshotTrace(snapshot);
         resetId = `${snapshot.epoch}:${++resetCounter.current}`;
         if (controller.signal.aborted) return;
+        setLive((value) => ({
+          ...value,
+          status: 'connecting',
+          error: null,
+        }));
         publish();
         cancelStream = transport.subscribeMarket(
           selected,
@@ -149,7 +232,9 @@ export function useMarketSubscription(
               ...(status === 'error'
                 ? {
                     snapshot: undefined,
-                    error: new Error('行情訊息驗證失敗，請重新連線'),
+                    error: new Error(
+                      tMsg('行情訊息驗證失敗，請重新連線', 'Market stream validation failed; please reconnect'),
+                    ),
                   }
                 : {}),
             }));
@@ -157,14 +242,18 @@ export function useMarketSubscription(
         );
       })
       .catch((error) =>
-        fail(error instanceof Error ? error : new Error('行情載入失敗')),
+        fail(
+          error instanceof Error
+            ? error
+            : new Error(tMsg('行情載入失敗', 'Failed to load market data')),
+        ),
       );
     return () => {
       controller.abort();
       cancelStream?.();
       if (scheduled) cancelAnimationFrame(scheduled);
     };
-  }, [signature, session.mode, session.status]);
+  }, [signature, session.mode, session.status, retryNonce]);
   if (session.mode === 'server') {
     const visible = session.status === 'paired' && live.signature === signature;
     return {
@@ -183,6 +272,7 @@ export function useMarketSubscription(
           : visible
             ? live.status
             : 'connecting',
+      retry: triggerRetry,
     };
   }
   // No keepPreviousData: a different instrument never borrows the prior quote.

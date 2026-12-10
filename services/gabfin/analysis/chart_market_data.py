@@ -88,10 +88,31 @@ def _day(label) -> date:
     return label if type(label) is date else label.date()
 
 
+_DAILY_TAPE_LOCK = Lock()
+_DAILY_TAPE_CACHE: OrderedDict[tuple, tuple[tuple[datetime, date, SwingBar], ...]] = OrderedDict()
+_DAILY_TAPE_CACHE_MAX = 128
+
+
 def _daily_tape(root: Path, symbol: str, cutoff: datetime) -> dict[date, SwingBar]:
     directory = root / 'equity' / symbol / '1day'
+    mpath = directory / 'manifest.json'
     try:
-        manifest = read_manifest(directory / 'manifest.json')
+        stat = mpath.stat()
+    except FileNotFoundError:
+        return {}
+    try:
+        files = tuple(sorted(p.name for p in directory.iterdir() if p.suffix == '.parquet'))
+    except FileNotFoundError:
+        return {}
+    cache_key = (str(root.resolve()), symbol, stat.st_mtime_ns, stat.st_size, files)
+    with _DAILY_TAPE_LOCK:
+        cached = _DAILY_TAPE_CACHE.get(cache_key)
+        if cached is not None:
+            _DAILY_TAPE_CACHE.move_to_end(cache_key)
+            return {day: bar for event_at, day, bar in cached if event_at <= cutoff}
+
+    try:
+        manifest = read_manifest(mpath)
     except FileNotFoundError:
         return {}
     series = manifest.series
@@ -101,21 +122,27 @@ def _daily_tape(root: Path, symbol: str, cutoff: datetime) -> dict[date, SwingBa
         raise ValueError('Invalid chart daily tape series')
     if series.adjustment not in ('adjusted', _PRICE_SCALE):
         raise ValueError('Chart daily tape must be split-adjusted')
-    partitions = tuple(part for part in manifest.partitions
-                       if part.min_event_at is not None and part.min_event_at <= cutoff)
+    all_partitions = tuple(part for part in manifest.partitions if part.min_event_at is not None)
     series_root = directory.resolve()
     if (not series_root.is_relative_to(root.resolve())
-            or any((root / part.path).resolve().parent != series_root for part in partitions)):
+            or any((root / part.path).resolve().parent != series_root for part in all_partitions)):
         raise ValueError('Invalid chart daily tape partition')
 
     from gabfin.storage.tape import read_rows
 
-    bars = {}
-    prefix = manifest.model_copy(update={'partitions': partitions})
-    for row in read_rows(root, series, end=cutoff, manifest=prefix):
-        day = row['event_at'].astimezone(NEW_YORK).date()
-        bars[day] = _swing_bar(day, row)
-    return bars
+    full_entries: list[tuple[datetime, date, SwingBar]] = []
+    full_manifest = manifest.model_copy(update={'partitions': all_partitions})
+    for row in read_rows(root, series, manifest=full_manifest):
+        ev = row['event_at']
+        day = ev.astimezone(NEW_YORK).date()
+        full_entries.append((ev, day, _swing_bar(day, row)))
+    frozen = tuple(full_entries)
+    with _DAILY_TAPE_LOCK:
+        _DAILY_TAPE_CACHE[cache_key] = frozen
+        _DAILY_TAPE_CACHE.move_to_end(cache_key)
+        while len(_DAILY_TAPE_CACHE) > _DAILY_TAPE_CACHE_MAX:
+            _DAILY_TAPE_CACHE.popitem(last=False)
+    return {day: bar for event_at, day, bar in frozen if event_at <= cutoff}
 
 
 def _swing_bar(day, row):
@@ -134,6 +161,18 @@ class ChartMarketDataService:
         self._daily_ttl = daily_ttl
         self._daily_cache = _TimedLru(clock)
         self._intraday_cache = _TimedLru(clock)
+        self._flight_guard = Lock()
+        self._flight_locks: dict[tuple, Lock] = {}
+
+    def _flight_lock(self, key: tuple) -> Lock:
+        with self._flight_guard:
+            lock = self._flight_locks.get(key)
+            if lock is None:
+                lock = Lock()
+                if len(self._flight_locks) >= 256:
+                    self._flight_locks.clear()
+                self._flight_locks[key] = lock
+            return lock
 
     def daily_bars(self, symbol: str, cutoff: datetime) -> tuple[tuple[SwingBar, ...], tuple[date, ...]]:
         """Return daily bars and the exchange sessions they cover, including gaps."""
@@ -168,11 +207,14 @@ class ChartMarketDataService:
             key = (symbol, start, through)
             rows = self._daily_cache.get(key, self._daily_ttl)
             if rows is None:
-                try:
-                    rows = self._aggregates(symbol, 1, 'day', start, through)
-                except MassiveRestError:
-                    break
-                self._daily_cache.put(key, rows)
+                with self._flight_lock(('daily', key)):
+                    rows = self._daily_cache.get(key, self._daily_ttl)
+                    if rows is None:
+                        try:
+                            rows = self._aggregates(symbol, 1, 'day', start, through)
+                        except MassiveRestError:
+                            break
+                        self._daily_cache.put(key, rows)
             for row in rows:
                 event_at = row['event_at']
                 day = event_at.astimezone(NEW_YORK).date()
@@ -234,11 +276,16 @@ class ChartMarketDataService:
         if cached is not None and timedelta(0) <= now - cached[0] < timedelta(seconds=ttl):
             candles = cached[1]
         else:
-            try:
-                candles = self._recent_candles(symbol, frame, session, limit, now, local.date())
-            except MassiveRestError:
-                return {**result, 'reason': 'provider_unavailable'}
-            self._intraday_cache.put(key, (now, candles))
+            with self._flight_lock(('intraday', symbol, frame, session, limit)):
+                cached = self._intraday_cache.get(key, ttl)
+                if cached is not None and timedelta(0) <= now - cached[0] < timedelta(seconds=ttl):
+                    candles = cached[1]
+                else:
+                    try:
+                        candles = self._recent_candles(symbol, frame, session, limit, now, local.date())
+                    except MassiveRestError:
+                        return {**result, 'reason': 'provider_unavailable'}
+                    self._intraday_cache.put(key, (now, candles))
         if not candles:
             return {**result, 'reason': 'no_bars'}
         return {**result, 'available': True, 'candles': [candle.copy() for candle in candles]}

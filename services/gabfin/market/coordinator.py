@@ -24,6 +24,11 @@ from gabfin.contracts.subscriptions import SubscriptionKey, SequenceRule
 from gabfin.market.sequences import SequenceTracker
 from gabfin.market.stream import QuoteStream
 
+_UUID = TypeAdapter(UUID)
+_POSITIVE_COUNTER = TypeAdapter(PositiveCounter)
+_UTC_TIMESTAMP = TypeAdapter(UtcTimestamp)
+_MARKET_EVENT = TypeAdapter(MarketEvent)
+
 
 class SnapshotRequired(ValueError):
     """Epoch/cursor retention mismatch; resume only from a new full snapshot."""
@@ -45,12 +50,11 @@ class MarketCoordinator:
     def __init__(self, instrument_ids, *, source, replay_capacity, max_bars, builders=None,
                  builder_factory=None, required_channels=('quote',), required_keys=None,
                  sequence_rules=(), clock=lambda: datetime.now(timezone.utc)):
-        ids = tuple(TypeAdapter(UUID).validate_python(value) for value in instrument_ids)
+        ids = tuple(_UUID.validate_python(value) for value in instrument_ids)
         if not ids or len(ids) > 1000 or len(set(ids)) != len(ids):
             raise ValueError('A finite, unique instrument set is required')
-        counter = TypeAdapter(PositiveCounter)
-        self._capacity = counter.validate_python(replay_capacity)
-        self._max_bars = counter.validate_python(max_bars)
+        self._capacity = _POSITIVE_COUNTER.validate_python(replay_capacity)
+        self._max_bars = _POSITIVE_COUNTER.validate_python(max_bars)
         self._source, self._clock = source, clock
         self._builder_factory = builder_factory
         if required_keys is not None:
@@ -101,7 +105,7 @@ class MarketCoordinator:
                                 start=self.now(), reason='bootstrap_unverified')
 
     def now(self):
-        return TypeAdapter(UtcTimestamp).validate_python(self._clock())
+        return _UTC_TIMESTAMP.validate_python(self._clock())
 
     @property
     def epoch(self):
@@ -146,7 +150,7 @@ class MarketCoordinator:
             raise ValueError('A finite, unique key set is required')
         ids = tuple(dict.fromkeys(key.instrument_id for key in keys))
         if instrument_ids is not None:
-            declared = tuple(TypeAdapter(UUID).validate_python(value)
+            declared = tuple(_UUID.validate_python(value)
                              for value in instrument_ids)
             if not set(ids) <= set(declared):
                 raise ValueError('A required key names an undeclared instrument')
@@ -224,7 +228,7 @@ class MarketCoordinator:
             return []
         if epoch is not None and epoch != self._position.epoch:
             return []
-        event = TypeAdapter(MarketEvent).validate_python(event.model_dump(mode='python'))
+        event = _MARKET_EVENT.validate_python(event)
         if event.instrument_id not in self._streams or event.source != self._source:
             raise ValueError('Unregistered source/instrument')
         if self._event_key(event) not in self._required_keys:
