@@ -11,6 +11,50 @@
         "context": {"type": "object"}
       }
     },
+    "grade": {
+      "enum": ["A+", "A", "A-", "B+", "B", "B-", "C", "avoid", "insufficient_data"]
+    },
+    "stance": {
+      "enum": ["breakout_trigger", "pullback_entry", "hold_monitor", "wait", "avoid", "insufficient_data"]
+    },
+    "key_level": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "price", "rationale", "evidence_id"],
+      "properties": {
+        "kind": {"enum": ["pivot_entry", "support", "invalidation_stop", "resistance", "target"]},
+        "price": {"type": "string", "minLength": 1, "maxLength": 40},
+        "rationale": {"type": "string", "minLength": 1, "maxLength": 200},
+        "evidence_id": {"type": "string", "format": "uuid"},
+        "evidence_label": {"type": "string", "minLength": 1, "maxLength": 120}
+      }
+    },
+    "scenario": {
+      "type": "object", "additionalProperties": false,
+      "required": ["case", "trigger", "outcome", "evidence_id"],
+      "properties": {
+        "case": {"enum": ["bull", "base", "bear"]},
+        "trigger": {"type": "string", "minLength": 1, "maxLength": 200},
+        "outcome": {"type": "string", "minLength": 1, "maxLength": 240},
+        "risk_reward": {"type": "string", "minLength": 1, "maxLength": 32},
+        "evidence_id": {"type": "string", "format": "uuid"},
+        "evidence_label": {"type": "string", "minLength": 1, "maxLength": 120}
+      }
+    },
+    "sizing_guidance": {
+      "type": "object", "additionalProperties": false,
+      "required": ["rationale", "evidence_id"],
+      "properties": {
+        "max_position_pct": {"type": ["string", "null"], "maxLength": 32},
+        "suggested_r_fraction": {"type": ["string", "null"], "maxLength": 32},
+        "one_r_usd": {"type": ["string", "null"], "maxLength": 32},
+        "max_risk_usd": {"type": ["string", "null"], "maxLength": 32},
+        "risk_per_share": {"type": ["string", "null"], "maxLength": 32},
+        "est_shares_range": {"type": ["string", "null"], "maxLength": 48},
+        "regime_multiplier": {"type": ["string", "null"], "maxLength": 32},
+        "rationale": {"type": "string", "minLength": 1, "maxLength": 400},
+        "evidence_id": {"type": "string", "format": "uuid"}
+      }
+    },
     "output": {
       "type": "object", "additionalProperties": false,
       "required": ["role", "snapshot_id", "findings", "missing_data"],
@@ -27,10 +71,20 @@
           }
         }},
         "missing_data": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "verdict_summary": {"type": "string", "minLength": 1, "maxLength": 400},
-        "horizon": {"type": "string", "minLength": 1, "maxLength": 120},
-        "invalidation": {"type": "string", "minLength": 1, "maxLength": 300},
-        "gap_disclosures": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 240}},
+        "verdict_summary": {"type": "string", "minLength": 1, "maxLength": 1500},
+        "horizon": {"type": "string", "minLength": 1, "maxLength": 240},
+        "invalidation": {"type": "string", "minLength": 1, "maxLength": 600},
+        "gap_disclosures": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 400}},
+        "bias": {"enum": ["bullish", "neutral", "bearish"]},
+        "setup_grade": {"$ref": "#/$defs/grade"},
+        "action_stance": {"$ref": "#/$defs/stance"},
+        "regime": {"enum": ["risk_on", "neutral", "defensive", "unknown"]},
+        "event_risk": {"enum": ["clear", "caution_earnings_near", "high_macro_event", "unknown"]},
+        "veto_flags": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 80}},
+        "valid_until_sessions": {"type": "integer", "minimum": 1, "maximum": 60},
+        "key_levels": {"type": "array", "items": {"$ref": "#/$defs/key_level"}},
+        "scenarios": {"type": "array", "items": {"$ref": "#/$defs/scenario"}},
+        "sizing_guidance": {"$ref": "#/$defs/sizing_guidance"},
         "playbook_refs": {"type": "array", "items": {
           "type": "object", "additionalProperties": false,
           "required": ["card_id", "content_hash", "evidence_id", "status"],
@@ -39,7 +93,7 @@
             "content_hash": {"type": "string", "minLength": 1},
             "evidence_id": {"type": "string", "format": "uuid"},
             "status": {"enum": ["aligned", "not_met", "insufficient_data"]},
-            "note": {"type": "string", "maxLength": 240}
+            "note": {"type": "string", "maxLength": 500}
           }
         }},
         "counter_evidence": {"type": "array", "items": {

@@ -83,10 +83,11 @@ def http_transport(request):
 
 
 class AlpacaPaperBroker:
-    def __init__(self,config,*,clock,symbol_lookup,transport=None):
+    def __init__(self,config,*,clock,symbol_lookup,transport=None,default_capture_seconds=5):
         self.config = PaperConfig.model_validate(config.model_dump())
         self.clock,self.symbol_lookup = clock,symbol_lookup
         self.transport = transport or http_transport
+        self.default_capture_seconds = default_capture_seconds
 
     def _request(self,method,path,body=None,*,missing=False,array=False):
         request = HttpRequest(method,ORIGIN+path,{'APCA-API-KEY-ID':self.config.api_key.get_secret_value(),
@@ -154,14 +155,16 @@ class AlpacaPaperBroker:
         except Exception:
             raise BrokerUnavailable() from None
 
-    def capture_account(self,*,expected_account_id,instrument_lookup,max_capture_seconds=5):
+    def capture_account(self,*,expected_account_id,instrument_lookup,max_capture_seconds=None,allow_live_mtm=True,
+                        allow_unknown_external_symbols=False):
         from uuid import uuid4
         from gabfin.contracts.common import Money
         from gabfin.contracts.support import AccountSnapshot, Position
         from gabfin.oms.account import AccountCapture, PendingOrder
         from gabfin.oms.position_value import PositionValue
         try:
-            if max_capture_seconds<=0:
+            capture_budget = self.default_capture_seconds if max_capture_seconds is None else max_capture_seconds
+            if capture_budget<=0:
                 raise ValueError('Invalid capture budget')
             started=self.clock()
             before=self._request('GET','/v2/account')
@@ -169,14 +172,20 @@ class AlpacaPaperBroker:
             orders=self._request('GET','/v2/orders?status=open&limit=500&direction=asc',array=True)
             after=self._request('GET','/v2/account')
             now=self.clock()
-            fields=('id','status','currency','equity','buying_power','trading_blocked','account_blocked','shorting_enabled')
-            if any(before[key]!=after[key] for key in fields):
+            structural=('id','status','currency','trading_blocked','account_blocked','shorting_enabled')
+            if any(before[key]!=after[key] for key in structural):
+                raise ValueError('Account changed during capture')
+            if ('cash' in before or 'cash' in after) and before.get('cash')!=after.get('cash'):
+                raise ValueError('Account cash changed during capture')
+            # When flat (no open positions) or strict mode, equity and buying_power must also stay invariant.
+            # When open positions exist, mark-to-market equity/buying_power tick continuously during live RTH.
+            if (not positions or not allow_live_mtm) and any(before[key]!=after[key] for key in ('equity','buying_power')):
                 raise ValueError('Account changed during capture')
             if (not expected_account_id or after['id']!=expected_account_id or after['status']!='ACTIVE'
                     or after['currency']!='USD' or after['trading_blocked'] is not False
                     or after['account_blocked'] is not False or type(after['shorting_enabled']) is not bool):
                 raise ValueError('Unusable account')
-            if started.tzinfo is None or now.tzinfo is None or not 0<=(now-started).total_seconds()<max_capture_seconds:
+            if started.tzinfo is None or now.tzinfo is None or not 0<=(now-started).total_seconds()<capture_budget:
                 raise ValueError('Capture stale')
             def number(value):
                 if not isinstance(value,str):
@@ -185,13 +194,20 @@ class AlpacaPaperBroker:
                 if not result.is_finite():
                     raise ValueError('Nonfinite value')
                 return result
+            def _resolve_inst(sym_text):
+                resolved = instrument_lookup(sym_text)
+                if isinstance(resolved, UUID):
+                    return resolved
+                if allow_unknown_external_symbols and isinstance(sym_text, str) and re.fullmatch(r'[A-Z][A-Z0-9.-]{0,14}', sym_text):
+                    return uuid5(NAMESPACE_URL, 'gabfin:external:us:equity:' + sym_text)
+                return None
             equity,buying_power=number(after['equity']),number(after['buying_power'])
             if equity<=0 or buying_power<0:
                 raise ValueError('Invalid account balances')
             captured=[]; gross=Decimal(0); instruments=set()
             capture_id=uuid4(); valuations=[]
             for row in positions:
-                instrument=instrument_lookup(row['symbol'])
+                instrument=_resolve_inst(row['symbol'])
                 if not isinstance(instrument,UUID) or instrument in instruments:
                     raise ValueError('Unknown or duplicate position')
                 instruments.add(instrument)
@@ -208,7 +224,7 @@ class AlpacaPaperBroker:
                 raise ValueError('Open order page may be incomplete')
             pending=[]; keys=set()
             for row in orders:
-                instrument=instrument_lookup(row['symbol'])
+                instrument=_resolve_inst(row['symbol'])
                 if not isinstance(instrument,UUID) or row['id'] in keys or row['side'] not in ('buy','sell'):
                     raise ValueError('Invalid open order')
                 keys.add(row['id'])
@@ -262,3 +278,186 @@ class AlpacaPaperBroker:
             return event
         self._request('DELETE','/v2/orders/'+event.broker_id)
         return None  # HTTP 204 acknowledges request, not terminal order state.
+
+    def submit_protective_stop(self,*,symbol,side,qty,stop_price,client_order_id,limit_price=None):
+        """Place a broker-side GTC protective stop (or stop_limit) order on Alpaca Paper."""
+        try:
+            sym = str(symbol).strip().upper()
+            if not re.fullmatch(r'[A-Z][A-Z0-9.-]{0,14}', sym):
+                raise ValueError('Invalid symbol')
+            if side not in ('buy', 'sell'):
+                raise ValueError('Invalid side')
+            q = Decimal(qty)
+            stp = Decimal(stop_price)
+            if not q.is_finite() or q <= 0 or q != q.to_integral_value():
+                raise ValueError('Positive whole-share qty required')
+            if not stp.is_finite() or stp <= 0:
+                raise ValueError('Positive stop_price required')
+            cid = str(UUID(str(client_order_id)))
+            body = {
+                'symbol': sym,
+                'side': side,
+                'qty': str(q),
+                'type': 'stop_limit' if limit_price is not None else 'stop',
+                'time_in_force': 'gtc',
+                'stop_price': str(stp),
+                'client_order_id': cid,
+            }
+            if limit_price is not None:
+                lp = Decimal(limit_price)
+                if not lp.is_finite() or lp <= 0:
+                    raise ValueError('Positive limit_price required')
+                body['limit_price'] = str(lp)
+            data = self._request('POST', '/v2/orders', body)
+            broker_id = data.get('id')
+            if not isinstance(broker_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', broker_id):
+                raise ValueError('Invalid broker id')
+            return {
+                'broker_id': broker_id,
+                'client_order_id': str(data.get('client_order_id') or cid),
+                'symbol': str(data.get('symbol') or sym),
+                'side': str(data.get('side') or side),
+                'qty': str(data.get('qty') or q),
+                'stop_price': str(data.get('stop_price') or stp),
+                'status': str(data.get('status') or 'accepted'),
+            }
+        except Exception:
+            raise BrokerUnavailable() from None
+
+    def replace_order(self,broker_id,*,qty=None,stop_price=None,limit_price=None,client_order_id=None):
+        """Atomically ratchet a broker-side protective order via PATCH /v2/orders/{id}."""
+        try:
+            bid = str(broker_id)
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', bid):
+                raise ValueError('Invalid broker id')
+            body = {}
+            if qty is not None:
+                q = Decimal(qty)
+                if not q.is_finite() or q <= 0 or q != q.to_integral_value():
+                    raise ValueError('Invalid qty')
+                body['qty'] = str(q)
+            if stop_price is not None:
+                stp = Decimal(stop_price)
+                if not stp.is_finite() or stp <= 0:
+                    raise ValueError('Invalid stop_price')
+                body['stop_price'] = str(stp)
+            if limit_price is not None:
+                lp = Decimal(limit_price)
+                if not lp.is_finite() or lp <= 0:
+                    raise ValueError('Invalid limit_price')
+                body['limit_price'] = str(lp)
+            if client_order_id is not None:
+                body['client_order_id'] = str(UUID(str(client_order_id)))
+            if not body:
+                raise ValueError('Empty replace payload')
+            data = self._request('PATCH', '/v2/orders/' + bid, body)
+            return {
+                'broker_id': str(data.get('id') or bid),
+                'client_order_id': str(data.get('client_order_id') or ''),
+                'stop_price': str(data.get('stop_price') or (stop_price if stop_price is not None else '')),
+                'status': str(data.get('status') or 'replaced'),
+            }
+        except Exception:
+            raise BrokerUnavailable() from None
+
+    def cancel_by_broker_id(self,broker_id):
+        """Cancel an open order directly by validated Alpaca broker order ID."""
+        try:
+            bid = str(broker_id)
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', bid):
+                raise ValueError('Invalid broker id')
+            self._request('DELETE', '/v2/orders/' + bid, missing=True)
+            return True
+        except Exception:
+            raise BrokerUnavailable() from None
+
+
+TRADE_UPDATES_WS_URL = 'wss://paper-api.alpaca.markets/stream'
+
+
+class AlpacaTradeUpdatesStream:
+    """Event-driven Alpaca Paper `trade_updates` WebSocket consumer (0 REST quota).
+
+    Consumes live fill/cancel/reject push notifications so the swing executor does not
+    poll REST every second (keeping REST usage well below Alpaca's 200 req/min limit).
+    """
+
+    def __init__(self, config: PaperConfig, *, on_update, url: str = TRADE_UPDATES_WS_URL):
+        self.config = PaperConfig.model_validate(config.model_dump())
+        self.on_update = on_update
+        self.url = url
+        self.connected = False
+        self.events_received = 0
+        self.last_event_at: datetime | None = None
+
+    def parse_message(self, raw: str | bytes) -> dict | None:
+        text = raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
+        payload = json.loads(text)
+        if not isinstance(payload, dict):
+            return None
+        if payload.get('stream') != 'trade_updates':
+            return None
+        data = payload.get('data')
+        if not isinstance(data, dict):
+            return None
+        order = data.get('order')
+        if not isinstance(order, dict):
+            return None
+        return {
+            'event': str(data.get('event') or ''),
+            'broker_id': str(order.get('id') or ''),
+            'client_order_id': str(order.get('client_order_id') or ''),
+            'symbol': str(order.get('symbol') or ''),
+            'side': str(order.get('side') or ''),
+            'status': str(order.get('status') or ''),
+            'qty': str(order.get('qty') or '0'),
+            'filled_qty': str(order.get('filled_qty') or '0'),
+            'filled_avg_price': order.get('filled_avg_price'),
+            'updated_at': order.get('updated_at'),
+            'raw': data,
+        }
+
+    async def run(self, stop_event, *, ws_connect=None) -> None:
+        import asyncio
+        if ws_connect is None:
+            import websockets
+            ws_connect = websockets.connect
+        backoff = 1.0
+        while not stop_event.is_set():
+            try:
+                async with ws_connect(self.url, ping_interval=30, ping_timeout=60) as ws:
+                    await ws.send(json.dumps({
+                        'action': 'auth',
+                        'key': self.config.api_key.get_secret_value(),
+                        'secret': self.config.api_secret.get_secret_value(),
+                    }))
+                    await ws.send(json.dumps({
+                        'action': 'listen',
+                        'data': {'streams': ['trade_updates']},
+                    }))
+                    self.connected = True
+                    backoff = 1.0
+                    while not stop_event.is_set():
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
+                        except TimeoutError:
+                            continue
+                        parsed = self.parse_message(raw)
+                        if parsed is not None:
+                            self.events_received += 1
+                            from datetime import timezone as _tz
+                            self.last_event_at = datetime.now(_tz.utc)
+                            result = self.on_update(parsed)
+                            if asyncio.iscoroutine(result):
+                                await result
+            except asyncio.CancelledError:
+                self.connected = False
+                raise
+            except Exception:
+                self.connected = False
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=backoff)
+                except TimeoutError:
+                    pass
+                backoff = min(30.0, backoff * 2.0)
+        self.connected = False

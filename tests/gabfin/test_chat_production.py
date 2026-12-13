@@ -270,7 +270,8 @@ def test_chat_and_research_cannot_both_spend_the_same_money(tmp_path):
         return ModelReply({'answer': 'ok'}, 1, 1, 'served-v1')
 
     service = ChatService(model=model, budget=chat_budget,
-                          model_name='priced-model-v1')
+                          model_name='priced-model-v1',
+                          max_input_tokens=12000)
     # The chat turn took its hold and settled it against the provider's
     # own usage, so the ledger records what was really spent.
     chat_result = asyncio.run(service.respond(

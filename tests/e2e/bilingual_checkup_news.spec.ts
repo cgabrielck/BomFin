@@ -619,9 +619,6 @@ async function mockAllRoutes(page: Page) {
     return route.fulfill({ json: buildIntradayAnnotations(symbol, timeframe) });
   });
 
-  await page.route('**/v1/strategies/triage', (route) =>
-    route.fulfill({ json: { execution_authority: 'none', items: [] } }),
-  );
   await page.route('**/v1/strategies/preferences', (route) =>
     route.fulfill({ json: { preferences: {} } }),
   );

@@ -41,12 +41,14 @@ class AccountReconciler:
     Does not release reservations, settle P&L or activate a trading runtime.
     Caller supplies captures from the trusted adapter, never from an API client.
     """
-    def __init__(self,engine,*,expected_broker_account_id,max_age_seconds=5):
+    def __init__(self,engine,*,expected_broker_account_id,max_age_seconds=5,allow_external_positions=False):
         if not expected_broker_account_id or max_age_seconds<=0:
             raise ValueError('Broker account identity and age budget required')
         self.engine=engine
         self.expected=expected_broker_account_id
         self.max_age_seconds=max_age_seconds
+        self.allow_external_positions=bool(allow_external_positions)
+        self.last_external_positions=()
         with engine.store.transaction() as db:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS oms_account_captures (
@@ -77,28 +79,58 @@ class AccountReconciler:
             if any(order.status in ('unknown','send_pending') for order in orders):
                 problems.append('unresolved_order')
             expected_positions={}
+            managed_instruments=set()
             for order in orders:
                 signed=order.cum_fill_qty*(1 if order.side=='long' else -1)
                 key=UUID(order.instrument)
+                managed_instruments.add(key)
                 expected_positions[key]=expected_positions.get(key,Decimal(0))+signed
             expected_positions={key:qty for key,qty in expected_positions.items() if qty!=0}
             actual={position.instrument_id:position.quantity for position in capture.positions if position.quantity!=0}
-            if len(actual)!=len(capture.positions) or actual!=expected_positions:
+            external_positions=()
+            if len(actual)!=len(capture.positions):
                 problems.append('position_mismatch')
+            elif self.allow_external_positions:
+                # Two-tier reconciliation: any mismatch on OMS-managed instruments strictly fails closed,
+                # while unrelated external manual holdings are surfaced for visibility without blocking entries.
+                managed_actual={key:qty for key,qty in actual.items() if key in managed_instruments or key in expected_positions}
+                external_positions=tuple(
+                    (key,qty) for key,qty in actual.items()
+                    if key not in managed_instruments and key not in expected_positions
+                )
+                if managed_actual!=expected_positions:
+                    problems.append('position_mismatch')
+            elif actual!=expected_positions:
+                problems.append('position_mismatch')
+            self.last_external_positions=external_positions
             local={str(order.id):order for order in orders}
+            protective_rows = db.execute(
+                "SELECT * FROM oms_protective_orders WHERE account_id=? AND status NOT IN ('filled','canceled','rejected','expired')",
+                (e.account_id,),
+            ).fetchall()
+            protective_by_cid = {str(r['client_order_id']): r for r in protective_rows}
+            protective_by_bid = {str(r['broker_id']): r for r in protective_rows}
             external={order.client_order_id:order for order in capture.pending_orders}
             if len(external)!=len(capture.pending_orders):
                 problems.append('duplicate_open_order')
             for key,order in external.items():
                 own=local.get(key)
-                if own is None:
-                    problems.append('untracked_open_order')
-                elif (order.instrument!=UUID(own.instrument)
-                      or (own.broker_id is not None and own.broker_id!=order.broker_id)
-                      or order.remaining_quantity!=own.quantity-own.cum_fill_qty
-                      or order.side!=('buy' if own.side=='long' else 'sell')
-                      or own.status not in ('acknowledged','partial','unknown','send_pending')):
-                    problems.append('open_order_mismatch')
+                if own is not None:
+                    if (order.instrument!=UUID(own.instrument)
+                          or (own.broker_id is not None and own.broker_id!=order.broker_id)
+                          or order.remaining_quantity!=own.quantity-own.cum_fill_qty
+                          or order.side!=('buy' if own.side=='long' else 'sell')
+                          or own.status not in ('acknowledged','partial','unknown','send_pending')):
+                        problems.append('open_order_mismatch')
+                    continue
+                prot = protective_by_cid.get(key) or protective_by_bid.get(order.broker_id)
+                if prot is not None:
+                    if (order.instrument != UUID(prot['instrument'])
+                            or order.side != prot['side']
+                            or order.remaining_quantity != Decimal(prot['qty'])):
+                        problems.append('open_order_mismatch')
+                    continue
+                problems.append('untracked_open_order')
             for order in orders:
                 if order.status in ('acknowledged','partial') and str(order.id) not in external:
                     problems.append('open_order_missing')
@@ -112,6 +144,7 @@ class AccountReconciler:
                 gross_exposure=str(capture.gross_exposure),shorting_enabled=capture.shorting_enabled,
                 atomic=capture.atomic,cash=str(capture.cash) if capture.cash is not None else None,
                 day_pnl=str(capture.day_pnl) if capture.day_pnl is not None else None,
+                external_positions=[dict(instrument_id=str(k),quantity=str(q)) for k,q in external_positions],
                 position_values=None if capture.position_values is None else [dict(
                     account_id=p.account_id,capture_id=str(p.capture_id),instrument_symbol=p.instrument_symbol,
                     quantity=str(p.quantity),market_value=str(p.market_value) if p.market_value is not None else None,

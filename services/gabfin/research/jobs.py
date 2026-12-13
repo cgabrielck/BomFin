@@ -72,7 +72,7 @@ DEFAULT_MAX_CONCURRENCY = 2
 #: The wall-clock limit on one job, in seconds. The role card also
 #: carries a per-node deadline; this is the outer bound on the whole
 #: job, so a job cannot run forever whatever the roles do.
-DEFAULT_JOB_DEADLINE_SECONDS = 300.0
+DEFAULT_JOB_DEADLINE_SECONDS = 600.0
 #: The number of jobs the list route returns.
 DEFAULT_LIST_LIMIT = 20
 
@@ -149,6 +149,7 @@ class ResearchJobs:
              origin TEXT NOT NULL DEFAULT 'manual',
              triggered_by TEXT,
              language TEXT,
+             model TEXT,
              created_at TEXT NOT NULL,
              updated_at TEXT NOT NULL)""",
         """CREATE TABLE IF NOT EXISTS report_translations(
@@ -169,6 +170,7 @@ class ResearchJobs:
     _MIGRATION_COLUMNS = (
         *_ORIGIN_COLUMNS,
         ('language', 'TEXT'),
+        ('model', 'TEXT'),
     )
 
     def __init__(self, *, store, service=None, capture=None,
@@ -179,11 +181,13 @@ class ResearchJobs:
                  max_concurrency: int = DEFAULT_MAX_CONCURRENCY,
                  deadline_seconds: float = DEFAULT_JOB_DEADLINE_SECONDS,
                  clock: Callable[[], datetime] | None = None,
-                 instrument_directory=None, postmortem=None):
+                 instrument_directory=None, postmortem=None,
+                 on_completed: Callable[[str, dict[str, Any]], Any] | None = None):
         self.store = store
         self.service = service
         self.postmortem = postmortem
         self.capture = capture
+        self._on_completed = on_completed
         self._instrument_ids = frozenset(str(item) for item in instrument_ids)
         self.instrument_directory = instrument_directory
         self.roles_dir = roles_dir
@@ -217,6 +221,18 @@ class ResearchJobs:
         """
         return (self.service is not None and self.capture is not None
                 and bool(self.instrument_ids))
+
+    @property
+    def default_model(self) -> str | None:
+        if self.service is None:
+            return None
+        return getattr(self.service, 'default_model', None)
+
+    @property
+    def available_models(self) -> tuple[str, ...]:
+        if self.service is None:
+            return ()
+        return tuple(getattr(self.service, 'available_models', ()) or ())
 
     @property
     def reason(self) -> str | None:
@@ -302,7 +318,7 @@ class ResearchJobs:
 
     def _row_to_record(self, row: Sequence[Any]) -> dict[str, Any]:
         (job_id, owner, instrument_id, role, status, snapshot_id, result,
-         error, origin, triggered_by, language, created_at, updated_at) = row
+         error, origin, triggered_by, language, model, created_at, updated_at) = row
         return {
             'job_id': job_id,
             'owner': owner,
@@ -315,6 +331,7 @@ class ResearchJobs:
             'origin': origin or DEFAULT_JOB_ORIGIN,
             'triggered_by': triggered_by or None,
             'language': language or None,
+            'model': model or None,
             'created_at': created_at,
             'updated_at': updated_at,
         }
@@ -322,14 +339,15 @@ class ResearchJobs:
     #: The columns every job read selects, in the order
     #: `_row_to_record` unpacks them.
     _COLUMNS = ('job_id, owner, instrument_id, role, status, snapshot_id,'
-                ' result, error, origin, triggered_by, language, created_at, updated_at')
+                ' result, error, origin, triggered_by, language, model, created_at, updated_at')
 
     # --- the queue --------------------------------------------------------
 
     def enqueue(self, *, owner: str, instrument_id: UUID, role: str | None,
                 origin: str = DEFAULT_JOB_ORIGIN,
                 triggered_by: str | None = None,
-                language: str | None = None) -> str:
+                language: str | None = None,
+                model: str | None = None) -> str:
         """Record one queued job and return its id.
 
         The record is written before the job runs, so a crash leaves
@@ -358,6 +376,10 @@ class ResearchJobs:
             raise JobError('Unknown research job origin')
         if language is not None and language not in ('zh-TW', 'en'):
             raise JobError('Unknown research job language')
+        if model is not None:
+            allowed = self.available_models
+            if not allowed or model not in allowed:
+                raise JobError('Unknown research model')
         identifier = str(uuid.uuid4())
         moment = self._clock().isoformat()
         record = {
@@ -372,6 +394,7 @@ class ResearchJobs:
             'origin': origin,
             'triggered_by': triggered_by,
             'language': language,
+            'model': model,
             'created_at': moment,
             'updated_at': moment,
         }
@@ -387,13 +410,13 @@ class ResearchJobs:
             connection.execute(
                 "INSERT OR REPLACE INTO research_jobs"
                 "(job_id, owner, instrument_id, role, status, snapshot_id,"
-                " result, error, origin, triggered_by, language, created_at, updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " result, error, origin, triggered_by, language, model, created_at, updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (record['job_id'], record['owner'], record['instrument_id'],
                  record['role'], record['status'], record['snapshot_id'],
                  record.get('result') or '', record.get('error') or '',
                  record['origin'], record['triggered_by'], record['language'],
-                 record['created_at'], record['updated_at']))
+                 record['model'], record['created_at'], record['updated_at']))
             connection.commit()
         except BaseException:
             connection.rollback()
@@ -642,7 +665,8 @@ class ResearchJobs:
                 (self.postmortem.run(snapshot_id, owner=record['owner'])
                  if record['role'] == 'postmortem'
                  else _call_service_run(self.service, snapshot_id, role=record['role'],
-                                        language=record.get('language'))),
+                                        language=record.get('language'),
+                                        model=record.get('model'))),
                 self.deadline_seconds)
         except asyncio.TimeoutError:
             self._update(job_id, status='failed', error='DeadlineExceeded',
@@ -661,6 +685,17 @@ class ResearchJobs:
                      result=_text(_result_of(result)),
                      error=None if status == 'completed' else 'HarnessRejected',
                      updated_at=self._clock().isoformat())
+        if status == 'completed' and self._on_completed is not None:
+            async def _run_hook() -> None:
+                try:
+                    outcome = self._on_completed(job_id, record)
+                    if inspect.isawaitable(outcome):
+                        await outcome
+                except Exception:
+                    return
+            hook_task = asyncio.create_task(_run_hook())
+            self._tasks.add(hook_task)
+            hook_task.add_done_callback(self._tasks.discard)
 
     async def _capture(self, instrument_id: UUID, cutoff: datetime) -> UUID:
         """Freeze one snapshot at the server's own cutoff.
@@ -680,20 +715,20 @@ class ResearchJobs:
 
 
 def _call_service_run(service: Any, snapshot_id: UUID, *, role: str | None,
-                      language: str | None) -> Any:
-    """Invoke `service.run` with `language` only when the service signature accepts it."""
+                      language: str | None, model: str | None = None) -> Any:
+    """Invoke `service.run` with `language`/`model` only when the service signature accepts them."""
     try:
         parameters = inspect.signature(service.run).parameters
     except (TypeError, ValueError):
         parameters = {}
-    accepts_language = (
-        'language' in parameters
-        or any(parameter.kind is inspect.Parameter.VAR_KEYWORD
-               for parameter in parameters.values())
-    )
-    if accepts_language:
-        return service.run(snapshot_id, role=role, language=language)
-    return service.run(snapshot_id, role=role)
+    has_varkw = any(parameter.kind is inspect.Parameter.VAR_KEYWORD
+                    for parameter in parameters.values())
+    kwargs: dict[str, Any] = {'role': role}
+    if 'language' in parameters or has_varkw:
+        kwargs['language'] = language
+    if model is not None and ('model' in parameters or has_varkw):
+        kwargs['model'] = model
+    return service.run(snapshot_id, **kwargs)
 
 
 def _call_capture(capture: Callable, instrument_id: UUID, cutoff: datetime) -> Any:
@@ -750,5 +785,11 @@ def _result_of(result: Any) -> Any:
         if isinstance(gaps, Mapping) and gaps:
             stored['gaps'] = {str(key): list(value) for key, value in gaps.items()
                               if isinstance(value, (list, tuple))}
+        synthesis = result.get('synthesis')
+        if isinstance(synthesis, Mapping) and synthesis:
+            stored['synthesis'] = dict(synthesis)
+        decision_packet = result.get('decision_packet')
+        if isinstance(decision_packet, Mapping) and decision_packet:
+            stored['decision_packet'] = dict(decision_packet)
         return stored
     return None

@@ -11,11 +11,11 @@ forbidden:
   - 不得輸出 StrategyIntent 或任何可執行訂單
   - 證據必須引用快照內存在的 ID，否則視為無效
 budget:
-  max_input_tokens: 20000
-  max_output_tokens: 4000
+  max_input_tokens: 100000
+  max_output_tokens: 8000
   max_attempts_per_node: 2
-  deadline_seconds: 120
+  deadline_seconds: 240
 prompt:
   system: portfolio/system.md.j2
   user: portfolio/user.md.j2
-  version: 2
+  version: 3

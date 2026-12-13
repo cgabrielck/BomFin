@@ -1,5 +1,17 @@
 # Pending tasks
 
+## 統一工程升級（2026-12-13 — 單一真相來源：[2026-12-13-bomfin-unified-upgrade-plan.md](../superpowers/plans/2026-12-13-bomfin-unified-upgrade-plan.md)）
+
+- **Wave 0（延後至明日由 owner 處理）**：Alpaca Paper 手動持倉 `LLY × 8`／`MA × 16` 平倉對齊 `runtime/swing-oms.sqlite`（`LLY × 2`）後重啟 `GabFinDeskServer` 恢復 `controls_connected=true`；工作樹備份 tag／分批 commit 待 owner 指示。
+- **Wave 4 待啟動**。Wave 3 工程交付見 [execution](execution.md)。依統一藍圖，待 Wave 0 持倉對齊及 Wave 1–3 實盤穩定後啟動 `B5-1` 持倉哨兵與 `B5-2` 週度覆盤。
+- **Wave 3B 待驗與待定**。Canary 等待確認 Paper／真倉成交口徑、倉位規則與滑點上限，再接執行器及驗證實際成交。Holdout 維持封存，解鎖與查閱計數語意待定。工作室的逐條篩除數在回測完成後更新，編輯時的即時樣本統計尚未提供。
+
+## 24/7 AI 模擬波段交易（Alpaca Paper）與 Telegram / Web 控制台（2026-12-11 — 全棧實作並已實機掛載波段執行器上線）
+
+- **使用者拍板規格（詳見 [decisions D020](decisions.md)）**：本機 Windows 常駐；僅保留原本 6 套內建策略（不新增日內策略）＋ 通過 `InternalBacktestGate` 的自訂 YAML 策略；取消單一板塊硬擋單（僅純風險顯示）並保留跨策略同標的去重與組合總止損風險上限；採 0–10 分項證據評分卡（7.0 客觀＋3.0 AI 盤前排雷＋HARD VETO）與白話買賣裁決（`買入 · 標準倉`／`半倉` 等，消除 `1.0x/0.5x` 術語）；執行模式命名為 `全自動交易`／`半人工操作`；四段式全市場掃描管線（流動性 Top 200 → 策略命中＋Layer-0 → 動態配額 `K` AI 審查 → 盤中零 LLM 延遲觸價執行＋券商端 GTC 硬停損）；2 步驟 `FLAT` 緊急全平。
+- **已完成並實機上線（證據見 [execution](execution.md) 最新條目）**：`GabFinDeskServer`（`127.0.0.1:19443` PID `42888`）已掛載 `-ExecutorFactory gabfin.ops.swing_setup:swing_executor_factory` 上線，`controls_connected=true`、`entry_ready=true`、`protection_authorized=true`、`mismatches=[]`（既有 2 檔外部手動持倉 `LLY`/`MA` 自動隔離）、`telegram=ready`、`desk-daemon-err.log` `0` bytes。
+- **後續操作**：登入 `https://desktop-btbr5sc.tail2a3fa4.ts.net/#swing` 後可掃描、切換 AI 風格、策略和執行模式。自訂策略編輯和研究回測入口見 [Wave 3 工作室](execution.md)。
+
 ## Session 6–8（Phase F-1 / F-2 / F-3）工程交付已完成 ＋ 剩餘實盤與真實世界閘門
 
 - **Session 7 & 8（Phase F-2 / F-3）已完成並獲 Gate 7/8 Round 11 `APPROVE`（證據見 [decisions D019](decisions.md) 與 [execution](execution.md) 最新條目）**：完成官方核對 2025–2026 CPI/FOMC 日曆、零前視期權歷史採集／自癒 checkpoint／`v1_exact` vs `v2_adaptive_research` 雙軌研究、Task 7 孤立期權 OMS 與跨袖口組合風控預算、20 日券商紙上觀察帳本、本機 5 庫備份／還原演練與 Sentinel、盤前雷達／Payoff／觀察期 Cockpit API & UI，並已重啟 `GabFinDeskServer`（`19443` PID `37040`；全量確定性 Python `3401 passed, 2 skipped`）。
@@ -9,7 +21,7 @@
   1. 於美股正常盤執行 `.\.venv\Scripts\python.exe -B scripts\probe_g2_live_stream.py --seconds 12 --output docs\audit\artifacts\s05-g2\rth-probe-2026-12-09.json`，驗證雙股票＋現役 `SPY` 期權即時跳動（`<2s`、`missing_ts=0`）與 `g2_rth_qualified`。
   2. 確認 Alpaca Paper 手動持倉（`LLY`、`MA`）處置決策（保留期間 `position_mismatch` 會安全阻擋新單）並於必要時更新開盤風控基準（`risk-basis.sqlite`）。
   3. 依 [paper acceptance](../runbooks/paper-acceptance.md) 驗證 `-ExecutorFactory gabfin.ops.orb_setup:orb_executor_factory`、`controls_connected=true` 與全閉環驗收。
-- **機構級回測工作室藍圖已定稿（Rev 2・`handoff-ready-blueprint`，未改任何生產程式碼）**：[2026-12-09-institutional-backtest-studio-plan.md](../superpowers/plans/2026-12-09-institutional-backtest-studio-plan.md) 已依 owner 拍板納入 7 項架構補強（Massive Grouped Daily Bars 建庫、`DTB3` 補登、`Delisting Haircut Policy`、指標向量化＋帳本純 `Decimal`、WSL2 `seccomp` 無 `openat` 持久 NDJSON pipe、Mode 2 四步人工確認、CodeMirror 6 與 `services/gabfin/backtest_studio/` 並存隔離）及四關策略淘汰賽；待按 Phase 1 → Phase 5 啟動實作。
+- **機構級回測工作室 Phase 1 已完成並驗收（[真相對比報告](../audit/2026-12-11-backtest-studio-phase1-comparison.md)）**。完成 `services/gabfin/backtest_studio/`（Massive Grouped Daily 974 日／525 萬根原始日線／35,772 檔含 23,241 退市股、`120.36 MB` ZSTD Parquet、FRED `DTB3`、純 `Decimal` 雙軌引擎 v2、15 組手算契約測試、20/20 Prefix-Invariance `PASS`、`465 passed`、`holdout_consumed=false`、`G7_not_passed`）。
 - **Phase F 真實世界剩餘門檻（Session 7 & 8 尚未自動解鎖項）**：
   1. **多批次歷史期權覆蓋**：續跑 `run_options_coverage_v2.py` 補齊 2022–2025 交易日覆蓋，確認達 `trades>=30` 後方能重新評估 G7（目前 `G7_not_passed`、`holdout_consumed=false`；Massive 歷史 REST 亦不提供歷史 OI）。
   2. **20 日真實券商紙上觀察**：依序累積 20 個完整 XNYS 正常盤真實 `oms.sqlite`＋收盤快照證據日（目前 `0/20`，`simulated_drill` 嚴格排除）與 owner 人工簽核。

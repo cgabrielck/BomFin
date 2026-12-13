@@ -7,7 +7,7 @@ from math import isfinite
 import re
 from threading import RLock
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from gabfin.providers.massive.rest import MassiveRestClient, MassiveRestError
 
@@ -45,6 +45,12 @@ def _object(parent, key) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _last_price(ticker: dict) -> str | None:
+    return (_decimal_string(_object(ticker, 'lastTrade').get('p'))
+            or _decimal_string(_object(ticker, 'min').get('c'))
+            or _decimal_string(_object(ticker, 'day').get('c')))
+
+
 class MassiveSnapshotClient:
     def __init__(self, client: MassiveRestClient, *, clock=time.monotonic, ttl_seconds=5.0):
         if not isfinite(ttl_seconds) or ttl_seconds <= 0:
@@ -70,6 +76,22 @@ class MassiveSnapshotClient:
                     self._cache.popitem(last=False)
         return result
 
+    def latest_trade_prices(self, symbols: tuple[str, ...]) -> dict[str, str]:
+        """Fetch only the requested stocks in one read-only snapshot call."""
+        requested = set(symbols)
+        if not requested:
+            return {}
+        for symbol in requested:
+            validate_stock_symbol(symbol)
+        query = urlencode({'tickers': ','.join(sorted(requested))})
+        result = self._client.get('/v2/snapshot/locale/us/markets/stocks/tickers?' + query, max_attempts=1)
+        prices = {}
+        for ticker in result.get('tickers') or ():
+            if isinstance(ticker, dict) and isinstance(symbol := ticker.get('ticker'), str) and symbol in requested:
+                if (price := _last_price(ticker)) is not None:
+                    prices[symbol] = price
+        return prices
+
     def _fetch(self, symbol: str) -> dict | None:
         path = '/v2/snapshot/locale/us/markets/stocks/tickers/' + quote(symbol, safe='')
         try:
@@ -80,10 +102,10 @@ class MassiveSnapshotClient:
             raise
 
         ticker = _object(body, 'ticker')
-        trade, quote_data = _object(ticker, 'lastTrade'), _object(ticker, 'lastQuote')
+        quote_data = _object(ticker, 'lastQuote')
         minute, day, previous = (_object(ticker, key) for key in ('min', 'day', 'prevDay'))
         day_close = _decimal_string(day.get('c'))
-        price = _decimal_string(trade.get('p')) or _decimal_string(minute.get('c')) or day_close
+        price = _last_price(ticker)
         if price is None:
             return None
 

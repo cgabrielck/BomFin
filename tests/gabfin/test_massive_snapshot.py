@@ -8,11 +8,26 @@ class SnapshotRest:
         self.body = body
         self.paths = []
 
-    def get(self, path):
+    def get(self, path, **kwargs):
         self.paths.append(path)
         if isinstance(self.body, MassiveRestError):
             raise self.body
         return self.body
+
+
+def test_requested_stocks_share_one_snapshot_without_fabricating_missing_prices():
+    from gabfin.providers.massive.snapshot import MassiveSnapshotClient
+
+    rest = SnapshotRest({'tickers': [
+        {'ticker': 'NVDA', 'lastTrade': {'p': 142.68}, 'min': {'c': 140}},
+        {'ticker': 'AMD', 'min': {'c': 161.87}},
+        {'ticker': 'MU', 'lastQuote': {'p': 108}},
+        {'ticker': 'UNREQUESTED', 'lastTrade': {'p': 22}},
+    ]})
+    prices = MassiveSnapshotClient(rest).latest_trade_prices(('NVDA', 'AMD', 'MU'))
+
+    assert prices == {'NVDA': '142.68', 'AMD': '161.87'}
+    assert rest.paths == ['/v2/snapshot/locale/us/markets/stocks/tickers?tickers=AMD%2CMU%2CNVDA']
 
 
 def test_snapshot_normalizes_trade_quote_session_and_previous_close():

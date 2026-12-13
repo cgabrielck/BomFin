@@ -1,10 +1,10 @@
 """Read desk and chat routes, with separate owner-only paper controls."""
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
 import sqlite3
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter,HTTPException,Request
@@ -26,6 +26,66 @@ from gabfin.risk.portfolio_budget import OpenSleeveExposure, PortfolioRiskAlloca
 CHAT_BODY_MAX_BYTES = 16384
 CHAT_VISION_BODY_MAX_BYTES = 524288
 NY = ZoneInfo('America/New_York')
+
+
+def _display_decimal(value):
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
+def _account_display(view, directory):
+    """Decorate the account response with local instrument labels and broker marks."""
+    broker = (view.get('broker_observation') or {}).get('observation') or {}
+    broker_positions = {row['symbol']: row for row in broker.get('positions', ())}
+    # Older executor snapshots can hold broker-observed stocks absent from the local directory.
+    broker_symbols = {
+        str(uuid5(NAMESPACE_URL, prefix + symbol)): symbol
+        for symbol in broker_positions
+        for prefix in ('gabfin:massive:us:stocks:', 'gabfin:external:us:equity:')
+    }
+    order_fills = {row.get('order_id'): row.get('fill_price') for row in view.get('orders', ())}
+    instruments = {}
+    result = dict(view)
+    for collection in ('positions', 'lots', 'orders'):
+        if collection not in view:
+            continue
+        rows = []
+        for original in view[collection]:
+            row = dict(original)
+            identity = row.get('instrument_id') or row.get('instrument')
+            if directory is not None and identity and not row.get('symbol'):
+                if identity not in instruments:
+                    try:
+                        instruments[identity] = directory.by_id(identity)
+                    except (KeyError, sqlite3.Error):
+                        instruments[identity] = {}
+                info = instruments[identity]
+                if info.get('symbol'):
+                    row.update(symbol=info['symbol'], name=info.get('name'))
+            if not row.get('symbol') and identity in broker_symbols:
+                row['symbol'] = broker_symbols[identity]
+            if collection == 'lots' and row.get('entry_price') is None:
+                row['entry_price'] = order_fills.get(row.get('entry_id'))
+            mark = broker_positions.get(row.get('symbol'))
+            quantity = _display_decimal(row.get('quantity'))
+            if (mark is not None and collection == 'positions' and quantity is not None
+                    and quantity == _display_decimal(mark.get('quantity'))):
+                for key in ('avg_entry_price', 'market_value', 'unrealized_pl'):
+                    if row.get(key) is None:
+                        row[key] = mark.get(key)
+            if mark is not None and collection == 'lots':
+                price = _display_decimal(mark.get('current_price'))
+                entry = _display_decimal(row.get('entry_price'))
+                if price is not None and price > 0 and quantity is not None:
+                    row['market_value'] = str(price * quantity)
+                    if entry is not None:
+                        row['unrealized_pl'] = str((price - entry) * quantity)
+            rows.append(row)
+        result[collection] = rows
+    return result
 
 
 def _resolve_expected_basis_account(
@@ -220,6 +280,7 @@ class ChatInput(BaseModel):
     chart_context: ChartContextInput | None = None
     image_data_url: StrictStr | None = None
     language: Literal['zh-TW', 'en'] | None = None
+    model: StrictStr | None = Field(None, min_length=1, max_length=64)
 
 
 def desk_router(store,*,allowed_origin,desk=None,directory=None,jobs=None,chat_service=None,runtime_dir:Path|None=None,clock=None):
@@ -419,7 +480,7 @@ def desk_router(store,*,allowed_origin,desk=None,directory=None,jobs=None,chat_s
             # withhold every value; a driver message must not reach a browser.
             return JSONResponse(unavailable_account_view(),
                 status_code=503,headers={'cache-control':'no-store'})
-        return JSONResponse(view,headers={'cache-control':'no-store'})
+        return JSONResponse(_account_display(view,directory),headers={'cache-control':'no-store'})
 
     @router.post('/v1/controls')
     def control(body:ControlInput,request:Request):
@@ -458,13 +519,18 @@ def desk_router(store,*,allowed_origin,desk=None,directory=None,jobs=None,chat_s
             from starlette.responses import JSONResponse
             return JSONResponse({'configured':False,'reason':'chat_not_configured',
                                  'vision_enabled':False,
+                                 'available_models':[],'default_model':None,
                                  'mode':'read_only','tools':['read_account','resolve_symbols','read_report']},
                                 headers={'cache-control':'no-store'})
         tools=list(getattr(chat_service,'tool_names',lambda:())() or [])
+        available_models=list(getattr(chat_service,'available_models',()) or ())
+        default_model=getattr(chat_service,'default_model',None)
         from starlette.responses import JSONResponse
         return JSONResponse({'configured':bool(chat_service.configured),
                              'reason':chat_service.reason,
                              'vision_enabled':bool(getattr(chat_service,'vision_enabled',False)),
+                             'available_models':available_models,
+                             'default_model':default_model,
                              'mode':'model' if chat_service.configured else 'read_only',
                              'tools':tools or ['read_account','resolve_symbols','read_report']},
                             headers={'cache-control':'no-store'})
@@ -490,8 +556,12 @@ def desk_router(store,*,allowed_origin,desk=None,directory=None,jobs=None,chat_s
         # a scope: the principal is built here from the session the
         # request proved it held.
         if chat_service is not None and chat_service.configured and body.tool is None:
+            if body.model is not None:
+                allowed_models = tuple(getattr(chat_service, 'available_models', ()) or ())
+                if not allowed_models or body.model not in allowed_models:
+                    raise HTTPException(422, 'Invalid model')
             principal=chat_principal(p.actor_id)
-            options = body.model_dump(include={'playbook_lens', 'chart_context', 'image_data_url', 'language'},
+            options = body.model_dump(include={'playbook_lens', 'chart_context', 'image_data_url', 'language', 'model'},
                                       exclude_none=True)
             result=await chat_service.respond(body.message,principal=principal,
                 report_id=str(body.report_id) if body.report_id is not None else None, **options)

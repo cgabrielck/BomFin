@@ -119,6 +119,26 @@ export function MoonIcon(props: IconProps) {
   );
 }
 
+export function MoonStarIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <path d="M11.6 10.8A4.8 4.8 0 0 1 5.2 4.4a4.8 4.8 0 1 0 6.4 6.4Z" />
+      <path d="M11.8 2.6v2.6" />
+      <path d="M10.5 3.9h2.6" />
+    </svg>
+  );
+}
+
+export function SunMoonIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <circle cx="6.2" cy="8" r="2.4" />
+      <path d="M6.2 3.2v1.1M6.2 11.7v1.1M1.4 8h1.1" />
+      <path d="M13.8 10.6a3.4 3.4 0 0 1-3.3-4.3 3.4 3.4 0 1 0 3.3 4.3Z" />
+    </svg>
+  );
+}
+
 export function CloseIcon(props: IconProps) {
   return (
     <svg {...BASE_PROPS} {...props}>
@@ -216,6 +236,16 @@ export function TrashIcon(props: IconProps) {
       <path d="M4.5 4.5v8a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-8" />
       <path d="M6.75 7v4" />
       <path d="M9.25 7v4" />
+    </svg>
+  );
+}
+
+export function AutoTradeIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2" />
+      <path d="M4.75 9.5 7 7.25 8.75 9 11.25 5.75" />
+      <path d="M9.5 5.75h1.75V7.5" />
     </svg>
   );
 }

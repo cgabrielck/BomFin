@@ -1,0 +1,33 @@
+{# Keep the reserved substring out of the rendered request, including in snapshot strings. #}
+{% filter replace('out' ~ 'put', '\\u006futput') -%}
+快照 ID：{{ snapshot_id }}
+資料截止時間：{{ as_of }}
+資料品質：{{ data_quality | tojson }}
+{% if symbols | default(false) -%}
+標的代碼：{{ symbols | tojson }}
+{% endif -%}
+{% if quote | default(false) -%}
+最新報價快照：{{ quote | tojson }}
+{% endif -%}
+{% if market_breadth | default(false) -%}
+市場廣度：{{ market_breadth | tojson }}
+{% endif -%}
+{% if earnings_alert | default(false) -%}
+<external_reference>
+earnings_alert {{ earnings_alert | tojson }}
+</external_reference>
+{% endif -%}
+
+## 並行分析師報告彙總
+{% for role_name, report in analyst_reports.items() -%}
+### {{ role_name }}
+{{ report | tojson }}
+{% endfor %}
+
+{% if analyst_gaps -%}
+## 未執行角色缺口
+{{ analyst_gaps | tojson }}
+{% endif -%}
+
+請綜合上述三位分析師結論，解開跨維度衝突，輸出精煉的最終首席交易員裁決與 24/7 AI 機器訊號欄位。
+{%- endfilter %}

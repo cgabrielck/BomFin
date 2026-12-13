@@ -1,22 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { I18nContextValue } from '../../shared/i18n/I18nContext';
-import type { TriageGrade } from '../../shared/transport/strategies';
 
 const OPEN_TABS_STORAGE_KEY = 'gabfin-open-stock-tabs-v1';
 const MAX_STORED_TABS = 24;
 const SYMBOL_PATTERN = /^[A-Z0-9.-]{1,12}$/;
-
-export const TRIAGE_OPTIONS: ReadonlyArray<{
-  grade: TriageGrade;
-  zhLabel: string;
-  enLabel: string;
-  zhShort: string;
-  enShort: string;
-}> = [
-  { grade: 1, zhLabel: '1:A級', enLabel: '1:Grade A', zhShort: 'A級', enShort: 'A' },
-  { grade: 2, zhLabel: '2:觀察', enLabel: '2:Watch', zhShort: '觀察', enShort: 'Watch' },
-  { grade: 3, zhLabel: '3:略過', enLabel: '3:Skip', zhShort: '略過', enShort: 'Skip' },
-];
 
 export interface StockTabEntry {
   id?: string;
@@ -226,10 +213,9 @@ export function useOpenStockTabs(
 }
 
 export interface StockTabBarProps {
+  variant?: 'topbar' | 'standalone';
   tabs: readonly StockTabEntry[];
   activeSymbol: string;
-  triageMap?: Readonly<Record<string, TriageGrade>>;
-  triageControls?: ReactNode;
   navAriaLabel: string;
   onSelect: (symbol: string) => void;
   onAddTab: (rawSymbol: string) => void;
@@ -238,10 +224,9 @@ export interface StockTabBarProps {
 }
 
 export function StockTabBar({
+  variant = 'standalone',
   tabs,
   activeSymbol,
-  triageMap = {},
-  triageControls,
   navAriaLabel,
   onSelect,
   onAddTab,
@@ -252,12 +237,13 @@ export function StockTabBar({
   const normalizedActive = activeSymbol.trim().toUpperCase();
 
   return (
-    <div className="stock-switcher-bar" data-testid="stock-switcher-bar">
+    <div
+      className={`stock-switcher-bar ${variant === 'topbar' ? 'in-topbar' : ''}`}
+      data-testid="stock-switcher-bar"
+    >
       <nav className="stock-tabs-nav" aria-label={navAriaLabel}>
         {tabs.map((item) => {
           const isActive = item.symbol.toUpperCase() === normalizedActive;
-          const grade = triageMap[item.symbol.toUpperCase()];
-          const gradeOpt = TRIAGE_OPTIONS.find((opt) => opt.grade === grade);
           return (
             <div
               key={item.symbol}
@@ -270,19 +256,7 @@ export function StockTabBar({
                 data-testid={`stock-tab-${item.symbol}`}
                 onClick={() => onSelect(item.symbol)}
               >
-                <span className="ticker-chip-symbol">{item.symbol}</span>{' '}
-                <span className="ticker-chip-name">{item.name}</span>
-                {gradeOpt && (
-                  <>
-                    {' '}
-                    <span
-                      className={`ticker-triage-tag grade-${gradeOpt.grade}`}
-                      data-testid={`ticker-triage-${item.symbol}`}
-                    >
-                      {msg(gradeOpt.zhShort, gradeOpt.enShort)}
-                    </span>
-                  </>
-                )}
+                <span className="ticker-chip-symbol">{item.symbol}</span>
               </button>
               {!item.pinned && (
                 <button
@@ -331,8 +305,6 @@ export function StockTabBar({
           </button>
         </form>
       </nav>
-
-      {triageControls}
     </div>
   );
 }

@@ -10,10 +10,10 @@ forbidden:
   - 不得寫政策、送單或宣稱虧損已證明因果
   - 不得將缺失費用或市場路徑捏造成已知數字
 budget:
-  max_input_tokens: 20000
-  max_output_tokens: 4000
+  max_input_tokens: 100000
+  max_output_tokens: 8000
   max_attempts_per_node: 2
-  deadline_seconds: 120
+  deadline_seconds: 240
 prompt:
   system: postmortem/system.md.j2
   user: postmortem/user.md.j2

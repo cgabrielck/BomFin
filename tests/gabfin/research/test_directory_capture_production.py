@@ -356,7 +356,8 @@ def test_a_missing_account_leaves_the_portfolio_role_a_gap_and_keeps_the_market_
     result = asyncio.run(service.run(snapshot_id))
 
     assert 'portfolio' not in roles, 'the portfolio role ran without account evidence'
-    assert roles == ['discovery', 'technical']
+    assert set(roles) == {'discovery', 'technical', 'synthesizer'}
+    assert roles[-1] == 'synthesizer'
     assert set(result['reports']) == {'discovery', 'technical'}
     assert result['status'] != 'failed'
 
@@ -389,7 +390,8 @@ def test_a_snapshot_with_account_evidence_runs_the_portfolio_role(tmp_path):
     service = ResearchService(store, model=model, roles_dir=ROOT / 'config/agents',
                               schema_dir=ROOT / 'schemas/research')
     result = asyncio.run(service.run(snapshot_id))
-    assert roles == ['discovery', 'technical', 'portfolio']
+    assert set(roles[:3]) == {'discovery', 'technical', 'portfolio'}
+    assert roles[-1] == 'synthesizer'
     assert set(result['reports']) == {'discovery', 'technical', 'portfolio'}
     assert result['status'] == 'success'
 

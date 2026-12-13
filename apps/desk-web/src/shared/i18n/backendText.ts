@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { getSessionCacheEpoch, subscribeSessionCacheClear } from '../cache/deskCache';
 import {
   csrfNonce,
   translateResearchJob,
@@ -592,6 +593,64 @@ function collectProseFields(
     for (const ref of r.playbook_refs ?? []) {
       if (ref.note) texts.push(ref.note);
     }
+    for (const level of r.key_levels ?? []) {
+      if (level.rationale) texts.push(level.rationale);
+      if (level.evidence_label) texts.push(level.evidence_label);
+    }
+    for (const scenario of r.scenarios ?? []) {
+      if (scenario.trigger) texts.push(scenario.trigger);
+      if (scenario.outcome) texts.push(scenario.outcome);
+      if (scenario.risk_reward) texts.push(scenario.risk_reward);
+      if (scenario.evidence_label) texts.push(scenario.evidence_label);
+    }
+    if (r.sizing_guidance?.rationale) texts.push(r.sizing_guidance.rationale);
+    if (r.sizing_guidance?.est_shares_range) texts.push(r.sizing_guidance.est_shares_range);
+  }
+  if ('synthesis' in result && result.synthesis && typeof result.synthesis === 'object') {
+    const s = result.synthesis;
+    if (s.one_line_verdict) texts.push(s.one_line_verdict);
+    if (s.verdict_summary) texts.push(s.verdict_summary);
+    if (s.bull_case) texts.push(s.bull_case);
+    if (s.bear_case) texts.push(s.bear_case);
+    if (s.conflict_resolution) texts.push(s.conflict_resolution);
+    if (s.horizon) texts.push(s.horizon);
+    if (s.invalidation) texts.push(s.invalidation);
+    if (s.risk_reward) texts.push(s.risk_reward);
+    for (const reason of s.downgrade_reasons ?? []) {
+      if (reason) texts.push(reason);
+    }
+    for (const level of s.key_levels ?? []) {
+      if (level.rationale) texts.push(level.rationale);
+      if (level.evidence_label) texts.push(level.evidence_label);
+    }
+    if (s.sizing?.rationale) texts.push(s.sizing.rationale);
+    if (s.sizing?.est_shares_range) texts.push(s.sizing.est_shares_range);
+    for (const finding of s.findings ?? []) {
+      if (finding.text) texts.push(finding.text);
+      if (finding.evidence_label) texts.push(finding.evidence_label);
+    }
+    for (const counter of s.counter_evidence ?? []) {
+      if (counter.text) texts.push(counter.text);
+      if (counter.evidence_label) texts.push(counter.evidence_label);
+    }
+    for (const missing of s.missing_data ?? []) {
+      if (missing) texts.push(missing);
+    }
+    for (const gap of s.gap_disclosures ?? []) {
+      if (gap) texts.push(gap);
+    }
+  }
+  if ('decision_packet' in result && result.decision_packet && typeof result.decision_packet === 'object') {
+    const p = result.decision_packet;
+    if (p.one_line_verdict) texts.push(p.one_line_verdict);
+    if (p.invalidation) texts.push(p.invalidation);
+    for (const reason of p.downgrade_reasons ?? []) {
+      if (reason) texts.push(reason);
+    }
+    for (const level of p.key_levels ?? []) {
+      if (level.rationale) texts.push(level.rationale);
+    }
+    if (p.sizing?.rationale) texts.push(p.sizing.rationale);
   }
   return texts;
 }
@@ -612,13 +671,23 @@ export function needsReportTranslation(
   return texts.some((item) => MULTI_WORD_ENGLISH_PROSE_RE.test(item));
 }
 
+const MAX_TRANSLATED_RESEARCH_CACHE = 30;
+const MAX_FAILED_TRANSLATION_KEYS = 100;
 const translatedResearchCache = new Map<string, ResearchRoleResult | ResearchGraphResult>();
 const inflightTranslations = new Map<string, Promise<ResearchRoleResult | ResearchGraphResult>>();
 const failedTranslationKeys = new Set<string>();
 
+subscribeSessionCacheClear(() => {
+  translatedResearchCache.clear();
+  inflightTranslations.clear();
+  failedTranslationKeys.clear();
+});
+
 export interface TranslatedResearchState {
   result: ResearchRoleResult | ResearchGraphResult | null;
   translating: boolean;
+  failed: boolean;
+  retry: () => void;
 }
 
 function getOrTranslateResearchResult(
@@ -629,13 +698,24 @@ function getOrTranslateResearchResult(
   const existing = inflightTranslations.get(cacheKey);
   if (existing) return existing;
 
+  const startEpoch = getSessionCacheEpoch();
   const request = translateResearchJob(jobId, lang)
     .then((response) => {
-      translatedResearchCache.set(cacheKey, response.result);
+      if (getSessionCacheEpoch() === startEpoch) {
+        translatedResearchCache.delete(cacheKey);
+        translatedResearchCache.set(cacheKey, response.result);
+        while (translatedResearchCache.size > MAX_TRANSLATED_RESEARCH_CACHE) {
+          const oldest = translatedResearchCache.keys().next().value;
+          if (oldest === undefined) break;
+          translatedResearchCache.delete(oldest);
+        }
+      }
       return response.result;
     })
     .finally(() => {
-      inflightTranslations.delete(cacheKey);
+      if (inflightTranslations.get(cacheKey) === request) {
+        inflightTranslations.delete(cacheKey);
+      }
     });
   inflightTranslations.set(cacheKey, request);
   return request;
@@ -656,11 +736,25 @@ export function useTranslatedResearchResult(
     result: ResearchRoleResult | ResearchGraphResult;
   } | null>(null);
   const [inflightKey, setInflightKey] = useState<string>('');
+  const [failedKey, setFailedKey] = useState<string>('');
+  const [retryNonce, setRetryNonce] = useState(0);
+
+  useEffect(() => {
+    return subscribeSessionCacheClear(() => {
+      setTranslatedEntry(null);
+      setInflightKey('');
+      setFailedKey('');
+    });
+  }, []);
 
   const cachedResult = cacheKey
     ? (translatedResearchCache.get(cacheKey) ??
       (translatedEntry?.key === cacheKey ? translatedEntry.result : undefined))
     : undefined;
+
+  const isFailed = Boolean(
+    cacheKey && !cachedResult && (failedKey === cacheKey || failedTranslationKeys.has(cacheKey)),
+  );
 
   const shouldTranslate = Boolean(
     enabled &&
@@ -676,16 +770,25 @@ export function useTranslatedResearchResult(
   useEffect(() => {
     if (!shouldTranslate || !jobId || !cacheKey) return;
     let cancelled = false;
+    const startEpoch = getSessionCacheEpoch();
     setInflightKey(cacheKey);
+    setFailedKey((current) => (current === cacheKey ? '' : current));
     void getOrTranslateResearchResult(jobId, lang, cacheKey)
       .then((result) => {
-        if (!cancelled) {
+        if (!cancelled && getSessionCacheEpoch() === startEpoch) {
           setTranslatedEntry({ key: cacheKey, result });
+          setFailedKey((current) => (current === cacheKey ? '' : current));
         }
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && getSessionCacheEpoch() === startEpoch) {
           failedTranslationKeys.add(cacheKey);
+          setFailedKey(cacheKey);
+          while (failedTranslationKeys.size > MAX_FAILED_TRANSLATION_KEYS) {
+            const oldest = failedTranslationKeys.values().next().value;
+            if (oldest === undefined) break;
+            failedTranslationKeys.delete(oldest);
+          }
         }
       })
       .finally(() => {
@@ -697,10 +800,19 @@ export function useTranslatedResearchResult(
       cancelled = true;
       setInflightKey((current) => (current === cacheKey ? '' : current));
     };
-  }, [shouldTranslate, jobId, lang, cacheKey]);
+  }, [shouldTranslate, jobId, lang, cacheKey, retryNonce]);
+
+  const retry = () => {
+    if (!cacheKey) return;
+    failedTranslationKeys.delete(cacheKey);
+    setFailedKey((current) => (current === cacheKey ? '' : current));
+    setRetryNonce((value) => value + 1);
+  };
 
   return {
     result: cachedResult ?? rawResult,
     translating: inflightKey === cacheKey && shouldTranslate,
+    failed: isFailed && Boolean(enabled && rawResult && needsReportTranslation(rawResult, lang)),
+    retry,
   };
 }

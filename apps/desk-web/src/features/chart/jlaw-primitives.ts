@@ -72,7 +72,10 @@ export interface SwingChartPalette {
   vpfrHvnFill: string;
   vpfrPocFill: string;
   extBand: string;
+  preBand: string;
+  postBand: string;
   nightBand: string;
+  sessionDivider: string;
   vcpFill: string;
   pillText: string;
   badgeBg: string;
@@ -115,7 +118,10 @@ export const SWING_CHART_PALETTES: Record<Theme, SwingChartPalette> = {
     vpfrHvnFill: 'rgba(34, 211, 238, 0.28)',
     vpfrPocFill: 'rgba(245, 158, 11, 0.42)',
     extBand: 'rgba(59, 130, 246, 0.065)',
-    nightBand: 'rgba(99, 102, 241, 0.085)',
+    preBand: 'rgba(245, 158, 11, 0.055)',
+    postBand: 'rgba(148, 163, 184, 0.075)',
+    nightBand: 'rgba(99, 102, 241, 0.095)',
+    sessionDivider: 'rgba(148, 163, 184, 0.36)',
     vcpFill: 'rgba(245, 158, 11, 0.06)',
     pillText: '#ffffff',
     badgeBg: '#0f172a',
@@ -156,7 +162,10 @@ export const SWING_CHART_PALETTES: Record<Theme, SwingChartPalette> = {
     vpfrHvnFill: 'rgba(2, 132, 199, 0.24)',
     vpfrPocFill: 'rgba(217, 119, 6, 0.36)',
     extBand: 'rgba(37, 99, 235, 0.05)',
-    nightBand: 'rgba(99, 102, 241, 0.065)',
+    preBand: 'rgba(217, 119, 6, 0.055)',
+    postBand: 'rgba(100, 116, 139, 0.07)',
+    nightBand: 'rgba(79, 70, 229, 0.075)',
+    sessionDivider: 'rgba(100, 116, 139, 0.42)',
     vcpFill: 'rgba(180, 83, 9, 0.055)',
     pillText: '#ffffff',
     badgeBg: '#ffffff',
@@ -477,6 +486,7 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
     msg: defaultPrimitiveMsg,
   };
   private options: OverlayLayerOptions = { ...DEFAULT_OVERLAY_OPTIONS };
+  private showSessionMarkers = true;
   private theme: Theme = 'dark';
   private lang: ChartLang = detectPrimitiveLang();
   private position: PositionCostOverlay | null = null;
@@ -534,6 +544,12 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
   setOverlayOptions(next: Partial<OverlayLayerOptions>): void {
     this.options = { ...this.options, ...next };
     this.updateAllViews();
+    this.attachedParam?.requestUpdate();
+  }
+
+  setShowSessionMarkers(show: boolean): void {
+    if (this.showSessionMarkers === show) return;
+    this.showSessionMarkers = show;
     this.attachedParam?.requestUpdate();
   }
 
@@ -886,8 +902,8 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
 
       ctx.save();
 
-      // 0a. Intraday Extended-Hours / Overnight Shading Bands (Demo v3.4)
-      if (isIntraday && this.attachedParam) {
+      // 0a. Intraday Extended-Hours / Overnight Shading Bands + Futubull Dashed Transition Dividers
+      if (isIntraday && this.showSessionMarkers && this.attachedParam) {
         const timeScale = this.attachedParam.chart.timeScale();
         const visible = timeScale.getVisibleLogicalRange();
         if (visible) {
@@ -900,17 +916,39 @@ export class JLawOverlayPrimitive implements ISeriesPrimitive<Time> {
             while (i < end && ('session_tag' in bars[i] ? (bars[i] as IntradayCandle).session_tag : 'rth') === session) {
               i++;
             }
-            if (session === 'rth') continue;
             const xStart = this.xOfIndex(start);
             const xEnd = this.xOfIndex(i - 1);
             if (xStart === null || xEnd === null) continue;
             const left = Math.max(0, xStart - halfBar);
             const right = Math.min(width, xEnd + halfBar);
-            if (right <= left) continue;
-            ctx.fillStyle = session === 'overnight' ? palette.nightBand : palette.extBand;
-            ctx.beginPath();
-            ctx.roundRect(left, 0, right - left, height, 4);
-            ctx.fill();
+            if (session !== 'rth' && right > left) {
+              ctx.fillStyle =
+                session === 'overnight'
+                  ? palette.nightBand
+                  : session === 'pre'
+                    ? palette.preBand
+                    : palette.postBand;
+              ctx.fillRect(left, 0, right - left, height);
+            }
+            // Crisp vertical dashed divider on every real session boundary
+            if (start > 0) {
+              const prevBar = bars[start - 1];
+              const prevSession = 'session_tag' in prevBar ? prevBar.session_tag : 'rth';
+              if (prevSession !== session) {
+                const boundaryX = Math.round(xStart - halfBar) + 0.5;
+                if (boundaryX > 0 && boundaryX < width) {
+                  ctx.save();
+                  ctx.strokeStyle = palette.sessionDivider;
+                  ctx.lineWidth = 1;
+                  ctx.setLineDash([4, 4]);
+                  ctx.beginPath();
+                  ctx.moveTo(boundaryX, 0);
+                  ctx.lineTo(boundaryX, height);
+                  ctx.stroke();
+                  ctx.restore();
+                }
+              }
+            }
           }
         }
       }

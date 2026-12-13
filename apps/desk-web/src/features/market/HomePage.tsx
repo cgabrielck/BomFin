@@ -6,7 +6,6 @@ import { findCandidate, type Scenario } from './demo-catalog';
 import { useCandidatesList } from './useCandidatesList';
 
 interface Props {
-  search: string;
   scenario: Scenario;
   watch: Set<string>;
   toggleWatch: (s: string) => void;
@@ -16,7 +15,6 @@ interface Props {
 }
 
 export default function HomePage({
-  search,
   scenario,
   watch,
   toggleWatch,
@@ -27,17 +25,12 @@ export default function HomePage({
   const { lang, msg } = useI18n();
   const { candidates } = useCandidatesList();
   const [filter, setFilter] = useState<'all' | 'watch'>('all');
-  const query = search.trim().toLowerCase();
   const visible =
     scenario === 'empty'
       ? []
       : candidates
           .map((item) => findCandidate(item.symbol, lang) ?? item)
-          .filter(
-            (item) =>
-              (filter === 'all' || watch.has(item.symbol)) &&
-              `${item.symbol} ${item.name}`.toLowerCase().includes(query),
-          );
+          .filter((item) => filter === 'all' || watch.has(item.symbol));
 
   return (
     <section aria-label={msg('市場總覽', 'Market Overview')}>

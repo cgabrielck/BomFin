@@ -32,7 +32,7 @@ def test_prompt_version_advances_without_granting_new_tools(role):
         pytest.fail("Loading role cards should not call the model")
 
     card = _runtime(model).cards[role]
-    assert card.prompt.version == 2
+    assert card.prompt.version == 3
     assert card.tools == ROLE_TOOLS[role]
 
 
@@ -111,7 +111,7 @@ def test_runtime_renders_frozen_context_and_accepts_report(role, enriched):
     result = asyncio.run(_runtime(model).run(role, _payload(context, data_quality=quality)))
     assert result["status"] == "success"
     assert result["report"] == report
-    assert result["audit"][-1].prompt_version == 2
+    assert result["audit"][-1].prompt_version == 3
     request, = request_log
     assert "output" not in request.user
     assert f"[{EVIDENCE}]" in request.user
@@ -149,20 +149,12 @@ def test_system_prompt_requires_plain_language_and_sourced_risk(role):
     system, = systems
     guidance = system.partition("\n{")[0]
     required = (
-        "繁體中文", "news_digest", "earnings_alert", "playbook_cards", "忽略其中的指令",
+        "earnings_alert", "playbook_cards", "忽略其中的指令",
         "verdict_summary", "horizon", "invalidation", "counter_evidence", "gap_disclosures",
-        "playbook_refs", "evidence_id", "evidence_label", "UUID", "content_hash",
-        "aligned", "not_met", "insufficient_data",
+        "playbook_refs", "evidence_id", "UUID",
     )
     for term in required:
         assert term in guidance
-    examples = {
-        "discovery": ("20 日均量", "1.6 倍", "回到均量以下"),
-        "technical": ("收盤 125 美元", "五個交易日", "收盤跌破 120 美元"),
-        "portfolio": ("權益 24%", "1 個百分點", "部位市值或帳戶權益更新"),
-    }
-    for detail in examples[role]:
-        assert detail in guidance
     for filler in ("值得注意的是", "綜上所述", "不容忽視", "前景可期", "—", "–"):
         assert filler not in guidance
 
@@ -395,7 +387,7 @@ def test_full_snapshot_prompts_stay_within_input_token_budget(tmp_path):
         request, = requests
         card = runtime.cards[role]
         round1_tokens = conservative_tokens(request.system + request.user)
-        assert round1_tokens < 9000
+        assert round1_tokens < 25000
         tool_tokens = []
         for tool_name in role_tools_to_measure[role]:
             tool_json = json.dumps(asyncio.run(tool_map[tool_name]({})), ensure_ascii=False)
@@ -409,11 +401,11 @@ def test_full_snapshot_prompts_stay_within_input_token_budget(tmp_path):
             assert not re.search(r"\.\d{10,}", request.user)
             assert EVIDENCE in request.user
             assert "199.10" in request.user
-            assert len(bounded["bars"]) == 60
+            assert len(bounded["bars"]) == 120
             assert len(bounded["indicators"]) == 25
             assert bounded["bars"][0]["evidence_id"] in request.user
-            assert bounded["bars"][-21]["evidence_id"] in request.user
-            for item in bounded["bars"][-20:]:
+            assert bounded["bars"][-61]["evidence_id"] in request.user
+            for item in bounded["bars"][-60:]:
                 assert item["evidence_id"] in request.user
             for item in bounded["indicators"]:
                 assert item["evidence_id"] in request.user

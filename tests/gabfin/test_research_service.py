@@ -26,7 +26,8 @@ def test_service_runs_three_roles_with_durable_frozen_tools(tmp_path):
                                      evidence_ids=frozenset({evidence})))
     calls = []
     async def model(request, dispatch):
-        name = {'discovery': 'read_observations', 'technical': 'read_bars', 'portfolio': 'read_account'}[request.role]
+        name = {'discovery': 'read_observations', 'technical': 'read_bars',
+                'portfolio': 'read_account', 'synthesizer': 'read_quote_snapshot'}[request.role]
         data = await dispatch(name, {})
         calls.append((request.role, data))
         return ModelReply({'role': request.role, 'snapshot_id': str(snapshot['snapshot_id']),
@@ -37,10 +38,13 @@ def test_service_runs_three_roles_with_durable_frozen_tools(tmp_path):
     result = asyncio.run(service.run(UUID(str(snapshot['snapshot_id']))))
     assert result['status'] == 'success'
     assert len(result['reports']) == 3
-    assert calls[0][1][0]['evidence_id'] == evidence
+    by_role = dict(calls)
+    assert by_role['discovery'][0]['evidence_id'] == evidence
     checks = ResearchStore(tmp_path / 'research.sqlite').checks(UUID(str(snapshot['snapshot_id'])))
-    assert len(checks) == 3
-    assert all(check.model_version == 'fixture-v1' and check.prompt_version == 2 for check in checks)
+    assert len(checks) == 4
+    assert all(check.model_version == 'fixture-v1' for check in checks)
+    assert all(check.prompt_version == 3 for check in checks if check.role != 'synthesizer')
+    assert any(check.role == 'synthesizer' and check.prompt_version == 1 for check in checks)
 
 
 @pytest.mark.parametrize('change', ['model', 'provider', 'schema', 'common_schema', 'tool', 'reply_model'])
@@ -127,8 +131,8 @@ def test_model_prompt_and_tools_share_bounded_history_without_changing_snapshot(
     identity = snapshot['snapshot_id']
     original = store.get_snapshot(identity)
     prompt_view = model_context(original['context'])
-    assert len(prompt_view['bars']) == 60
-    assert all(len(item['points']) <= 20 for item in prompt_view['indicators'])
+    assert len(prompt_view['bars']) == 120
+    assert all(len(item['points']) <= 40 for item in prompt_view['indicators'])
     async def model(request, dispatch):
         bars = await dispatch('read_bars', {})
         indicators = await dispatch('compute_indicators', {})
@@ -150,12 +154,12 @@ def test_model_prompt_and_tools_share_bounded_history_without_changing_snapshot(
 
 def test_model_macro_tool_retains_latest_rows_and_does_not_mutate_source():
     from gabfin.research.tools import SnapshotTools, model_context
-    context = {'observations':[{'value':str(i)} for i in range(60)]}
+    context = {'observations':[{'value':str(i)} for i in range(90)]}
     view = model_context(context)
     rows = asyncio.run(SnapshotTools(context).mapping()['read_observations']({}))
-    assert len(rows) == 40
-    assert rows == view['observations'] == context['observations'][-40:]
-    assert len(context['observations']) == 60
+    assert len(rows) == 60
+    assert rows == view['observations'] == context['observations'][-60:]
+    assert len(context['observations']) == 90
 
 
 def test_capture_roundtrip_can_render_real_snapshot_prompts(tmp_path):
@@ -187,7 +191,7 @@ def test_capture_roundtrip_can_render_real_snapshot_prompts(tmp_path):
     result = asyncio.run(ResearchService(store, model=model, roles_dir=ROOT/'config/agents',
                                         schema_dir=ROOT/'schemas/research').run(identifier))
     assert result['status'] == 'success'
-    assert len(store.checks(identifier)) == 3
+    assert len(store.checks(identifier)) == 4
 
 
 def test_http_adapter_tool_roundtrip_reaches_durable_audit(tmp_path):

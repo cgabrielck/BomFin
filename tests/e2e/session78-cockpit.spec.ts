@@ -179,7 +179,7 @@ async function assertLayoutInvariants(page: Page, label: string) {
   expect(result.rules, `${label} CSS gradients`).toEqual([]);
 }
 
-test('Session 7/8 pre-market radar, interactive payoff SVG, portfolio budget and 20-day ledger render cleanly across dark/light desktop and 390px mobile', async ({
+test('Session 7/8 pre-market radar, interactive payoff SVG and portfolio budget render cleanly across dark/light desktop and 390px mobile', async ({
   page,
   market,
 }) => {
@@ -235,8 +235,7 @@ test('Session 7/8 pre-market radar, interactive payoff SVG, portfolio budget and
   await page.getByRole('button', { name: '帳戶與委託', exact: true }).click();
   await expect(page.getByTestId('portfolio-risk-budget')).toBeVisible();
   await expect(page.getByTestId('portfolio-risk-budget')).toContainText('spy_options_paper');
-  await expect(page.getByTestId('paper-observation-ledger')).toBeVisible();
-  await expect(page.getByTestId('paper-observation-ledger')).toContainText('0 / 20');
+  await expect(page.getByTestId('paper-observation-ledger')).toHaveCount(0);
   await expect(page.getByTestId('ops-sentinel-panel')).toBeVisible();
   await expect(page.getByText('executor_not_connected')).toBeVisible();
   await expect(page.getByRole('button', { name: '暫停新增 paper 委託', exact: true })).toBeDisabled();

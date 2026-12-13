@@ -1,6 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
+import {
+  deleteCachedMarketSnapshot,
+  getCachedMarketSnapshot,
+  getSessionCacheEpoch,
+  setCachedMarketSnapshot,
+  subscribeSessionCacheClear,
+  touchCachedMarketSnapshot,
+} from '../../shared/cache/deskCache';
 import { tMsg } from '../../shared/i18n/I18nContext';
 import type {
   MarketSnapshot,
@@ -51,26 +59,86 @@ export function useMarketSubscription(
     queryFn: ({ signal }) => fetchSnapshot(keys, signal),
     enabled: session.mode === 'demo' && keys.length > 0,
   });
+  // Always listen for synchronous session cache purges, even when keys are
+  // temporarily empty (e.g., while viewing 1day/1week bars).
   useEffect(() => {
-    if (session.mode !== 'server' || session.status !== 'paired') return;
+    return subscribeSessionCacheClear(() => {
+      setLive({
+        signature: '',
+        snapshot: undefined,
+        error: null,
+        status: 'connecting',
+        resetId: '',
+      });
+    });
+  }, []);
+  useEffect(() => {
     const selected = JSON.parse(signature) as SubscriptionKey[];
-    if (!selected.length) return;
+    if (session.mode !== 'server' || session.status !== 'paired' || !selected.length) {
+      setLive((prev) =>
+        prev.signature === '' &&
+        !prev.snapshot &&
+        !prev.error &&
+        prev.status === 'connecting' &&
+        prev.resetId === ''
+          ? prev
+          : {
+              signature: '',
+              snapshot: undefined,
+              error: null,
+              status: 'connecting',
+              resetId: '',
+            },
+      );
+      return;
+    }
+    const cacheEpoch = getSessionCacheEpoch();
     const controller = new AbortController();
+    const cached = getCachedMarketSnapshot(signature, selected);
+    if (cached) {
+      touchCachedMarketSnapshot(signature);
+    }
     let cancelStream: (() => void) | undefined,
       fallbackTimer: ReturnType<typeof setInterval> | undefined,
       streamStatus: StreamStatus = 'connecting',
       fallbackInFlight = false,
+      sessionCleared = false,
       scheduled = 0,
-      snapshot: MarketSnapshot | undefined,
-      resetId = '';
+      snapshot: MarketSnapshot | undefined = cached,
+      resetId = cached ? `cached:${cached.epoch}` : '';
     let trace:MarketTrace|undefined;
-    setLive({ signature, error: null, status: 'connecting', resetId });
+    setLive({
+      signature,
+      snapshot: cached,
+      error: null,
+      status: 'connecting',
+      resetId,
+    });
+    const cancelScheduledPublish = () => {
+      if (scheduled) {
+        cancelAnimationFrame(scheduled);
+        scheduled = 0;
+      }
+    };
+    const unsubscribeClear = subscribeSessionCacheClear(() => {
+      sessionCleared = true;
+      snapshot = undefined;
+      cancelScheduledPublish();
+      controller.abort();
+      setLive({
+        signature: '',
+        snapshot: undefined,
+        error: null,
+        status: 'connecting',
+        resetId: '',
+      });
+    });
     const publish = () => {
-      if (scheduled || controller.signal.aborted) return;
+      if (scheduled || controller.signal.aborted || sessionCleared) return;
       scheduled = requestAnimationFrame(() => {
         scheduled = 0;
         if(trace&&trace.stateMono===undefined)trace={...trace,stateMono:performance.now()};
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted && !sessionCleared)
           setLive((value) => ({
             ...value,
             snapshot,
@@ -81,11 +149,13 @@ export function useMarketSubscription(
       });
     };
     const fail = (error: Error) => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || sessionCleared) return;
       snapshot = undefined;
+      deleteCachedMarketSnapshot(signature);
+      cancelScheduledPublish();
       const status: StreamStatus =
         error.name === 'MarketServiceUnavailableError' ? 'unavailable' : 'error';
-      setLive({ signature, error, status, resetId: '' });
+      setLive({ signature, snapshot: undefined, error, status, resetId: '' });
       if (error.name === 'SessionRequired') expire.current();
     };
     const waitDelay = (ms: number) =>
@@ -144,28 +214,34 @@ export function useMarketSubscription(
             snapshot = await fetchOnceWithAutoSub();
             break;
           } catch (err) {
-            if (controller.signal.aborted) throw err;
+            if (controller.signal.aborted || sessionCleared) throw err;
             if (
               err instanceof transport.MarketServiceUnavailableError &&
               attempt < retryDelays.length
             ) {
               snapshot = undefined;
+              deleteCachedMarketSnapshot(signature);
+              cancelScheduledPublish();
               setLive({
                 signature,
+                snapshot: undefined,
                 error: err,
                 status: 'unavailable',
                 resetId: '',
               });
               await waitDelay(retryDelays[attempt]);
-              if (controller.signal.aborted) throw err;
+              if (controller.signal.aborted || sessionCleared) throw err;
               continue;
             }
             throw err;
           }
         }
+        if (controller.signal.aborted || sessionCleared || !snapshot) return;
+        setCachedMarketSnapshot(signature, snapshot, cacheEpoch);
         trace=snapshotTrace(snapshot);
-        resetId = `${snapshot.epoch}:${++resetCounter.current}`;
-        if (controller.signal.aborted) return;
+        if (!cached || cached.epoch !== snapshot.epoch) {
+          resetId = `${snapshot.epoch}:${++resetCounter.current}`;
+        }
         setLive((value) => ({
           ...value,
           status: 'connecting',
@@ -175,11 +251,12 @@ export function useMarketSubscription(
         cancelStream = transport.subscribeMarket(
           selected,
           (frame,incomingTrace) => {
-            if (controller.signal.aborted || frame.kind === 'error') return;
+            if (controller.signal.aborted || sessionCleared || frame.kind === 'error') return;
             if(incomingTrace)trace=incomingTrace;
             if (frame.kind === 'snapshot') {
               snapshot = frame.payload;
               resetId = `${snapshot.epoch}:${++resetCounter.current}`;
+              setCachedMarketSnapshot(signature, snapshot, cacheEpoch);
             } else if (snapshot) {
               const update = frame.payload,
                 event = update.event;
@@ -217,18 +294,25 @@ export function useMarketSubscription(
                 quotes,
                 bars,
               };
+              setCachedMarketSnapshot(signature, snapshot, cacheEpoch);
             }
             publish();
           },
           controller.signal,
           (status) => {
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || sessionCleared) return;
             streamStatus = status;
             if (status === 'unauthorized') {
               snapshot = undefined;
+              deleteCachedMarketSnapshot(signature);
+              cancelScheduledPublish();
               expire.current();
             }
-            if (status === 'error') snapshot = undefined;
+            if (status === 'error') {
+              snapshot = undefined;
+              deleteCachedMarketSnapshot(signature);
+              cancelScheduledPublish();
+            }
             setLive((value) => ({
               ...value,
               status,
@@ -247,6 +331,7 @@ export function useMarketSubscription(
         fallbackTimer = setInterval(() => {
           if (
             controller.signal.aborted ||
+            sessionCleared ||
             fallbackInFlight ||
             (typeof document !== 'undefined' && document.visibilityState !== 'visible')
           ) {
@@ -262,9 +347,10 @@ export function useMarketSubscription(
           void transport
             .fetchSnapshot(selected, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]))
             .then((fresh) => {
-              if (controller.signal.aborted) return;
+              if (controller.signal.aborted || sessionCleared) return;
               const prevEpoch = snapshot?.epoch;
               snapshot = fresh;
+              setCachedMarketSnapshot(signature, snapshot, cacheEpoch);
               if (prevEpoch && prevEpoch !== fresh.epoch) {
                 resetId = `${fresh.epoch}:${++resetCounter.current}`;
               }
@@ -272,9 +358,21 @@ export function useMarketSubscription(
               publish();
             })
             .catch((err) => {
-              if (controller.signal.aborted) return;
+              if (controller.signal.aborted || sessionCleared) return;
               if (err instanceof Error && err.name === 'SessionRequired') {
+                deleteCachedMarketSnapshot(signature);
                 expire.current();
+                return;
+              }
+              const isTransient =
+                !(err instanceof Error) ||
+                err.name === 'AbortError' ||
+                err.name === 'TimeoutError' ||
+                err instanceof transport.MarketServiceUnavailableError ||
+                err instanceof TypeError ||
+                /failed to fetch|network|load failed/i.test(err.message);
+              if (!isTransient) {
+                fail(err);
               }
             })
             .finally(() => {
@@ -290,30 +388,41 @@ export function useMarketSubscription(
         ),
       );
     return () => {
+      unsubscribeClear();
       controller.abort();
       if (fallbackTimer !== undefined) clearInterval(fallbackTimer);
       cancelStream?.();
-      if (scheduled) cancelAnimationFrame(scheduled);
+      cancelScheduledPublish();
     };
   }, [signature, session.mode, session.status, retryNonce]);
   if (session.mode === 'server') {
-    const visible = session.status === 'paired' && live.signature === signature;
+    const paired = session.status === 'paired';
+    const visible = paired && live.signature === signature;
+    const cachedSnapshot =
+      paired && !visible && keys.length > 0
+        ? getCachedMarketSnapshot(signature, keys)
+        : undefined;
+    const activeSnapshot = visible ? live.snapshot : cachedSnapshot;
     return {
       selectedInstrumentId: keys[0]?.instrument_id,
-      snapshot: visible ? live.snapshot : undefined,
+      snapshot: paired ? activeSnapshot : undefined,
       loading:
-        session.status === 'paired' &&
-        (!visible || (!live.snapshot && !live.error)),
+        paired &&
+        keys.length > 0 &&
+        (visible ? !live.snapshot && !live.error : !cachedSnapshot),
       error: visible ? live.error : null,
       demo: false,
-      resetId: visible ? live.resetId : '',
-      trace:visible?live.trace:undefined,
-      streamStatus:
-        session.status !== 'paired'
-          ? 'needs_pair'
-          : visible
-            ? live.status
-            : 'connecting',
+      resetId: visible
+        ? live.resetId
+        : cachedSnapshot
+          ? `cached:${cachedSnapshot.epoch}`
+          : '',
+      trace: visible ? live.trace : undefined,
+      streamStatus: !paired
+        ? 'needs_pair'
+        : visible
+          ? live.status
+          : 'connecting',
       retry: triggerRetry,
     };
   }

@@ -243,7 +243,7 @@ def _vision_enabled(value: bool | None = None) -> bool:
 
 
 def build_chat(*, jobs=None, directory=None, desk=None, playbooks=None,
-               budget=None, vision_enabled: bool | None = None):
+               stock_reader=None, budget=None, vision_enabled: bool | None = None):
     """Build the chat service from what this host already owns.
 
     The chat path is optional in exactly the same way research is: a
@@ -294,7 +294,61 @@ def build_chat(*, jobs=None, directory=None, desk=None, playbooks=None,
                            unconfigured_reason=reason, vision_enabled=vision)
     return build_chat_service(budget=budget, jobs=jobs, directory=directory,
                               desk=desk, model_config=model_config,
-                              playbooks=playbooks, vision_enabled=vision)
+                              playbooks=playbooks, stock_reader=stock_reader,
+                              vision_enabled=vision)
+
+
+def build_swing_options(*, snapshot_client=None, budget=None, offline: bool = False) -> dict:
+    """Build optional market prices and budgeted premarket audit callbacks."""
+    options = {'tier1_llm_call': None, 'tier2_llm_call': None}
+    if snapshot_client is not None:
+        options['latest_trade_prices'] = snapshot_client.latest_trade_prices
+    if offline or budget is None or budget.cap is None:
+        return options
+
+    from functools import partial
+
+    from pydantic import ValidationError
+
+    from gabfin.research.budget import BudgetedModel
+    from gabfin.research.model import OpenAICompatibleModel, load_model_config
+    from gabfin.research.nodes import ModelRequest, ToolDenied
+
+    try:
+        config = load_model_config()
+    except ValidationError:
+        return options
+    if budget.resolve_price_key(config.model) is None:
+        return options
+
+    provider = OpenAICompatibleModel(config)
+    call_model = partial(provider.call_with_tools, tool_names=())
+    max_input_tokens = 20_000
+
+    async def deny_tool(_name, _args):
+        raise ToolDenied('swing_audit_tools_disabled')
+
+    def make_audit_call(reasoning_effort: str, max_output_tokens: int):
+        guarded_model = BudgetedModel(
+            call_model, budget, model_name=config.model,
+            reserve_input_tokens=max_input_tokens, reserve_output_tokens=max_output_tokens,
+        )
+
+        def audit(system: str, user: str) -> str:
+            request = ModelRequest(
+                role='swing_audit', system=system, user=user,
+                max_input_tokens=max_input_tokens, max_output_tokens=max_output_tokens,
+                reasoning_effort=reasoning_effort,
+            )
+            # The synchronous scan route runs in a FastAPI worker thread.
+            reply = asyncio.run(guarded_model(request, deny_tool))
+            return json.dumps(reply.output, ensure_ascii=False)
+
+        return audit
+
+    options['tier1_llm_call'] = make_audit_call('low', 1024)
+    options['tier2_llm_call'] = make_audit_call('medium', 2048)
+    return options
 
 
 def build_news(runtime: Path, *, budget=None, calendar=None, offline: bool = False):
@@ -315,23 +369,49 @@ def build_news(runtime: Path, *, budget=None, calendar=None, offline: bool = Fal
         return None
 
 
-def multi_fred_observations(source, series_ids=('FEDFUNDS', 'DGS10', 'T10Y2Y', 'CPIAUCSL', 'UNRATE')):
+def multi_fred_observations(source, series_ids=('FEDFUNDS', 'DGS10', 'T10Y2Y', 'CPIAUCSL', 'UNRATE'),
+                            *, cache_ttl_seconds: float = 900.0):
     """Merge finalized point-in-time FRED observations across multiple macro series."""
+    from concurrent.futures import ThreadPoolExecutor
+    from copy import deepcopy
+    import threading
+    import time
     from gabfin.research.capture import fred_observations
 
     readers = [fred_observations(source, series_id) for series_id in series_ids]
+    cache_lock = threading.Lock()
+    cache: dict[str, tuple[float, list[dict]]] = {}
+
+    def _read_one(reader, as_of):
+        try:
+            rows = reader(as_of)
+            return list(rows[-12:]) if rows else []
+        except Exception:
+            return []
 
     def read(as_of):
+        day_key = as_of.date().isoformat() if hasattr(as_of, 'date') else str(as_of)
+        now_mono = time.monotonic()
+        if cache_ttl_seconds > 0:
+            with cache_lock:
+                hit = cache.get(day_key)
+                if hit is not None and (now_mono - hit[0]) < cache_ttl_seconds:
+                    return deepcopy(hit[1])
         merged = []
-        for reader in readers:
-            try:
-                rows = reader(as_of)
-            except Exception:
-                continue
-            if rows:
-                merged.extend(rows[-12:])
+        if len(readers) > 1:
+            with ThreadPoolExecutor(max_workers=min(len(readers), 5)) as pool:
+                for rows in pool.map(lambda r: _read_one(r, as_of), readers):
+                    merged.extend(rows)
+        else:
+            for reader in readers:
+                merged.extend(_read_one(reader, as_of))
         merged.sort(key=lambda row: (row.get('release_date', ''), row.get('observation_date', ''),
                                      row.get('series_id', '')))
+        if cache_ttl_seconds > 0 and merged:
+            with cache_lock:
+                if len(cache) >= 8:
+                    cache.clear()
+                cache[day_key] = (time.monotonic(), deepcopy(merged))
         return merged
 
     return read
@@ -354,31 +434,54 @@ def build_strategy_lab(runtime: Path, resources: AsyncExitStack, *, market_data=
                        playbooks=playbooks, market_data=market_data, news_service=news_service)
 
 
-def research_breadth_source(tape_roots, *, calendar=None):
+def research_breadth_source(tape_roots, *, calendar=None, cache_ttl_seconds: float = 120.0):
     """Build a strictly causal local-tape breadth reader for snapshot capture."""
     roots = tuple(Path(root) for root in tape_roots if root is not None)
     if not roots:
         return None
+    from concurrent.futures import ThreadPoolExecutor
+    from copy import deepcopy
+    import threading
+    import time
     from gabfin.analysis.chart_market_data import ChartMarketDataService
     from gabfin.api.strategies import DATASET_SYMBOLS
     from gabfin.strategies.breadth import BROAD_INDEX_SYMBOLS, SECTOR_ETF_SYMBOLS, compute_market_breadth
 
     market_data = ChartMarketDataService(tape_roots=roots, massive_client=None, calendar=calendar)
     universe = tuple(dict.fromkeys((*BROAD_INDEX_SYMBOLS, *SECTOR_ETF_SYMBOLS, *DATASET_SYMBOLS)))
+    cache_lock = threading.Lock()
+    cache: dict[str, tuple[float, object]] = {}
+
+    def _load_one(symbol, as_of):
+        try:
+            bars, _sessions = market_data.daily_bars(symbol, as_of)
+            return symbol, bars
+        except (OSError, ValueError, ImportError):
+            return symbol, None
 
     def read(as_of):
+        day_key = as_of.date().isoformat() if hasattr(as_of, 'date') else str(as_of)
+        now_mono = time.monotonic()
+        if cache_ttl_seconds > 0:
+            with cache_lock:
+                hit = cache.get(day_key)
+                if hit is not None and (now_mono - hit[0]) < cache_ttl_seconds:
+                    return deepcopy(hit[1])
         loaded = {}
-        for symbol in universe:
-            try:
-                bars, _sessions = market_data.daily_bars(symbol, as_of)
-            except (OSError, ValueError, ImportError):
-                continue
-            if bars:
-                loaded[symbol] = bars
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for symbol, bars in pool.map(lambda s: _load_one(s, as_of), universe):
+                if bars:
+                    loaded[symbol] = bars
         if not loaded:
             return None
         cutoff_day = max(bars[-1].day for bars in loaded.values())
-        return compute_market_breadth(loaded, cutoff_day=cutoff_day)
+        result = compute_market_breadth(loaded, cutoff_day=cutoff_day)
+        if cache_ttl_seconds > 0 and result is not None:
+            with cache_lock:
+                if len(cache) >= 8:
+                    cache.clear()
+                cache[day_key] = (time.monotonic(), deepcopy(result))
+        return result
 
     return read
 
@@ -414,20 +517,34 @@ def build_research(instrument: Instrument, runtime: Path, tape_root: Path | None
         service = None
     capture = build_capture(instrument, db, tape_root)
     if directory is not None:
+        from datetime import datetime, timezone
         from gabfin.research.directory_capture import DirectoryCapture
         earnings = getattr(news_service, 'earnings', None) if news_service is not None else None
         capture = DirectoryCapture(directory, research_store, tape_root or runtime / 'research-tape',
             history=history, calendar=calendar, account=account, limits=limits,
             quote=quote, observations=observations, spy_tape_root=spy_tape_root,
-            breadth=breadth, news=news_service, earnings=earnings, playbooks=playbooks)
+            breadth=breadth, news=news_service, earnings=earnings, playbooks=playbooks,
+            live_clock=lambda: datetime.now(timezone.utc))
     postmortem = None
     if learning_account is not None and learning_oms is not None:
         from gabfin.research.wiki import LearningBinding, WikiStore
         postmortem = LearningBinding(service,research_store,WikiStore(runtime / 'wiki.sqlite'),
             owner=runtime_owner(runtime),account=learning_account,oms_path=learning_oms)
+    from gabfin.api.research import pretranslate_job_background
+    jobs_holder: dict[str, Any] = {}
+
+    async def _pretranslate_on_complete(job_id: str, record: dict[str, Any]) -> None:
+        owner_jobs = jobs_holder.get('jobs')
+        if owner_jobs is not None:
+            await pretranslate_job_background(
+                owner_jobs, job_id, source_lang=record.get('language'),
+            )
+
     jobs = ResearchJobs(store=research_store, service=service, postmortem=postmortem,
                         capture=capture, instrument_directory=directory,
-                        instrument_ids=[instrument.instrument_id], db_path=db)
+                        instrument_ids=[instrument.instrument_id], db_path=db,
+                        on_completed=_pretranslate_on_complete)
+    jobs_holder['jobs'] = jobs
     jobs.disabled_reason = disabled_reason
     return {'jobs': jobs}
 
@@ -1074,12 +1191,23 @@ async def serve(args) -> int:
                 offload_ingest=True)
         universe['discovery'] = discovery
         # The chat path spends out of the same shared budget as research.
+        from gabfin.research.chat_stock import build_stock_snapshot_reader
+        chat_stock_reader = build_stock_snapshot_reader(
+            strategies=strategies,
+            quote_reader=research_quote,
+            snapshot_client=snapshot_client,
+            directory=directory,
+            news_service=news_service,
+        )
         chat=build_chat(jobs=research['jobs'],directory=directory,desk=desk_bridge,
-                        playbooks=playbooks_index,budget=shared_budget)
+                        playbooks=playbooks_index,stock_reader=chat_stock_reader,
+                        budget=shared_budget)
         app = create_market_app(store, allowed_origin=origin, gateway=gateway, desk=desk_bridge,
                                 static_dir=static_dir, analysis=planes, universe=universe, options=options,
                                 research=research, subscriptions=subscriptions, chat=chat, strategies=strategies,
-                                news=news_service, runtime_dir=runtime, repo_root=REPO)
+                                news=news_service, runtime_dir=runtime, repo_root=REPO,
+                                swing=build_swing_options(snapshot_client=snapshot_client,
+                                                          budget=shared_budget, offline=args.offline))
 
         import uvicorn
 
@@ -1110,27 +1238,34 @@ async def serve(args) -> int:
             authorities=SimpleNamespace(policy=None,calendar=None,budget=_budget_ready)
         probes=dependency_probes(market,research['jobs'],authorities)
         probes.update(getattr(args,'health_probes',{}))
+        import threading
+        health_lock = threading.Lock()
+        health_stopping = False
+
         def _publish_health_sync(api_started: bool):
             import sqlite3
             from contextlib import closing
-            try:
-                with closing(sqlite3.connect((runtime/'sessions.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
-                    db.execute('SELECT 1').fetchone()
-                report(runtime,'database','healthy')
-            except sqlite3.Error:
-                report(runtime,'database','unavailable',reason='database_probe_failed')
-            report(runtime,'api','healthy' if api_started else 'unavailable')
-            # Operator callbacks must include freshness/rights/calendar and
-            # job deadlines/budget respectively. No HTTP/process-only proof.
-            probe_health(runtime,'market',probes.get('market',lambda:None))
-            probe_health(runtime,'research',probes.get('research',lambda:None))
+            with health_lock:
+                if health_stopping:
+                    return
+                try:
+                    with closing(sqlite3.connect((runtime/'sessions.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
+                        db.execute('SELECT 1').fetchone()
+                    report(runtime,'database','healthy')
+                except sqlite3.Error:
+                    report(runtime,'database','unavailable',reason='database_probe_failed')
+                report(runtime,'api','healthy' if api_started else 'unavailable')
+                # Operator callbacks must include freshness/rights/calendar and
+                # job deadlines/budget respectively. No HTTP/process-only proof.
+                probe_health(runtime,'market',probes.get('market',lambda:None))
+                probe_health(runtime,'research',probes.get('research',lambda:None))
 
         async def health_loop():
             loop = asyncio.get_running_loop()
             last_health_write = 0.0
             last_feed_check = 0.0
             last_feed_heal = 0.0
-            while True:
+            while not health_stopping:
                 now_mono = loop.time()
                 if now_mono - last_health_write >= 2.0 or last_health_write == 0.0:
                     last_health_write = now_mono
@@ -1193,24 +1328,31 @@ async def serve(args) -> int:
             await run_http_server(server, ready, stop=getattr(args,'shutdown_event',None))
         finally:
             try:
-                on_stopping=getattr(args,'on_stopping',None)
-                if on_stopping is not None:await on_stopping()
-            finally:
-                discovery_stop.set()
                 try:
-                    await asyncio.wait_for(asyncio.shield(batcher_task), timeout=5)
-                except Exception:
-                    batcher_task.cancel()
-                    await asyncio.gather(batcher_task, return_exceptions=True)
-                if measurement_task is not None:
-                    await measurement_task
-                if discovery_task is not None:
-                    discovery_task.cancel()
-                    await asyncio.gather(discovery_task, return_exceptions=True)
-                health_task.cancel()
-                warm_task.cancel()
-                await asyncio.gather(health_task,warm_task,return_exceptions=True)
-                report(runtime,'api','unavailable',reason='api_stopped')
+                    on_stopping=getattr(args,'on_stopping',None)
+                    if on_stopping is not None:await on_stopping()
+                finally:
+                    discovery_stop.set()
+                    try:
+                        await asyncio.wait_for(asyncio.shield(batcher_task), timeout=5)
+                    except BaseException:
+                        batcher_task.cancel()
+                        await asyncio.gather(batcher_task, return_exceptions=True)
+                    if measurement_task is not None:
+                        measurement_task.cancel()
+                        await asyncio.gather(measurement_task, return_exceptions=True)
+                    if discovery_task is not None:
+                        discovery_task.cancel()
+                        await asyncio.gather(discovery_task, return_exceptions=True)
+                    with health_lock:
+                        health_stopping = True
+                    health_task.cancel()
+                    warm_task.cancel()
+                    await asyncio.gather(health_task,warm_task,return_exceptions=True)
+            finally:
+                with health_lock:
+                    health_stopping = True
+                    report(runtime,'api','unavailable',reason='api_stopped')
     return 0
 
 

@@ -1,5 +1,7 @@
 import type { Lens, SessionMode, Timeframe, VpWindow } from '../../shared/transport/strategies';
 
+export type { ChartDrawing } from '../chart/drawing-types';
+
 export type ChartTimeframeMode = '1m' | Timeframe;
 
 export type ChartLayerKey =

@@ -1,5 +1,6 @@
 import type { IChartApi, ISeriesApi, Logical } from 'lightweight-charts';
 import type {
+  ChartDrawing,
   CustomPriceLine,
   NewsChartHighlight,
   OverlayLayerMap,
@@ -9,10 +10,24 @@ import type {
 } from '../cockpit/types';
 import type { SessionMode, VpWindow } from '../../shared/transport/strategies';
 import type { AiChartDrawing } from '../../shared/transport/chat';
+import {
+  anchorFromBar,
+  anchorFromCoordinate,
+  defaultDrawingStyle,
+  getDrawingToolMeta,
+  MAX_CHART_DRAWINGS,
+  resolveAnchorToBarIndex,
+  type DrawingAnchor,
+  type DrawingToolMode,
+} from './drawing-types';
+import { hitTestDrawings, type SnapIndicator } from './drawing-primitive';
+import type { ChartBar } from './jlaw-primitives';
 
 export interface ChartInteractionProps {
   sessionMode?: SessionMode;
   onSessionModeChange?: (next: SessionMode) => void;
+  showSessionMarkers?: boolean;
+  onShowSessionMarkersChange?: (next: boolean) => void;
   vpWindow?: VpWindow;
   onVpWindowChange?: (next: VpWindow) => void;
   layers?: OverlayLayerMap;
@@ -23,6 +38,8 @@ export interface ChartInteractionProps {
   sizingHint?: TradePlanSizingHint | null;
   customLines?: CustomPriceLine[];
   onCustomLinesChange?: (next: CustomPriceLine[]) => void;
+  drawings?: ChartDrawing[];
+  onDrawingsChange?: (next: ChartDrawing[] | ((previous: ChartDrawing[]) => ChartDrawing[])) => void;
   newsHighlight?: NewsChartHighlight | null;
   onDismissNewsHighlight?: () => void;
   zenMode?: boolean;
@@ -100,18 +117,42 @@ export function fitChartContent(chart: IChartApi, barCount?: number): void {
 
 interface InteractionBindings {
   getBarCount: () => number;
+  getBars: () => readonly ChartBar[];
   getPlan: () => TradePlanOverride | null;
   changePlan: (plan: TradePlanOverride) => void;
   setActiveLevel: (level: PlanLevel | null) => void;
   getCustomLines: () => readonly CustomPriceLine[];
   changeCustomLines: (lines: CustomPriceLine[]) => void;
+  getDrawings: () => readonly ChartDrawing[];
+  changeDrawings: (drawings: ChartDrawing[]) => void;
+  getDrawingTool: () => DrawingToolMode;
+  setDrawingTool: (mode: DrawingToolMode) => void;
+  getSelectedDrawingId: () => string | null;
+  setSelectedDrawingId: (id: string | null) => void;
+  getMagnetEnabled: () => boolean;
+  getContinuousEnabled: () => boolean;
+  getDrawingsHidden: () => boolean;
+  setDraftDrawing: (draft: ChartDrawing | null) => void;
+  setSnapIndicator: (indicator: SnapIndicator | null) => void;
+  pushDrawingUndo: (snapshot: readonly ChartDrawing[]) => void;
+  undoDrawing: () => void;
   setMeasurement: (measurement: ChartMeasurement | null) => void;
   setRulerArmed: (armed: boolean) => void;
 }
 
 type Drag =
   | { pointerId: number; kind: 'plan'; level: PlanLevel; plan: TradePlanOverride }
-  | { pointerId: number; kind: 'ruler'; start: RulerPoint };
+  | { pointerId: number; kind: 'ruler'; start: RulerPoint }
+  | { pointerId: number; kind: 'drawing-handle'; drawingId: string; handleIdx: number }
+  | {
+      pointerId: number;
+      kind: 'drawing-body';
+      drawingId: string;
+      startLogical: number;
+      startPrice: number;
+      origIndices: number[];
+      origAnchors: DrawingAnchor[];
+    };
 
 interface SafariGestureEvent extends Event {
   scale: number;
@@ -126,6 +167,7 @@ export function attachChartInteractions(
 ) {
   const scale = chart.timeScale();
   let drag: Drag | null = null;
+  let draftDrawing: ChartDrawing | null = null;
   let rulerArmed = false;
   let measured = false;
   let frame: number | null = null;
@@ -134,6 +176,21 @@ export function attachChartInteractions(
   let gestureScale: number | null = null;
   let lastDragY = 0;
   let restoreChartInput: (() => void) | null = null;
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return target.isContentEditable;
+  }
+
+  function clearDraft() {
+    if (draftDrawing) {
+      draftDrawing = null;
+      bindings.setDraftDrawing(null);
+    }
+    bindings.setSnapIndicator(null);
+  }
 
   function localPoint(event: { clientX: number; clientY: number }) {
     const rect = chart.chartElement().getBoundingClientRect();
@@ -201,8 +258,10 @@ export function attachChartInteractions(
 
   function clear() {
     finishDrag();
+    clearDraft();
     armRuler(false);
     clearMeasurement();
+    bindings.setSelectedDrawingId(null);
   }
 
   function cancelZoom() {
@@ -234,7 +293,14 @@ export function attachChartInteractions(
     drag = next;
     lastDragY = event.clientY;
     node.style.touchAction = 'none';
-    node.style.cursor = next.kind === 'plan' ? 'ns-resize' : 'crosshair';
+    node.style.cursor =
+      next.kind === 'plan'
+        ? 'ns-resize'
+        : next.kind === 'drawing-handle'
+          ? 'grabbing'
+          : next.kind === 'drawing-body'
+            ? 'move'
+            : 'crosshair';
     try {
       node.setPointerCapture(event.pointerId);
     } catch {
@@ -245,6 +311,9 @@ export function attachChartInteractions(
 
   function onPointerDown(event: PointerEvent) {
     if (drag || !event.isPrimary || event.button !== 0) return;
+    if (event.target instanceof HTMLElement && event.target.closest('button, input, select, [data-chart-ui="true"]')) {
+      return;
+    }
     const point = localPoint(event);
     if (event.altKey && insidePane(point)) {
       clearMeasurement();
@@ -254,12 +323,133 @@ export function attachChartInteractions(
       const start = rulerPoint(point.x, point.y);
       if (!start) return;
       armRuler(false);
+      clearDraft();
       clearMeasurement();
       startDrag(event, { pointerId: event.pointerId, kind: 'ruler', start });
       return;
     }
     clearMeasurement();
     if (!insidePane(point)) return;
+
+    // 1. Drawing creation mode (1-point, 2-point, or 3-point Futubull tools)
+    const activeTool = bindings.getDrawingTool();
+    if (activeTool !== 'select') {
+      const bars = bindings.getBars();
+      const { width, height } = chart.paneSize(0);
+      const resolved = anchorFromCoordinate(
+        point.x,
+        point.y,
+        bars,
+        scale,
+        candles,
+        width,
+        height,
+        bindings.getMagnetEnabled(),
+      );
+      if (!resolved) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const meta = getDrawingToolMeta(activeTool);
+      const existing = bindings.getDrawings();
+
+      if (meta.points === 1) {
+        if (existing.length >= MAX_CHART_DRAWINGS) return;
+        const style = defaultDrawingStyle(activeTool);
+        const created: ChartDrawing = {
+          id: crypto.randomUUID(),
+          type: activeTool,
+          points: [resolved.anchor],
+          color: style.color,
+          width: style.width,
+          dash: style.dash,
+          createdAt: Date.now(),
+        };
+        bindings.pushDrawingUndo(existing);
+        bindings.changeDrawings([...existing, created]);
+        bindings.setSelectedDrawingId(created.id);
+        bindings.setSnapIndicator(null);
+        if (!bindings.getContinuousEnabled()) bindings.setDrawingTool('select');
+        return;
+      }
+
+      if (!draftDrawing || draftDrawing.type !== activeTool) {
+        const style = defaultDrawingStyle(activeTool);
+        draftDrawing = {
+          id: crypto.randomUUID(),
+          type: activeTool,
+          points: [resolved.anchor, { ...resolved.anchor }],
+          color: style.color,
+          width: style.width,
+          dash: style.dash,
+          createdAt: Date.now(),
+        };
+        bindings.setDraftDrawing(draftDrawing);
+      } else {
+        const nextPoints = [...draftDrawing.points];
+        nextPoints[nextPoints.length - 1] = resolved.anchor;
+        if (nextPoints.length < meta.points) {
+          draftDrawing = { ...draftDrawing, points: [...nextPoints, { ...resolved.anchor }] };
+          bindings.setDraftDrawing(draftDrawing);
+        } else {
+          const finished: ChartDrawing = { ...draftDrawing, points: nextPoints };
+          clearDraft();
+          if (existing.length < MAX_CHART_DRAWINGS) {
+            bindings.pushDrawingUndo(existing);
+            bindings.changeDrawings([...existing, finished]);
+            bindings.setSelectedDrawingId(finished.id);
+          }
+          if (!bindings.getContinuousEnabled()) bindings.setDrawingTool('select');
+        }
+      }
+      return;
+    }
+
+    // 2. Select mode: hit-test user drawings first
+    const bars = bindings.getBars();
+    const drawings = bindings.getDrawings();
+    const hit = hitTestDrawings(
+      point.x,
+      point.y,
+      drawings,
+      bars,
+      scale,
+      candles,
+      bindings.getDrawingsHidden(),
+    );
+    if (hit) {
+      bindings.setSelectedDrawingId(hit.drawing.id);
+      if (hit.drawing.locked) return;
+      bindings.pushDrawingUndo(drawings);
+      if (hit.part === 'handle') {
+        startDrag(event, {
+          pointerId: event.pointerId,
+          kind: 'drawing-handle',
+          drawingId: hit.drawing.id,
+          handleIdx: hit.handleIdx,
+        });
+      } else {
+        const startLogical = scale.coordinateToLogical(point.x);
+        const startPrice = priceAt(point.y);
+        if (startLogical === null || startPrice === null) return;
+        const origIndices = hit.drawing.points.map((anchor) => resolveAnchorToBarIndex(anchor, bars));
+        startDrag(event, {
+          pointerId: event.pointerId,
+          kind: 'drawing-body',
+          drawingId: hit.drawing.id,
+          startLogical,
+          startPrice,
+          origIndices,
+          origAnchors: hit.drawing.points.map((pt) => ({ ...pt })),
+        });
+      }
+      return;
+    }
+
+    if (bindings.getSelectedDrawingId() !== null) {
+      bindings.setSelectedDrawingId(null);
+    }
+
+    // 3. Existing plan line drag
     const plan = bindings.getPlan();
     if (!plan) return;
     const level = closestLine(point.y, PLAN_LEVELS, (key) => plan[key]);
@@ -279,6 +469,51 @@ export function attachChartInteractions(
       else if (previous) bindings.setMeasurement(null);
       return;
     }
+    if (drag.kind === 'drawing-handle') {
+      const activeDrag = drag;
+      const bars = bindings.getBars();
+      const { width, height } = chart.paneSize(0);
+      const resolved = anchorFromCoordinate(
+        point.x,
+        point.y,
+        bars,
+        scale,
+        candles,
+        width,
+        height,
+        bindings.getMagnetEnabled(),
+      );
+      if (!resolved) return;
+      const current = bindings.getDrawings();
+      const next = current.map((item) => {
+        if (item.id !== activeDrag.drawingId) return item;
+        const points = item.points.map((pt, idx) => (idx === activeDrag.handleIdx ? resolved.anchor : pt));
+        return { ...item, points };
+      });
+      bindings.changeDrawings(next);
+      return;
+    }
+    if (drag.kind === 'drawing-body') {
+      const activeDrag = drag;
+      const bars = bindings.getBars();
+      const currLogical = scale.coordinateToLogical(point.x);
+      const currPrice = priceAt(point.y);
+      if (currLogical === null || currPrice === null || !bars.length) return;
+      const dBar = Math.round(currLogical - activeDrag.startLogical);
+      const dPrice = currPrice - activeDrag.startPrice;
+      const current = bindings.getDrawings();
+      const next = current.map((item) => {
+        if (item.id !== activeDrag.drawingId) return item;
+        const points = activeDrag.origAnchors.map((orig, idx) => {
+          const baseIdx = activeDrag.origIndices[idx] ?? 0;
+          const nextIdx = Math.max(0, Math.min(bars.length - 1, baseIdx + dBar));
+          return anchorFromBar(bars[nextIdx], Math.max(MIN_PRICE_GAP, orig.price + dPrice));
+        });
+        return { ...item, points };
+      });
+      bindings.changeDrawings(next);
+      return;
+    }
     if (event.clientY === lastDragY) return;
     lastDragY = event.clientY;
     const price = priceAt(point.y);
@@ -292,14 +527,69 @@ export function attachChartInteractions(
   function onPointerMove(event: PointerEvent) {
     if (drag) return;
     const point = localPoint(event);
+    if (!insidePane(point)) {
+      node.style.cursor = '';
+      bindings.setSnapIndicator(null);
+      return;
+    }
+    const activeTool = bindings.getDrawingTool();
+    if (activeTool !== 'select') {
+      node.style.cursor = 'crosshair';
+      const bars = bindings.getBars();
+      const { width, height } = chart.paneSize(0);
+      const resolved = anchorFromCoordinate(
+        point.x,
+        point.y,
+        bars,
+        scale,
+        candles,
+        width,
+        height,
+        bindings.getMagnetEnabled(),
+      );
+      if (resolved) {
+        if (resolved.snapped) {
+          const sx = scale.logicalToCoordinate(resolved.barIndex as Logical);
+          const sy = candles.priceToCoordinate(resolved.anchor.price);
+          bindings.setSnapIndicator(sx !== null && sy !== null ? { x: sx, y: sy } : null);
+        } else {
+          bindings.setSnapIndicator(null);
+        }
+        if (draftDrawing) {
+          const nextPoints = [...draftDrawing.points];
+          nextPoints[nextPoints.length - 1] = resolved.anchor;
+          draftDrawing = { ...draftDrawing, points: nextPoints };
+          bindings.setDraftDrawing(draftDrawing);
+        }
+      }
+      return;
+    }
+
+    bindings.setSnapIndicator(null);
+    const hit = hitTestDrawings(
+      point.x,
+      point.y,
+      bindings.getDrawings(),
+      bindings.getBars(),
+      scale,
+      candles,
+      bindings.getDrawingsHidden(),
+    );
+    if (hit) {
+      node.style.cursor = hit.drawing.locked ? 'pointer' : hit.part === 'handle' ? 'grab' : 'move';
+      return;
+    }
     const plan = bindings.getPlan();
-    node.style.cursor = !insidePane(point) ? '' :
+    node.style.cursor =
       rulerArmed || event.shiftKey ? 'crosshair' :
         plan && closestLine(point.y, PLAN_LEVELS, (level) => plan[level]) ? 'ns-resize' : '';
   }
 
   function onPointerLeave() {
-    if (!drag) node.style.cursor = '';
+    if (!drag) {
+      node.style.cursor = '';
+      bindings.setSnapIndicator(null);
+    }
   }
 
   function onPointerUp(event: PointerEvent) {
@@ -343,7 +633,33 @@ export function attachChartInteractions(
   }
 
   function onKeyDown(event: KeyboardEvent) {
-    if (event.key === 'Escape' && (drag || rulerArmed || measured)) clear();
+    if (isEditableTarget(event.target)) return;
+    if (event.key === 'Escape') {
+      if (draftDrawing || bindings.getDrawingTool() !== 'select' || bindings.getSelectedDrawingId() !== null) {
+        clearDraft();
+        bindings.setDrawingTool('select');
+        bindings.setSelectedDrawingId(null);
+      }
+      if (drag || rulerArmed || measured) clear();
+      return;
+    }
+    if ((event.key === 'Delete' || event.key === 'Backspace') && bindings.getSelectedDrawingId()) {
+      const selectedId = bindings.getSelectedDrawingId();
+      const current = bindings.getDrawings();
+      const target = current.find((item) => item.id === selectedId);
+      if (target && !target.locked) {
+        event.preventDefault();
+        bindings.pushDrawingUndo(current);
+        bindings.changeDrawings(current.filter((item) => item.id !== selectedId));
+        bindings.setSelectedDrawingId(null);
+      }
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !event.shiftKey) {
+      if (bindings.getDrawingTool() !== 'select' || bindings.getSelectedDrawingId() !== null || bindings.getDrawings().length > 0) {
+        bindings.undoDrawing();
+      }
+    }
   }
 
   function applyZoom() {

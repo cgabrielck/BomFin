@@ -1,8 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
-import { useTranslatedResearchResult } from '../../shared/i18n/backendText';
+import { localizeMarketRegimeCode, useTranslatedResearchResult } from '../../shared/i18n/backendText';
 import { useI18n, type Lang } from '../../shared/i18n/I18nContext';
 import { AlertIcon } from '../../shared/ui/Icons';
+import type { StockTabEntry } from '../market/StockTabBar';
+import type { Candidate } from '../market/useCandidatesList';
+import type { InstrumentResolution } from '../market/useResolvedInstrument';
 import {
   collectJobTechnicalIds,
   failureText,
@@ -14,13 +17,16 @@ import {
 import { useResearchView, roleLabel, statusLabel, unconfiguredBadgeText, unconfiguredReasonText, type ResearchView } from './useResearchView';
 import type {
   ResearchCheck,
+  ResearchDecisionPacket,
   ResearchFinding,
   ResearchGraphResult,
   ResearchJob,
   ResearchJobDetail,
+  ResearchKeyLevel,
   ResearchPlaybookRef,
   ResearchRole,
   ResearchRoleResult,
+  ResearchSynthesisResult,
 } from '../../shared/transport/research';
 
 /**
@@ -52,6 +58,14 @@ export interface ResearchCenterProps {
   compact?: boolean;
   /** Optional parent-owned research view to avoid duplicate status/job polling. */
   sharedView?: ResearchView;
+  /** Registered candidates/watchlist available for selection in the Research tab. */
+  candidates?: ReadonlyArray<Candidate>;
+  /** Open stock tabs available for quick selection in the Research tab. */
+  openTabs?: ReadonlyArray<StockTabEntry>;
+  /** Symbol resolution state when a ticker was chosen in the Research tab. */
+  resolutionStatus?: InstrumentResolution['status'];
+  /** Called when the reader chooses or clears a target stock in the Research tab. */
+  onSelectSymbol?: (symbol: string | null) => void;
 }
 
 /** The roles the reader can ask for, in the order the graph runs them. */
@@ -72,10 +86,35 @@ export default function ResearchCenter({
   demo = false,
   compact = false,
   sharedView,
+  candidates = [],
+  openTabs = [],
+  resolutionStatus,
+  onSelectSymbol,
 }: ResearchCenterProps) {
   const { lang, t, msg } = useI18n();
   const session = useServerSession();
   const [role, setRole] = useState<ResearchRole | null>(null);
+  const [selectedModel, setSelectedModel] = useState<string>('');
+  const [symbolInput, setSymbolInput] = useState<string>(symbol ?? '');
+  useEffect(() => {
+    setSymbolInput(symbol ?? '');
+  }, [symbol]);
+  const stockOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const tabItem of openTabs) {
+      const sym = tabItem.symbol.trim().toUpperCase();
+      if (sym && !map.has(sym)) map.set(sym, tabItem.name || sym);
+    }
+    for (const item of candidates) {
+      const sym = item.symbol.trim().toUpperCase();
+      if (sym && !map.has(sym)) map.set(sym, item.name || sym);
+    }
+    if (symbol) {
+      const sym = symbol.trim().toUpperCase();
+      if (sym && !map.has(sym)) map.set(sym, sym);
+    }
+    return Array.from(map.entries()).map(([sym, name]) => ({ symbol: sym, name }));
+  }, [openTabs, candidates, symbol]);
   const paired = session.mode === 'server' && session.status === 'paired';
   const enabled = !demo && paired;
   const ownView = useResearchView(
@@ -86,6 +125,16 @@ export default function ResearchCenter({
   );
   const view = sharedView ?? ownView;
   const configured = view.phase.phase === 'ready' || view.phase.phase === 'unconfigured';
+  const availableModels =
+    view.phase.phase === 'ready' ? (view.phase.status.available_models ?? []) : [];
+  const defaultModel =
+    view.phase.phase === 'ready'
+      ? (view.phase.status.default_model ?? availableModels[0] ?? '')
+      : '';
+  const effectiveModel =
+    selectedModel && availableModels.includes(selectedModel)
+      ? selectedModel
+      : defaultModel;
   const history = view.jobs.filter((job) => job.status === 'failed');
   const availableJobs = view.jobs.filter((job) => job.status !== 'failed');
 
@@ -170,6 +219,65 @@ export default function ResearchCenter({
 
       {configured && (
         <div className="research-launch">
+          {!compact && onSelectSymbol && (
+            <div className="research-stock-picker" data-testid="research-stock-picker">
+              <label htmlFor="research-symbol-select">{msg('研究標的', 'Target Stock')}</label>
+              <select
+                id="research-symbol-select"
+                className="select"
+                aria-label={msg('選擇研究股票', 'Select stock for research')}
+                data-testid="research-symbol-select"
+                value={symbol ? symbol.toUpperCase() : ''}
+                onChange={(event) => onSelectSymbol(event.target.value || null)}
+              >
+                <option value="">{msg('所有股票（檢視全部報告）', 'All stocks (view all reports)')}</option>
+                {stockOptions.map((item) => (
+                  <option key={item.symbol} value={item.symbol}>
+                    {item.name && item.name !== item.symbol
+                      ? `${item.symbol} · ${item.name}`
+                      : item.symbol}
+                  </option>
+                ))}
+              </select>
+              <form
+                className="research-symbol-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const cleaned = symbolInput.trim().toUpperCase();
+                  if (!cleaned) {
+                    onSelectSymbol(null);
+                    return;
+                  }
+                  if (/^[A-Z0-9.-]{1,12}$/.test(cleaned)) {
+                    onSelectSymbol(cleaned);
+                  }
+                }}
+              >
+                <label htmlFor="research-symbol-input" className="sr-only">
+                  {msg('輸入股票代碼', 'Enter stock symbol')}
+                </label>
+                <input
+                  id="research-symbol-input"
+                  type="text"
+                  className="input research-symbol-input"
+                  data-testid="research-symbol-input"
+                  value={symbolInput}
+                  onChange={(event) => setSymbolInput(event.target.value.toUpperCase())}
+                  placeholder={msg('輸入代碼（如 AAPL / NVDA / ANT）', 'Ticker (e.g. AAPL / NVDA / ANT)')}
+                  maxLength={12}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-secondary btn-sm"
+                  data-testid="research-symbol-apply"
+                >
+                  {msg('切換標的', 'Select')}
+                </button>
+              </form>
+            </div>
+          )}
           <label htmlFor="research-role">{t('research.roleLabel')}</label>
           <select
             id="research-role"
@@ -191,6 +299,25 @@ export default function ResearchCenter({
               </option>
             ))}
           </select>
+          {availableModels.length > 0 && (
+            <>
+              <label htmlFor="research-model">{msg('模型', 'Model')}</label>
+              <select
+                id="research-model"
+                className="select"
+                aria-label={msg('研究模型', 'Research model')}
+                data-testid="research-model"
+                value={effectiveModel}
+                onChange={(event) => setSelectedModel(event.target.value)}
+              >
+                {availableModels.map((modelName) => (
+                  <option key={modelName} value={modelName}>
+                    {modelName}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
           <button
             type="button"
             className="btn btn-primary"
@@ -202,7 +329,11 @@ export default function ResearchCenter({
             }
             onClick={() => {
               if (!instrumentId) return;
-              void view.start(instrumentId, role);
+              void view.start(
+                instrumentId,
+                role,
+                availableModels.length > 0 && effectiveModel ? effectiveModel : undefined,
+              );
             }}
           >
             {view.submitting ? t('research.submitting') : t('research.start')}
@@ -212,7 +343,28 @@ export default function ResearchCenter({
               {symbol}
             </span>
           )}
-          {!instrumentId && (
+          {symbol && !instrumentId && resolutionStatus === 'loading' && (
+            <p role="status" className="tiny muted-copy" data-testid="research-resolving">
+              {msg(`正在解析 ${symbol}…`, `Resolving ${symbol}…`)}
+            </p>
+          )}
+          {symbol && !instrumentId && resolutionStatus === 'unknown' && (
+            <p role="alert" className="state-banner" data-testid="research-symbol-unknown">
+              {msg(
+                `找不到股票 ${symbol}，請確認美股代碼是否正確。`,
+                `Symbol ${symbol} was not found. Please check the ticker.`,
+              )}
+            </p>
+          )}
+          {symbol && !instrumentId && resolutionStatus === 'unavailable' && (
+            <p role="alert" className="state-banner" data-testid="research-symbol-unavailable">
+              {msg(
+                '股票代碼解析服務暫時無法使用，請稍後重試。',
+                'Symbol lookup is temporarily unavailable. Please try again.',
+              )}
+            </p>
+          )}
+          {!symbol && !instrumentId && (
             <p className="tiny muted-copy" data-testid="research-no-instrument">
               {t('research.noInstrument')}
             </p>
@@ -342,7 +494,12 @@ function JobReport({
   translationSupported?: boolean;
 }) {
   const { lang, t } = useI18n();
-  const { result: translatedResult, translating } = useTranslatedResearchResult(
+  const {
+    result: translatedResult,
+    translating,
+    failed: translationFailed,
+    retry: retryTranslation,
+  } = useTranslatedResearchResult(
     detail,
     lang,
     translationSupported,
@@ -374,6 +531,26 @@ function JobReport({
   const failed = detail.status === 'failed';
   const technicalIds = useMemo(() => collectJobTechnicalIds(effectiveDetail), [effectiveDetail]);
   const redact = (value: string) => redactTechnicalIds(value, lang, technicalIds);
+  const graphResult =
+    effectiveDetail.result &&
+    typeof effectiveDetail.result === 'object' &&
+    'reports' in effectiveDetail.result
+      ? (effectiveDetail.result as ResearchGraphResult)
+      : null;
+  const synthesis =
+    !failed && graphResult?.synthesis && typeof graphResult.synthesis === 'object'
+      ? graphResult.synthesis
+      : null;
+  const decisionPacket =
+    !failed && graphResult?.decision_packet && typeof graphResult.decision_packet === 'object'
+      ? graphResult.decision_packet
+      : null;
+  const hasChiefBrief = Boolean(
+    synthesis &&
+      (synthesis.one_line_verdict ||
+        synthesis.verdict_summary ||
+        synthesis.final_setup_grade),
+  );
 
   return (
     <article className="research-report" data-testid="research-report">
@@ -387,12 +564,48 @@ function JobReport({
         <span className="pill gray" data-testid="research-report-role">
           {roleLabel(detail.role, lang)}
         </span>
+        {(detail.model ||
+          [...latestChecks.values()].find(
+            (check) => check.model_version && check.model_version !== 'unavailable',
+          )?.model_version) && (
+          <span className="pill gray" data-testid="research-report-model">
+            {detail.model ||
+              [...latestChecks.values()].find(
+                (check) => check.model_version && check.model_version !== 'unavailable',
+              )?.model_version}
+          </span>
+        )}
       </div>
 
       {translating && (
-        <p role="status" className="tiny muted-copy" data-testid="research-translating">
-          {t('research.translating')}
-        </p>
+        <div role="status" className="notice research-translating-banner" data-testid="research-translating">
+          <div>
+            <strong>{t('research.translating')}</strong>
+            <p className="tiny muted-copy">
+              {lang === 'en'
+                ? 'Translating this report into English. First-time translation takes ~15–30 seconds and is cached for instant switching thereafter.'
+                : '正在將此報告翻譯為繁體中文。首次翻譯約需 15–30 秒，完成後會自動快取供即時切換。'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {!translating && translationFailed && (
+        <div role="alert" className="state-banner research-translation-error" data-testid="research-translation-failed">
+          <span>
+            {lang === 'en'
+              ? 'Report translation is temporarily unavailable.'
+              : '研究報告翻譯暫時無法完成。'}
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            data-testid="research-translation-retry"
+            onClick={retryTranslation}
+          >
+            {lang === 'en' ? 'Retry translation' : '重試翻譯'}
+          </button>
+        </div>
       )}
 
       {failed && (
@@ -413,7 +626,15 @@ function JobReport({
 
       <SnapshotMeta detail={detail} />
 
-      {!failed && results.length > 0 && (
+      {!failed && hasChiefBrief && synthesis && (
+        <DecisionBriefCard
+          synthesis={synthesis}
+          packet={decisionPacket}
+          technicalIds={technicalIds}
+        />
+      )}
+
+      {!failed && !hasChiefBrief && results.length > 0 && (
         <section className="research-summary" data-testid="research-summary">
           <h3>{t('research.summary')}</h3>
           <p className="tiny muted-copy">
@@ -444,9 +665,24 @@ function JobReport({
         </p>
       )}
 
-      {results.map((result) => (
-        <RoleResult key={result.role} result={result} technicalIds={technicalIds} />
-      ))}
+      {hasChiefBrief && results.length > 0 ? (
+        <details className="research-analyst-details" data-testid="research-analyst-details">
+          <summary>
+            {lang === 'en'
+              ? `Expand ${results.length} analyst breakdowns (Discovery / Technical / Portfolio)`
+              : `展開 ${results.length} 位分析師詳細報告（背景探索 / 技術分析 / 組合風控）`}
+          </summary>
+          <div className="research-analyst-stack">
+            {results.map((result) => (
+              <RoleResult key={result.role} result={result} technicalIds={technicalIds} collapseGaps />
+            ))}
+          </div>
+        </details>
+      ) : (
+        results.map((result) => (
+          <RoleResult key={result.role} result={result} technicalIds={technicalIds} />
+        ))
+      )}
 
       {detail.checks && detail.checks.length > 0 && (
         <details className="research-checks" data-testid="research-checks">
@@ -522,13 +758,256 @@ function SnapshotMeta({ detail }: { detail: ResearchJobDetail }) {
   );
 }
 
+/** 10-second Chief Trader Decision Brief (Plan B Superstep 2). */
+function DecisionBriefCard({
+  synthesis,
+  packet,
+  technicalIds,
+}: {
+  synthesis: ResearchSynthesisResult;
+  packet: ResearchDecisionPacket | null;
+  technicalIds: ReadonlySet<string>;
+}) {
+  const { lang, msg } = useI18n();
+  const redact = (value: string) => redactTechnicalIds(value, lang, technicalIds);
+  const grade = synthesis.final_setup_grade || packet?.final_setup_grade || null;
+  const rawTechGrade = synthesis.raw_technical_grade || packet?.raw_technical_grade || null;
+  const downgraded = Boolean(grade && rawTechGrade && grade !== rawTechGrade);
+  const bias = synthesis.bias || packet?.bias || null;
+  const stance = synthesis.action_stance || packet?.action_stance || null;
+  const regime = synthesis.regime || packet?.regime || null;
+  const confidence =
+    typeof synthesis.confidence === 'number'
+      ? Math.round(synthesis.confidence * 100)
+      : typeof packet?.confidence === 'number'
+        ? Math.round(packet.confidence * 100)
+        : null;
+  const levels = synthesis.key_levels?.length ? synthesis.key_levels : packet?.key_levels ?? [];
+  const sizing = synthesis.sizing ?? packet?.sizing ?? null;
+  const findings = synthesis.findings ?? [];
+  const formatGrade = (value: string) =>
+    value.toLowerCase() === 'avoid' ? msg('迴避', 'Avoid') : value;
+
+  const gradeTone =
+    grade && (grade.startsWith('A') || grade === 'B+')
+      ? 'up'
+      : grade === 'avoid' || grade === 'C'
+        ? 'down'
+        : 'amber';
+  const biasLabel =
+    bias === 'bullish'
+      ? msg('偏多', 'Bullish')
+      : bias === 'bearish'
+        ? msg('偏空', 'Bearish')
+        : bias === 'neutral'
+          ? msg('中性', 'Neutral')
+          : null;
+  const stanceMap: Record<string, readonly [string, string]> = {
+    breakout_trigger: ['突破觸發觀察', 'Breakout trigger'],
+    pullback_entry: ['不追高・等回踩', 'Wait pullback'],
+    hold_monitor: ['持有觀察', 'Hold & monitor'],
+    wait: ['觀望等待', 'Wait'],
+    avoid: ['暫時迴避', 'Avoid'],
+    insufficient_data: ['資料不足', 'Insufficient data'],
+  };
+  const stanceLabel =
+    stance && Object.hasOwn(stanceMap, stance)
+      ? msg(stanceMap[stance][0], stanceMap[stance][1])
+      : stance;
+  const levelKindLabel = (kind: ResearchKeyLevel['kind']) => {
+    switch (kind) {
+      case 'pivot_entry':
+        return msg('觸發 / 進場區', 'Pivot / Entry');
+      case 'support':
+        return msg('主要支撐', 'Support');
+      case 'invalidation_stop':
+        return msg('結構止損線', 'Invalidation Stop');
+      case 'resistance':
+        return msg('上方壓力', 'Resistance');
+      case 'target':
+        return msg('目標價位', 'Target');
+    }
+  };
+
+  return (
+    <section
+      className="decision-brief"
+      data-testid="research-decision-brief"
+      data-execution-authority="none"
+    >
+      <div className="decision-brief-head">
+        <h3>{msg('首席交易員決策總覽', 'Chief Trader Decision Brief')}</h3>
+        <span className="tiny muted-copy">
+          {msg('僅供研究參考・無下單權限', 'Research only · No execution authority')}
+        </span>
+      </div>
+
+      <div className="decision-brief-badges">
+        {grade && (
+          <span className={`pill ${gradeTone}`} data-testid="decision-brief-grade">
+            {msg('綜合評級', 'Grade')} {formatGrade(grade)}
+            {downgraded && rawTechGrade ? ` (${msg('技術', 'Tech')} ${formatGrade(rawTechGrade)})` : ''}
+          </span>
+        )}
+        {stanceLabel && (
+          <span className="pill gray" data-testid="decision-brief-stance">
+            {stanceLabel}
+          </span>
+        )}
+        {biasLabel && (
+          <span className={`pill ${bias === 'bullish' ? 'up' : bias === 'bearish' ? 'down' : 'gray'}`}>
+            {biasLabel}
+          </span>
+        )}
+        {confidence !== null && (
+          <span className="pill gray">
+            {msg('信心', 'Conf')} {confidence}%
+          </span>
+        )}
+        {regime && regime !== 'unknown' && (
+          <span className={`pill ${regime === 'risk_on' ? 'up' : regime === 'defensive' ? 'amber' : 'gray'}`}>
+            {msg('大盤', 'Regime')}: {localizeMarketRegimeCode(regime, lang)}
+          </span>
+        )}
+        {synthesis.risk_reward && (
+          <span className="pill gray">R:R {synthesis.risk_reward}</span>
+        )}
+      </div>
+
+      {synthesis.one_line_verdict && (
+        <p className="decision-brief-headline" data-testid="decision-brief-headline">
+          {redact(synthesis.one_line_verdict)}
+        </p>
+      )}
+      {synthesis.verdict_summary && (
+        <p className="decision-brief-summary">{redact(synthesis.verdict_summary)}</p>
+      )}
+
+      {(synthesis.bull_case || synthesis.bear_case || synthesis.conflict_resolution) && (
+        <div className="decision-brief-grid">
+          {synthesis.bull_case && (
+            <div className="decision-brief-box">
+              <strong className="tone-up">{msg('買方論據', 'Bull Case')}</strong>
+              <p>{redact(synthesis.bull_case)}</p>
+            </div>
+          )}
+          {synthesis.bear_case && (
+            <div className="decision-brief-box">
+              <strong className="tone-down">{msg('賣方 / 否決風險', 'Bear / Veto Risk')}</strong>
+              <p>{redact(synthesis.bear_case)}</p>
+            </div>
+          )}
+          {synthesis.conflict_resolution && (
+            <div className="decision-brief-box decision-brief-span-2">
+              <strong>{msg('跨維度衝突權衡', 'Conflict Resolution')}</strong>
+              <p>{redact(synthesis.conflict_resolution)}</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {levels.length > 0 && (
+        <div className="decision-brief-levels" data-testid="decision-brief-levels">
+          <h4>{msg('關鍵價位地圖', 'Key Price Levels')}</h4>
+          <table className="decision-levels-table">
+            <thead>
+              <tr>
+                <th>{msg('角色', 'Level')}</th>
+                <th>{msg('價位', 'Price')}</th>
+                <th>{msg('依據', 'Rationale')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {levels.map((lvl, idx) => (
+                <tr key={`${lvl.kind}-${idx}`}>
+                  <td>{levelKindLabel(lvl.kind)}</td>
+                  <td className="num">
+                    <strong>{lvl.price}</strong>
+                  </td>
+                  <td>{redact(lvl.rationale)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {(sizing || synthesis.chase_forbidden_above || synthesis.hold_through_earnings_allowed !== undefined) && (
+        <div className="decision-brief-sizing" data-testid="decision-brief-sizing">
+          <h4>{msg('倉位與風險試算（What-If）', 'Position & Risk Sizing (What-If)')}</h4>
+          <dl className="decision-sizing-grid">
+            {sizing?.suggested_r_fraction && (
+              <div>
+                <dt>{msg('建議風險倍率', 'Suggested R')}</dt>
+                <dd>{sizing.suggested_r_fraction}R</dd>
+              </div>
+            )}
+            {sizing?.max_risk_usd && (
+              <div>
+                <dt>{msg('試算最大風險', 'Max Risk')}</dt>
+                <dd>${sizing.max_risk_usd}</dd>
+              </div>
+            )}
+            {sizing?.max_position_pct && (
+              <div>
+                <dt>{msg('建議倉位上限', 'Max Position')}</dt>
+                <dd>{sizing.max_position_pct}</dd>
+              </div>
+            )}
+            {sizing?.est_shares_range && (
+              <div>
+                <dt>{msg('試算股數區間', 'Est. Shares')}</dt>
+                <dd>{sizing.est_shares_range}</dd>
+              </div>
+            )}
+            {synthesis.chase_forbidden_above && (
+              <div>
+                <dt>{msg('不追高上限', 'No-Chase Above')}</dt>
+                <dd>{synthesis.chase_forbidden_above}</dd>
+              </div>
+            )}
+            {typeof synthesis.hold_through_earnings_allowed === 'boolean' && (
+              <div>
+                <dt>{msg('留倉過財報', 'Hold Earnings')}</dt>
+                <dd>
+                  {synthesis.hold_through_earnings_allowed
+                    ? msg('允許（依風控）', 'Allowed w/ risk cap')
+                    : msg('不建議留倉', 'Not recommended')}
+                </dd>
+              </div>
+            )}
+          </dl>
+          {sizing?.rationale && <p className="tiny muted-copy">{redact(sizing.rationale)}</p>}
+        </div>
+      )}
+
+      {findings.length > 0 && (
+        <ul className="decision-brief-insights">
+          {findings.map((item, index) => (
+            <li key={`${item.evidence_id}:${index}`}>{redact(item.text)}</li>
+          ))}
+        </ul>
+      )}
+
+      {synthesis.invalidation && (
+        <p className="decision-brief-invalidation">
+          <strong>{msg('明確失效線：', 'Invalidation: ')}</strong>
+          {redact(synthesis.invalidation)}
+        </p>
+      )}
+    </section>
+  );
+}
+
 /** One role's conclusion, with the evidence it cites. */
 function RoleResult({
   result,
   technicalIds,
+  collapseGaps = false,
 }: {
   result: ResearchRoleResult;
   technicalIds: ReadonlySet<string>;
+  collapseGaps?: boolean;
 }) {
   const { lang, t } = useI18n();
   const redact = (value: string) => redactTechnicalIds(value, lang, technicalIds);
@@ -600,7 +1079,7 @@ function RoleResult({
         </>
       )}
       {missingCount > 0 && (
-        <details className="research-missing" data-testid="research-missing" open>
+        <details className="research-missing" data-testid="research-missing" open={!collapseGaps}>
           <summary>
             {t(gaps.length ? 'research.dataGaps' : 'research.missing').replace('{count}', String(missingCount))}
           </summary>

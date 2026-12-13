@@ -12,11 +12,11 @@ forbidden:
   - 不得輸出 StrategyIntent 或任何可執行訂單
   - 不得自行新增快照外的股票代碼
 budget:
-  max_input_tokens: 20000
-  max_output_tokens: 4000
+  max_input_tokens: 100000
+  max_output_tokens: 8000
   max_attempts_per_node: 2
-  deadline_seconds: 120
+  deadline_seconds: 240
 prompt:
   system: discovery/system.md.j2
   user: discovery/user.md.j2
-  version: 2
+  version: 3

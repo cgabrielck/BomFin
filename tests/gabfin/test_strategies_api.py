@@ -466,41 +466,11 @@ def test_chart_annotations_authorization_and_cutoff_at_the_tape_boundary(lab, tm
     for bad in ('2025-12-01', '2029-01-01', '2025-11-27', '2025-11-01', '20251126', 'invalid'):
         assert client.get(url, params=opts | {'cutoff': bad}).status_code == 400
     for bad in ({'symbol': '../SPY'}, {'lens': 'unknown'}, {'timeframe': '7min'},
-                {'limit': 59}, {'limit': 366}):
+                {'limit': 59}, {'limit': 1501},
+                {'timeframe': '1week', 'limit': 601},
+                {'timeframe': '4hour', 'limit': 2501}):
         assert client.get(url, params=opts | bad).status_code == 400
     assert client.get(url, params=opts | {'timeframe': '1hour'}).json()['supported_for_timeframe'] is False
-
-
-def test_triage_round_trip_auth_and_clear(lab):
-    service, client, store = lab
-    url = f'{PREFIX}/triage'
-    payload = {'symbol': 'aapl', 'grade': 1, 'note': ' 觀察\n價量 <b>型態</b> '}
-    assert client.get(url).status_code == 401
-    assert client.post(url, json=payload, headers={'origin': ORIGIN}).status_code == 401
-    headers = _pair(client, store)
-    assert client.post(url, json=payload, headers={'origin': ORIGIN}).status_code == 403
-    assert client.post(url, json=payload, headers=headers | {'origin': 'https://other.test'}).status_code == 401
-    assert client.post(url, json=payload, headers={'x-csrf-token': headers['x-csrf-token']}).status_code == 401
-    assert client.get(url).json() == {'items': [], 'execution_authority': 'none'}
-    updated = client.post(url, json=payload, headers=headers)
-    assert updated.status_code == 200
-    item = {'symbol': 'AAPL', 'grade': 1, 'note': '觀察 價量 型態'}
-    assert updated.json() == {'item': item, 'execution_authority': 'none'}
-    persisted = service.preferences_path.with_name('strategy-triage.json')
-    assert persisted.is_file()
-    original = persisted.read_bytes()
-    for bad in ({'grade': True}, {'grade': '1'}, {'grade': 4}, {'symbol': 'A/B'},
-                {'note': 'x' * 201}, {'execution_authority': 'paper'}):
-        assert client.post(url, json=payload | bad, headers=headers).status_code == 422
-    assert persisted.read_bytes() == original
-    assert client.get(url).json() == {'items': [item], 'execution_authority': 'none'}
-    assert client.post(url, json={'symbol': 'AAPL', 'grade': 2}, headers=headers).json()['item'] == (
-        item | {'grade': 2}
-    )
-    assert client.post(url, json={'symbol': 'AAPL', 'grade': None}, headers=headers).json() == {
-        'item': None, 'execution_authority': 'none'}
-    assert client.get(url).json()['items'] == []
-    assert list(persisted.parent.glob('*.tmp')) == []
 
 
 def test_pinescript_read_scope_and_lens_allowlist(lab):
@@ -537,46 +507,6 @@ def test_chart_cutoff_prunes_future_partitions_before_tape_read(lab, tmp_path, m
                           params={'symbol': 'AAPL', 'cutoff': '2025-10-31', 'lens': 'none'})
     assert response.status_code == 200
     assert seen == ['2025-10-31']
-
-
-def test_triage_failed_replace_preparation_preserves_store(lab, monkeypatch):
-    from gabfin.api import strategies
-
-    service, client, store = lab
-    headers = _pair(client, store)
-    url = f'{PREFIX}/triage'
-    assert client.post(url, json={'symbol': 'AAPL', 'grade': 2}, headers=headers).status_code == 200
-    before = service.triage_path.read_bytes()
-
-    def fail_fsync(_fd):
-        raise OSError('simulated flush error')
-
-    with monkeypatch.context() as patch:
-        patch.setattr(strategies.os, 'fsync', fail_fsync)
-        assert client.post(url, json={'symbol': 'SPY', 'grade': 1}, headers=headers).status_code == 503
-    assert service.triage_path.read_bytes() == before
-    assert client.get(url).json()['items'] == [{'symbol': 'AAPL', 'grade': 2, 'note': None}]
-    assert list(service.triage_path.parent.glob('*.tmp')) == []
-
-
-def test_triage_rejects_new_symbols_past_max_limit(lab, monkeypatch):
-    from gabfin.api import strategies
-
-    _, client, store = lab
-    headers = _pair(client, store)
-    url = f'{PREFIX}/triage'
-    with monkeypatch.context() as patch:
-        patch.setattr(strategies, 'MAX_TRIAGE_ITEMS', 2)
-        assert client.post(url, json={'symbol': 'AAPL', 'grade': 1}, headers=headers).status_code == 200
-        assert client.post(url, json={'symbol': 'NVDA', 'grade': 2}, headers=headers).status_code == 200
-        # Updating an existing symbol stays allowed at limit
-        assert client.post(url, json={'symbol': 'NVDA', 'grade': 3}, headers=headers).status_code == 200
-        # Adding a third distinct symbol exceeds the cap
-        blocked = client.post(url, json={'symbol': 'LLY', 'grade': 1}, headers=headers)
-        assert blocked.status_code == 400
-        assert client.post(url, json={'symbol': 'AAPL', 'grade': None}, headers=headers).status_code == 200
-        assert client.post(url, json={'symbol': 'LLY', 'grade': 1}, headers=headers).status_code == 200
-
 
 
 def test_scan_matches_avwap_trap_with_all_six_strategies_enabled(lab, tmp_path):

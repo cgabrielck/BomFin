@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 
-export type Workspace = 'overview' | 'stock' | 'research' | 'strategies' | 'account' | 'options';
+export type Workspace = 'overview' | 'stock' | 'research' | 'strategies' | 'swing' | 'account' | 'options';
 
 interface Route {
   tab: Workspace;
@@ -16,6 +16,8 @@ function currentRoute(): Route {
       return { tab: 'research', symbol: null };
     case '#strategies':
       return { tab: 'strategies', symbol: null };
+    case '#swing':
+      return { tab: 'swing', symbol: null };
     case '#account':
       return { tab: 'account', symbol: null };
     case '#options':
@@ -61,6 +63,7 @@ export function useRoute(): Route & {
         location.hash = symbol ? `research/${encodeURIComponent(symbol.toUpperCase())}` : 'research';
         break;
       case 'strategies':
+      case 'swing':
       case 'account':
       case 'options':
         location.hash = tab;

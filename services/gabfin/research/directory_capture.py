@@ -23,7 +23,7 @@ The rules this module holds:
   trusted account evidence leaves the portfolio role with a gap; the
   market research is still frozen, still delivered and still readable.
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import inspect
 import threading
 from uuid import UUID
@@ -346,7 +346,8 @@ class DirectoryCapture:
     def __init__(self, directory, store, tape_root, *, history=None,
                  calendar=None, account=None, limits=None, quote=None,
                  observations=None, lookback_days=DEFAULT_LOOKBACK_DAYS,
-                 spy_tape_root=None, breadth=None, news=None, earnings=None, playbooks=None):
+                 spy_tape_root=None, breadth=None, news=None, earnings=None, playbooks=None,
+                 live_clock=None):
         self.directory = directory
         self.store = store
         self.tape_root = tape_root
@@ -362,7 +363,44 @@ class DirectoryCapture:
         self.news = news if callable(news) else getattr(news, 'company_news', None)
         self.earnings = earnings if callable(earnings) else getattr(earnings, 'earnings', None)
         self.playbooks = playbooks
+        self.live_clock = live_clock
         self._lock = threading.Lock()
+
+    def _freeze_live_source(self, source):
+        """Read a live source once upfront so slow history I/O cannot advance it past cutoff."""
+        if source is None:
+            return None, None, False
+        if not callable(source):
+            return source, None, False
+        try:
+            return source(), None, True
+        except Exception as exc:  # noqa: BLE001 - preserve source failure for SnapshotCapture
+            return None, exc, True
+
+    def _live_cutoff(self, requested_as_of: datetime, frozen_quote) -> datetime:
+        """Advance a live capture's cutoff to cover network fetch time without allowing look-ahead."""
+        if not callable(self.live_clock):
+            return requested_as_of
+        now_utc = _require_utc(self.live_clock())
+        # Only adjust genuine live captures (never historical replays).
+        elapsed = (now_utc - requested_as_of).total_seconds()
+        if elapsed < 0 or elapsed > 30.0:
+            return requested_as_of
+        effective = now_utc
+        # Account for minor sub-2s NTP clock skew between Massive's quote server and local clock.
+        if isinstance(frozen_quote, dict):
+            raw_quote_as_of = frozen_quote.get('as_of')
+            if isinstance(raw_quote_as_of, str) and raw_quote_as_of:
+                try:
+                    parsed = datetime.fromisoformat(raw_quote_as_of.replace('Z', '+00:00'))
+                    if parsed.tzinfo is not None:
+                        quote_utc = parsed.astimezone(timezone.utc)
+                        skew = (quote_utc - effective).total_seconds()
+                        if 0 < skew <= 2.0:
+                            effective = quote_utc
+                except ValueError:
+                    pass
+        return effective
 
     def __call__(self, instrument_id, *, as_of):
         as_of = _require_utc(as_of)
@@ -370,6 +408,23 @@ class DirectoryCapture:
         symbol = metadata['symbol']
         timeframe = Timeframe(count=1, unit=TimeUnit.TRADING_DAY)
         quality: list[str] = []
+        bound_quote = _bind_quote(self.quote, instrument_id)
+        # Freeze fast live quote/account before waiting on the tape lock or refreshing history
+        # over the network so live ticks or REST fetch latency do not race ahead of cutoff.
+        frozen_quote, quote_exc, quote_frozen = self._freeze_live_source(bound_quote)
+        frozen_account, account_exc, account_frozen = self._freeze_live_source(self.account)
+        effective_as_of = self._live_cutoff(as_of, frozen_quote)
+
+        def _frozen_quote_reader():
+            if quote_exc is not None:
+                raise quote_exc
+            return frozen_quote
+
+        def _frozen_account_reader():
+            if account_exc is not None:
+                raise account_exc
+            return frozen_account
+
         # Serialize import/read so two jobs never observe a half-written manifest.
         with self._lock:
             source = TapeBarSource(self.tape_root, symbol=symbol, source='massive')
@@ -380,18 +435,18 @@ class DirectoryCapture:
             if not bars:
                 # No history at all: the tape has to be written before it
                 # can be read. The provider decides what it has.
-                if not self._import_history(symbol, timeframe, as_of,
-                                            start=(as_of - timedelta(days=self.lookback_days)).date(),
-                                            end=(as_of - timedelta(days=1)).date()):
+                if not self._import_history(symbol, timeframe, effective_as_of,
+                                            start=(effective_as_of - timedelta(days=self.lookback_days)).date(),
+                                            end=(effective_as_of - timedelta(days=1)).date()):
                     quality.append('history_unavailable')
                 source = TapeBarSource(self.tape_root, symbol=symbol, source='massive')
             else:
-                self._refresh_history(symbol, timeframe, as_of, bars, quality)
+                self._refresh_history(symbol, timeframe, effective_as_of, bars, quality)
             result = SnapshotCapture(
                 self.store, bars=source,
                 observations=self.observations,
-                quote=_bind_quote(self.quote, instrument_id),
-                account=self.account,
+                quote=_frozen_quote_reader if quote_frozen else bound_quote,
+                account=_frozen_account_reader if account_frozen else self.account,
                 limits=self.limits,
                 instrument_metadata=metadata,
                 spy_bars=lambda: self._read_spy_bars(timeframe),
@@ -400,7 +455,7 @@ class DirectoryCapture:
                 earnings=self.earnings,
                 playbooks=self.playbooks,
             ).capture(instrument_id=instrument_id, symbol=symbol,
-                      timeframe=timeframe, as_of=as_of,
+                      timeframe=timeframe, as_of=effective_as_of,
                       extra_quality=quality)
         return result['snapshot_id']
 

@@ -2,11 +2,11 @@
 from copy import deepcopy
 
 
-MAX_MODEL_OBSERVATIONS = 40
-MAX_MODEL_BARS = 60
-MAX_MODEL_INDICATOR_POINTS = 20
-MAX_MODEL_NEWS = 10
-MAX_MODEL_PLAYBOOKS = 6
+MAX_MODEL_OBSERVATIONS = 60
+MAX_MODEL_BARS = 120
+MAX_MODEL_INDICATOR_POINTS = 40
+MAX_MODEL_NEWS = 15
+MAX_MODEL_PLAYBOOKS = 12
 
 MAX_TOOL_BARS = 10
 MAX_TOOL_INDICATOR_POINTS = 1
@@ -61,7 +61,7 @@ class SnapshotTools:
     """No model arguments can select another account, path, symbol or snapshot."""
 
     # Bump when tool argument or result semantics change.
-    VERSION = 'snapshot-tools-v5'
+    VERSION = 'snapshot-tools-v6'
 
     FIELDS = {
         'resolve_symbols': 'symbols', 'read_observations': 'observations',

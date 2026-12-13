@@ -1,23 +1,13 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import type { PropsWithChildren } from 'react';
+import { deskQueryClient } from '../shared/cache/deskCache';
 import { I18nProvider } from '../shared/i18n/I18nContext';
 import { ServerSession } from './ServerSession';
 import { ThemeProvider } from './ThemeContext';
 
-const client = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: false,
-      staleTime: 30_000,
-      gcTime: 60_000,
-      refetchOnWindowFocus: false,
-    },
-  },
-});
-
 export function Providers({ children }: PropsWithChildren) {
   return (
-    <QueryClientProvider client={client}>
+    <QueryClientProvider client={deskQueryClient}>
       <I18nProvider>
         <ThemeProvider>
           <ServerSession>{children}</ServerSession>

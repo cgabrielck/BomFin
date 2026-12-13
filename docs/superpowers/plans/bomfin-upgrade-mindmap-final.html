@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BomFin 24/7 統一升級藍圖 Mind Map（最終鎖定版）</title>
+<style>
+  :root, [data-theme="dark"] {
+    --bg: #0E1117;
+    --surface: #151A22;
+    --surface-2: #1C222D;
+    --ink: #E6EDF5;
+    --muted: #8B97A8;
+    --line: #262E3B;
+    --primary: #2563EB;
+    --primary-ink: #FFFFFF;
+    --up: #16A34A;
+    --up-bg: #102A1C;
+    --warn: #E5A00D;
+    --warn-bg: #2B2210;
+    --down: #E5484D;
+    --down-bg: #2E1518;
+    --badge-bg: #202734;
+    --badge-ink: #B6C2D2;
+  }
+  [data-theme="light"] {
+    --bg: #F3F5F8;
+    --surface: #FFFFFF;
+    --surface-2: #F8FAFC;
+    --ink: #0F172A;
+    --muted: #526071;
+    --line: #DCE2EA;
+    --primary: #14539A;
+    --primary-ink: #FFFFFF;
+    --up: #0A7B56;
+    --up-bg: #E8F5F0;
+    --warn: #946200;
+    --warn-bg: #FEF6E4;
+    --down: #C43235;
+    --down-bg: #FCECED;
+    --badge-bg: #EEF2F6;
+    --badge-ink: #3E4C5E;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--ink);
+    font-family: Inter, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+    font-size: 13px; line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+  }
+  .app { display: flex; flex-direction: column; height: 100vh; }
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; padding: 12px 16px;
+    background: var(--surface); border-bottom: 1px solid var(--line);
+  }
+  .title-block { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .title-block h1 { margin: 0; font-size: 16px; font-weight: 700; }
+  .title-block .sub { font-size: 12px; color: var(--muted); }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .btn {
+    padding: 5px 10px; border-radius: 4px; border: 1px solid var(--line);
+    background: var(--surface-2); color: var(--ink);
+    font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .btn:hover { border-color: var(--primary); }
+  .btn.active { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+  .stats-bar {
+    display: flex; flex-wrap: wrap; gap: 12px; padding: 8px 16px;
+    background: var(--surface-2); border-bottom: 1px solid var(--line);
+    font-size: 12px; color: var(--muted);
+  }
+  .stat-pill { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+  .dot.locked { background: var(--up); }
+  .dot.p2 { background: var(--warn); }
+  .dot.excluded { background: var(--muted); }
+  .workspace {
+    flex: 1; min-height: 0; display: grid;
+    grid-template-columns: minmax(0, 1fr) 390px;
+  }
+  @media (max-width: 960px) {
+    .workspace { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+    .inspector { max-height: 44vh; border-left: none; border-top: 1px solid var(--line); }
+  }
+  .canvas-area {
+    overflow: auto; padding: 20px; background: var(--bg);
+  }
+  .tree {
+    display: flex; align-items: flex-start; gap: 28px; min-width: 780px;
+  }
+  .root-col {
+    position: sticky; top: 16px; width: 220px; flex-shrink: 0;
+  }
+  .branches-col {
+    display: flex; flex-direction: column; gap: 16px; flex: 1;
+  }
+  .branch-row {
+    display: grid; grid-template-columns: 230px minmax(280px, 1fr);
+    gap: 16px; align-items: start;
+    padding: 12px; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 6px;
+  }
+  .branch-row.hidden { display: none; }
+  .node-card {
+    padding: 10px 12px; border-radius: 4px;
+    border: 1px solid var(--line); background: var(--surface-2);
+    cursor: pointer; text-align: left; width: 100%; color: var(--ink);
+  }
+  .node-card:hover { border-color: var(--primary); }
+  .node-card.selected {
+    border-color: var(--primary); box-shadow: inset 3px 0 0 var(--primary);
+    background: var(--surface);
+  }
+  .node-card.root-card {
+    background: var(--surface); border: 1px solid var(--primary);
+  }
+  .node-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 6px; margin-bottom: 4px;
+  }
+  .tag {
+    display: inline-block; padding: 1px 6px; border-radius: 3px;
+    font-size: 12px; font-weight: 600;
+  }
+  .tag.locked { background: var(--up-bg); color: var(--up); }
+  .tag.p2 { background: var(--warn-bg); color: var(--warn); }
+  .tag.excluded { background: var(--badge-bg); color: var(--muted); }
+  .tag.wave { background: var(--badge-bg); color: var(--badge-ink); }
+  .node-title { font-size: 13px; font-weight: 700; margin: 0; }
+  .node-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .children-list { display: flex; flex-direction: column; gap: 8px; }
+  .inspector {
+    background: var(--surface); border-left: 1px solid var(--line);
+    padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+  }
+  .inspector h2 { margin: 0; font-size: 16px; font-weight: 700; }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .box {
+    padding: 10px 12px; border-radius: 4px;
+    background: var(--surface-2); border: 1px solid var(--line);
+  }
+  .box.warn-box {
+    background: var(--warn-bg); border-color: var(--warn); color: var(--ink);
+  }
+  .box-label { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+  .box.warn-box .box-label { color: var(--warn); }
+  .owner-code {
+    font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: 12px; word-break: break-all;
+  }
+  ul.detail-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+  textarea {
+    width: 100%; min-height: 76px; resize: vertical;
+    padding: 8px; border-radius: 4px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+    font-family: inherit; font-size: 12px;
+  }
+  .toast {
+    position: fixed; right: 16px; bottom: 16px;
+    padding: 8px 14px; border-radius: 4px;
+    background: var(--primary); color: var(--primary-ink);
+    font-size: 12px; font-weight: 600; display: none;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="title-block">
+      <h1>BomFin 24/7 統一升級藍圖（最終鎖定版）</h1>
+      <span class="sub">2026-12-13 · 離線單檔版 · 歸口 backtest_studio</span>
+    </div>
+    <div class="controls" id="wave-filters">
+      <button class="btn active" data-wave="ALL">全部 Wave</button>
+      <button class="btn" data-wave="W0">Wave 0 基線</button>
+      <button class="btn" data-wave="W1">Wave 1 後端風控</button>
+      <button class="btn" data-wave="W2">Wave 2 前端 V3</button>
+      <button class="btn" data-wave="W3">Wave 3 策略歸口</button>
+      <button class="btn" data-wave="W4">Wave 4 P2</button>
+      <button class="btn" data-wave="EXCLUDED">已排除</button>
+      <button class="btn" id="theme-toggle">切換淺色主題</button>
+      <button class="btn primary" id="copy-md">複製 Markdown 摘要</button>
+    </div>
+  </header>
+  <div class="stats-bar" id="stats-bar"></div>
+  <main class="workspace">
+    <section class="canvas-area">
+      <div class="tree">
+        <div class="root-col" id="root-slot"></div>
+        <div class="branches-col" id="branches-slot"></div>
+      </div>
+    </section>
+    <aside class="inspector" id="inspector"></aside>
+  </main>
+</div>
+<div class="toast" id="toast">已複製 Markdown 決策摘要</div>
+<script>
+const DATA = {"root": {"id": "ROOT", "title": "BomFin 24/7 統一升級藍圖", "subtitle": "美股日線波段主軸 · 5 分枝全鎖定（Wave 0–4）", "wave": "ALL", "status": "locked", "owner": "docs/superpowers/plans/2026-12-13-bomfin-unified-upgrade-plan.md", "warning": "Wave 0 必先整理 feat/stream-stability-upgrade 既有 3 批未提交改動並對齊 Alpaca Paper 手動 LLY 8 股。", "details": ["定位鎖定：自用優先機構級操作台；美股日線波段（Swing）為主軸 ＋ 月度防禦輪動。", "核心收斂：所有自訂策略、DSL 原語、5 大類 OHLCV 指標與防過擬合審計全部歸口 services/gabfin/backtest_studio/（零匯入 gabfin.oms）。", "開發節奏：拆分為 Wave 0（基線止血）→ Wave 1（風控與漏斗）→ Wave 2（前端 V3＋全站時區）→ Wave 3（策略工作室歸口）→ Wave 4（P2 黑天鵝與覆盤）。"]}, "branches": [{"id": "B0", "title": "Wave 0｜開工前止血與基線對齊", "wave": "W0", "status": "locked", "nodes": [{"id": "B0-1", "title": "工作樹原子化整併＋安全基線", "wave": "W0", "status": "locked", "owner": "Git 工作樹（不動業務程式碼）", "warning": "目前單一分支疊加 3 批未提交改動；未經 Owner 指示嚴禁 commit/push。", "details": ["先盤點前端快取、Backtest Studio Phase 1、Swing Sprint 2 三批變更。", "建立可安全回滾之本地基線，再放後續 Agent 進入 Wave 1–3。"]}, {"id": "B0-2", "title": "對齊 Alpaca Paper 手動 LLY 8 股", "wave": "W0", "status": "locked", "owner": "Alpaca Paper 帳戶 ＋ runtime/swing-oms.sqlite", "warning": "目前唯一阻擋 controls_connected=false 的根因。", "details": ["處理手動持有 LLY 8 股（及檢視 MA 16 股），使券商持倉與本地 OMS 帳本一致。", "重啟 GabFinDeskServer 驗證 controls_connected=true、mismatches=[]。"]}]}, {"id": "B1", "title": "分枝 1｜策略合一與三層 AI 漏斗", "wave": "W1", "status": "locked", "nodes": [{"id": "B1-1", "title": "統一三態策略狀態機", "wave": "W1", "status": "locked", "owner": "services/gabfin/ops/swing_config.py · api/swing.py", "warning": "向後相容舊布林開關；介面職責分清（實驗室研發、控制台執行）。", "details": ["每套策略統一單一三態：停用（off）/ 僅掃描觀察（research_only，0 Token 絕不落單）/ 投入自動交易（armed）。", "所有研發期 AI 起草與診斷一律按需手撳觸發。"]}, {"id": "B1-2", "title": "三層 LLM 排雷漏斗＋同日快取", "wave": "W1", "status": "locked", "owner": "services/gabfin/swing/universe_engine.py · research/trade_gate.py", "warning": "S5 覆蓋：UI 全面隱藏 Token 消耗數字，按鈕改稱「純量化快掃 / 完整盤前掃描」。", "details": ["Tier 0（純量化 0 Token）：Top 200 篩至前 8–12 檔候選。", "Tier 1（輕量排雷）：僅近 7 日新聞標題與公告，致命利空直接 HARD VETO。", "Tier 2（高階推理＋RAG）：僅對前 3–5 檔抽取最相關 2–3 條 Playbook 裁決，附同日新聞集 Memoization 快取。"]}]}, {"id": "B2", "title": "分枝 2｜板塊集中與風控口徑校準", "wave": "W1", "status": "locked", "nodes": [{"id": "B2-1", "title": "隔夜跳空警示板＋保本位階梯半倉＋4 級停損優先權", "wave": "W1", "status": "locked", "owner": "services/gabfin/swing/portfolio_guard.py · swing_executor.py", "warning": "S1 覆蓋：維持永不硬擋單；UI 禁出現 1.0x/0.5x 或「Plan B」內部代號。", "details": ["警示板計算集中板塊隔夜集體跳空 -8% 對總權益之額外穿價虧損估算。", "保本位階梯：同板塊第 1–2 檔標準倉；第 3 檔起自動半倉（顯示「同板塊集中降倉」），若舊倉 GTC 停損推至保本位以上則解鎖標準倉。", "4 級停損優先權：P1 帳戶熔斷 > P2 進場前縮股不改停損價 > P3 唯一 GTC 只升不跌 > P4 盤中 GTC 與收市條件先觸發為準。"]}, {"id": "B2-2", "title": "外部手動持倉真隔離（收尾）", "wave": "W1", "status": "locked", "owner": "services/gabfin/api/swing.py · swing_executor.py", "warning": "Sprint 1 已完成 oms/account.py 兩級對帳，毋須重寫 OMS 對帳引擎。", "details": ["將 external_positions / last_external_positions 納入 post_scan 的 held_syms 與 entries() 禁重複開倉黑名單。", "從根源防止策略與外部手買股撞車。"]}, {"id": "B2-3", "title": "資金與風險口徑校準", "wave": "W1", "status": "locked", "owner": "services/gabfin/swing/scorecard.py · api/swing.py", "warning": "後端所有時間戳統一輸出標準 ISO-8601 UTC。", "details": ["補齊首屏帳戶總權益（equity）與可用買力（buying_power）。", "拆開「本金風險（entry - stop）」與「淨值／浮盈回吐風險（last - stop）」，並確保頂部 KPI 加總與明細一致。", "明示標準倉（min_score_10）與半倉（reduce_floor_10）雙門檻。"]}]}, {"id": "B3", "title": "分枝 3｜主控台 V3 與全站時區切換", "wave": "W2", "status": "locked", "nodes": [{"id": "B3-1", "title": "全站頂欄 ET / HKT 統一時區切換", "wave": "W2", "status": "locked", "owner": "apps/desk-web/src/app/TimezoneContext.tsx · App.tsx · SwingChartCanvas.tsx", "warning": "僅存時區偏好於 localStorage（守 secure-market 紅線）；嚴格保留 SwingChartCanvas useLayoutEffect 順序；日線不偏移。", "details": ["使用瀏覽器原生 Intl.DateTimeFormat 自動處理冬夏令，嚴禁寫死 +12/+13h。", "按鈕置於頂欄 .top-controls；分鐘／小時線即時切換，美東交易日歸戶維持不變。"]}, {"id": "B3-2", "title": "AutoTradeDesk V3 漸進改版與 5 級字階", "wave": "W2", "status": "locked", "owner": "apps/desk-web/src/features/swing/AutoTradeDesk.tsx · styles.css · tests/e2e/*", "warning": "S2 覆蓋：改為單行摺疊策略列（須同步更新 swing-auto-desk.spec.ts）；維持零 BOM、零漸層、零 Emoji。", "details": ["嚴格 5 級字階（22/16/14/13/12px），完整對齊 styles.css 白天／深夜雙主題。", "4 欄首屏 KPI、460px /why 側滑證據抽屜（含價位階梯 SVG 與倉位公式）、鍵盤操作（↑/↓/Enter/X）。"]}]}, {"id": "B4", "title": "分枝 4｜AI 策略工作室（歸口 backtest_studio）", "wave": "W3", "status": "locked", "nodes": [{"id": "B4-1", "title": "架構收斂：歸口 backtest_studio Phase 2–4", "wave": "W3", "status": "locked", "owner": "services/gabfin/backtest_studio/* · api/backtests.py · features/strategies/*", "warning": "S3 覆蓋：嚴禁另建第二套 DSL；嚴守 backtest_studio 零匯入 gabfin.oms 物理隔離。", "details": ["自訂策略編輯器由 AutoTradeDesk 搬入策略實驗室（#strategies）。", "接入既有 PIT 證券主檔（35,772 檔含退市股、FRED DTB3 計息）與 eval_start 暖機歸零。"]}, {"id": "B4-2", "title": "7 模組分層編輯器 ＋ 3 個 DSL 原語 ＋ 5 大類 OHLCV 指標", "wave": "W3", "status": "locked", "owner": "services/gabfin/backtest_studio/{dsl,indicators_cache}.py · features/strategies/*", "warning": "全部純日線 OHLCV 按需 Lazy 計算（零額外 API 費）；嚴禁使用 eval()。", "details": ["4 核心必填（選股與衝突排序 / 進場觸發 / 硬停損與保本分批止盈 / 主動離場與時限）＋ 3 摺疊進階覆寫（併發上限 / 追價上限 / 單股冷卻與連蝕降級）。", "DSL 3 原語：倍數偏離、時間偏移（[1]）、視窗持續性（連續 N 日）＋局部衍生變數。", "5 組新指標：MACD/ADX/SuperTrend/EMA8/50/SMA10/20；RSI14/KD/ROC/Williams%R；布林帶/肯特納/ATR%/ADR%/距52週高；OBV/MFI/CMF/20日成交額；SPY50/QQQ/RS百分位。", "嵌入式輕量教學：3 步可摺疊引導條 ＋ 即時中文白話翻譯欄 ＋ 內建策略一鍵衍生。"]}, {"id": "B4-3", "title": "防過度擬合 4 條硬規 ＋ Canary 半倉上線", "wave": "W3", "status": "locked", "owner": "services/gabfin/backtest_studio/* · swing/custom_strategies.py", "warning": "S4 覆蓋：已砍獨立影子撮合，改用 Canary 首 5 筆 0.25x–0.5x 真倉試跑。", "details": ["物理隔離終審盲測區（2025-12-04–2026-12-04，記錄查閱次數 >3 次亮紅燈）。", "最小交易筆數硬底線 ＋ 抽走前 10%–20% 明星股與單股淨利 <=50% ＋ 核心參數 ±15% 鄰域穩健度。", "AI 診斷護欄：按需復用 ChatDrawer，只准結構性調整、禁止擦邊微調奇怪小數點，不支援需求誠實拒絕。"]}]}, {"id": "B5", "title": "分枝 5｜P2 留位與明確排除清單", "wave": "W4", "status": "p2", "nodes": [{"id": "B5-1", "title": "持倉黑天鵝哨兵（雙重驗證＋保護限價自動斬倉）", "wave": "W4", "status": "p2", "owner": "獨立監控 worker（復用 InternalMarketServer）", "warning": "嚴禁另開 Massive WebSocket；僅監控已持倉 ＋ SPY/QQQ；絕不用無底線市價單。", "details": ["宏觀崩盤（SPY/QQQ 急挫超門檻）：純規則撤買單並對未保本倉減半或全平。", "個股硬利空（破產/退市/會計師辭職/折價增發）：須新聞多源/8-K ＋ 實時急挫放量雙重驗證，送出 1.5%–2.0% 保護性限價平倉單。", "停牌（T1 Halt）鎖定並推高優警報；開盤大幅跳空穿價經首 1–3 分鐘濾波後保護限價止損。"]}, {"id": "B5-2", "title": "週度 AI 交易覆盤日記", "wave": "W4", "status": "p2", "owner": "services/gabfin/ops/trade_journal.py", "warning": "按需或每週執行，不佔盤中資源。", "details": ["結合 MAE/MFE、反事實結算與紀律偏離，生成精簡覆盤摘要。"]}, {"id": "B5-X", "title": "明確排除項目（本階段鎖死不做）", "wave": "EXCLUDED", "status": "excluded", "owner": "Out of Scope", "warning": "任何 Agent 不得擅自引入以下需求。", "details": ["1. 獨立盤中影子撮合引擎（Shadow Matching Engine）。", "2. 對外商業化、多用戶權限、訂閱與金流。", "3. 日內當沖（Day Trade）、期權自動下單、做空與槓桿（>1.0x）。", "4. 盤中由 LLM 即時看分鐘圖下單與額外付費數據源指標。"]}]}]};
+const NOTES_KEY = 'bomfin-mindmap-notes-v1';
+let activeWave = 'ALL';
+let selectedId = 'B4-1';
+
+function loadNotes() {
+  try { return JSON.parse(localStorage.getItem(NOTES_KEY) || '{}'); } catch { return {}; }
+}
+function saveNote(id, text) {
+  const all = loadNotes();
+  all[id] = text;
+  try { localStorage.setItem(NOTES_KEY, JSON.stringify(all)); } catch {}
+}
+function statusText(st) {
+  if (st === 'locked') return '已鎖定納入';
+  if (st === 'p2') return 'P2 留位';
+  return '明確排除';
+}
+function findNode(id) {
+  if (id === DATA.root.id) return DATA.root;
+  for (const b of DATA.branches) {
+    if (b.id === id) {
+      return {
+        id: b.id, title: b.title, wave: b.wave, status: b.status,
+        owner: b.nodes.map(n => n.owner).join(' / '),
+        warning: '展開右側各子節點以檢視精確檔案白名單與工程紅線。',
+        details: b.nodes.map(n => `[${n.id}] ${n.title}`)
+      };
+    }
+    for (const n of b.nodes) {
+      if (n.id === id) return n;
+    }
+  }
+  return DATA.root;
+}
+function renderStats() {
+  let locked = 0, p2 = 0, excl = 0;
+  for (const b of DATA.branches) {
+    for (const n of b.nodes) {
+      if (n.status === 'locked') locked++;
+      else if (n.status === 'p2') p2++;
+      else excl++;
+    }
+  }
+  document.getElementById('stats-bar').innerHTML = `
+    <span class="stat-pill"><span class="dot locked"></span>核心已鎖定（W0–W3）：<b>${locked}</b> 項</span>
+    <span class="stat-pill"><span class="dot p2"></span>P2 進階留位（W4）：<b>${p2}</b> 項</span>
+    <span class="stat-pill"><span class="dot excluded"></span>明確排除：<b>${excl}</b> 項</span>
+    <span class="stat-pill">提示：點選任何節點檢視檔案白名單、覆蓋警示與撰寫本地備註</span>
+  `;
+}
+function renderTree() {
+  const r = DATA.root;
+  document.getElementById('root-slot').innerHTML = `
+    <button class="node-card root-card ${selectedId === r.id ? 'selected' : ''}" data-id="${r.id}">
+      <div class="node-head">
+        <span class="tag locked">全盤定案</span>
+        <span class="tag wave">W0–W4</span>
+      </div>
+      <div class="node-title">${r.title}</div>
+      <div class="node-sub">${r.subtitle}</div>
+    </button>
+  `;
+  const branchesHtml = DATA.branches.map(b => {
+    const visibleNodes = b.nodes.filter(n => activeWave === 'ALL' || n.wave === activeWave);
+    const hidden = visibleNodes.length === 0 ? 'hidden' : '';
+    const childrenHtml = visibleNodes.map(n => `
+      <button class="node-card ${selectedId === n.id ? 'selected' : ''}" data-id="${n.id}">
+        <div class="node-head">
+          <span class="tag ${n.status}">${n.id} · ${statusText(n.status)}</span>
+          <span class="tag wave">${n.wave}</span>
+        </div>
+        <div class="node-title">${n.title}</div>
+      </button>
+    `).join('');
+    return `
+      <div class="branch-row ${hidden}">
+        <button class="node-card ${selectedId === b.id ? 'selected' : ''}" data-id="${b.id}">
+          <div class="node-head">
+            <span class="tag ${b.status}">${statusText(b.status)}</span>
+            <span class="tag wave">${b.wave}</span>
+          </div>
+          <div class="node-title">${b.title}</div>
+          <div class="node-sub">包含 ${b.nodes.length} 個子項目</div>
+        </button>
+        <div class="children-list">${childrenHtml}</div>
+      </div>
+    `;
+  }).join('');
+  document.getElementById('branches-slot').innerHTML = branchesHtml;
+  document.querySelectorAll('[data-id]').forEach(el => {
+    el.addEventListener('click', () => {
+      selectedId = el.getAttribute('data-id');
+      renderTree();
+      renderInspector();
+    });
+  });
+}
+function renderInspector() {
+  const n = findNode(selectedId);
+  const notes = loadNotes();
+  const noteVal = notes[n.id] || '';
+  document.getElementById('inspector').innerHTML = `
+    <div class="meta-row">
+      <span class="tag ${n.status}">${n.id} · ${statusText(n.status)}</span>
+      <span class="tag wave">${n.wave}</span>
+    </div>
+    <h2>${n.title}</h2>
+    <div class="box">
+      <div class="box-label">檔案擁有權 / 寫入白名單</div>
+      <div class="owner-code">${n.owner}</div>
+    </div>
+    <div class="box warn-box">
+      <div class="box-label">覆蓋舊決定與工程紅線</div>
+      <div>${n.warning}</div>
+    </div>
+    <div class="box">
+      <div class="box-label">已拍板規格細節</div>
+      <ul class="detail-list">
+        ${n.details.map(d => `<li>${d}</li>`).join('')}
+      </ul>
+    </div>
+    <div class="box">
+      <div class="box-label">個人備註（僅存於本機瀏覽器）</div>
+      <textarea id="node-note" placeholder="寫低你對呢項嘅額外提醒...">${noteVal}</textarea>
+    </div>
+  `;
+  document.getElementById('node-note').addEventListener('input', (e) => {
+    saveNote(n.id, e.target.value);
+  });
+}
+document.querySelectorAll('#wave-filters [data-wave]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    activeWave = btn.getAttribute('data-wave');
+    document.querySelectorAll('#wave-filters [data-wave]').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    renderTree();
+  });
+});
+document.getElementById('theme-toggle').addEventListener('click', (e) => {
+  const root = document.documentElement;
+  const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  root.setAttribute('data-theme', next);
+  e.target.textContent = next === 'dark' ? '切換淺色主題' : '切換深色主題';
+});
+document.getElementById('copy-md').addEventListener('click', () => {
+  const notes = loadNotes();
+  const lines = ['# BomFin 24/7 統一升級藍圖 — 決策摘要（2026-12-13）', ''];
+  for (const b of DATA.branches) {
+    lines.push(`## ${b.title} (${b.wave})`);
+    for (const n of b.nodes) {
+      lines.push(`- **${n.id} ${n.title}** [${n.wave} / ${statusText(n.status)}]`);
+      lines.push(`  - 檔案白名單：\`${n.owner}\``);
+      lines.push(`  - 紅線／覆蓋：${n.warning}`);
+      if (notes[n.id]) lines.push(`  - Owner 備註：${notes[n.id]}`);
+    }
+    lines.push('');
+  }
+  navigator.clipboard.writeText(lines.join('\n')).then(() => {
+    const t = document.getElementById('toast');
+    t.style.display = 'block';
+    setTimeout(() => t.style.display = 'none', 1800);
+  });
+});
+renderStats();
+renderTree();
+renderInspector();
+</script>
+</body>
+</html>

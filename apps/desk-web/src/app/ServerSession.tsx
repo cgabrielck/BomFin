@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { PropsWithChildren } from 'react';
+import { clearAllSessionCaches } from '../shared/cache/deskCache';
 import { tMsg, useI18n, type I18nContextValue } from '../shared/i18n/I18nContext';
 import { containsCjk } from '../shared/i18n/backendText';
 
@@ -75,6 +76,7 @@ export function ServerSession({ children }: PropsWithChildren) {
     };
     const expired = () => {
       generation.current++;
+      clearAllSessionCaches();
       setStatus('needs_pair');
       setProblemEntry({
         zh: '登入失效，請重新配對。',
@@ -124,9 +126,10 @@ export function ServerSession({ children }: PropsWithChildren) {
           if (
             current === generation.current &&
             statusRef.current === 'paired' &&
-            (response.status === 401 || !noncePresent())
+            (response.status === 401 || response.status === 403 || !noncePresent())
           ) {
             generation.current++;
+            clearAllSessionCaches();
             setStatus('needs_pair');
             setProblemEntry({
               zh: '登入失效，請重新配對。',
@@ -152,6 +155,7 @@ export function ServerSession({ children }: PropsWithChildren) {
       return;
     }
     generation.current++;
+    clearAllSessionCaches();
     setProblemEntry(null);
     setModeState(value);
     setStatus(value === 'server' ? 'checking' : 'needs_pair');
@@ -166,11 +170,15 @@ export function ServerSession({ children }: PropsWithChildren) {
       signal: controller.signal,
     })
       .then((response) => {
-        if (current === generation.current)
-          setStatus(response.ok && noncePresent() ? 'paired' : 'needs_pair');
+        if (current === generation.current) {
+          const ok = response.ok && noncePresent();
+          if (!ok) clearAllSessionCaches();
+          setStatus(ok ? 'paired' : 'needs_pair');
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted && current === generation.current) {
+          clearAllSessionCaches();
           setProblemEntry({
             zh: '無法核對登入狀態',
             en: 'Unable to verify session status.',
@@ -218,6 +226,7 @@ export function ServerSession({ children }: PropsWithChildren) {
   }, [setStatus]);
   const expire = useCallback(() => {
     generation.current++;
+    clearAllSessionCaches();
     setStatus('needs_pair');
     setProblemEntry({
       zh: '登入已失效，行情畫面已清除，請重新配對。',
@@ -226,6 +235,7 @@ export function ServerSession({ children }: PropsWithChildren) {
   }, [setStatus]);
   const logout = useCallback(async () => {
     const current = ++generation.current;
+    clearAllSessionCaches();
     setStatus('needs_pair');
     setProblemEntry({
       zh: '正在向伺服器確認登出…',

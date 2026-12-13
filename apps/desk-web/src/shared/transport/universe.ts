@@ -20,6 +20,9 @@ async function request(path: string, signal: AbortSignal, symbols?: string) {
     body: symbols === undefined ? undefined : JSON.stringify({ symbols }),
   });
   if (!response.ok) {
+    if (response.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('gabfin-session-expired'));
+    }
     throw new Error(
       response.status === 401 || response.status === 403
         ? tMsg('請重新配對登入', 'Please pair and sign in again')

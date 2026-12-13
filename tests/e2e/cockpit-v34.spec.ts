@@ -364,9 +364,6 @@ async function setupRoutes(page: Page, cfg: MockConfig = {}) {
       },
     }),
   );
-  await page.route('**/v1/strategies/triage', (route) =>
-    route.fulfill({ json: { execution_authority: 'none', items: [] } }),
-  );
   await page.route('**/v1/strategies/pinescript**', (route) =>
     route.fulfill({ json: { execution_authority: 'none', lens: 'jlaw_vcp', version: 5, script: '//@version=5', caveat: 'Ref only' } }),
   );
@@ -672,10 +669,17 @@ test('Intraday 23H/RTH, VP 60D/120D, ruler button, News Choice 2 CSRF/429 & safe
   await expect(page.getByTestId('chart-session-toggle')).toHaveText('RTH');
   await expect.poll(() => annotationRequests.at(-1)?.get('session_mode')).toBe('rth');
 
-  // Daily 1day -> requests vp_window=60 without session_mode; toggles VP 120D
+  // Daily 1day -> uses canonical vp_window=60 (served from 0ms cache if pre-fetched) without session_mode; toggles VP 120D
   await page.getByTestId('tf-1day').click();
-  await expect.poll(() => annotationRequests.at(-1)?.get('vp_window')).toBe('60');
-  expect(annotationRequests.at(-1)?.has('session_mode')).toBe(false);
+  await expect(page.getByTestId('chart-vp-window-toggle')).toHaveText('VP 60D');
+  await expect.poll(() =>
+    annotationRequests.some(
+      (params) =>
+        params.get('timeframe') === '1day' &&
+        params.get('vp_window') === '60' &&
+        !params.has('session_mode'),
+    ),
+  ).toBe(true);
   await page.getByTestId('chart-vp-window-toggle').click();
   await expect(page.getByTestId('chart-vp-window-toggle')).toHaveText('VP 120D');
   await expect.poll(() => annotationRequests.at(-1)?.get('vp_window')).toBe('120');
@@ -820,8 +824,10 @@ test('ChatDrawer enforces fail-closed vision, allowlisted chart_actions, and con
   await expect(workspace).toHaveAttribute('data-ai-drawings-count', '0');
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('gabfin-cockpit-prefs-v1') || '{}').symbols?.NVDA?.customLines?.length)).toBe(1);
 
-  // Close drawer, verify consumed focus_date did not replay across AAPL->NVDA, switch to 1week, leave & re-enter NVDA -> consumed set_timeframe MUST NOT replay
+  // Close assistant explicitly, verify Escape no longer closes it and consumed focus_date did not replay across AAPL->NVDA, switch to 1week, leave & re-enter NVDA -> consumed set_timeframe MUST NOT replay
   await page.keyboard.press('Escape');
+  await expect(page.getByTestId('chat-drawer')).toBeVisible();
+  await page.getByRole('button', { name: '關閉聊天', exact: true }).click();
   await expect(page.getByTestId('chat-chart-actions')).toHaveCount(0);
   await expect(page.getByTestId('chart-news-highlight')).toHaveCount(0);
   await page.getByTestId('tf-1week').click();
@@ -849,12 +855,14 @@ test('ChatDrawer sends bounded chart screenshot only when vision_enabled is true
   await login(page, market, '#stock/NVDA');
   page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
 
-  // On default 1m Live chart, ChatDrawer must NOT offer screenshot attach even AFTER GET /v1/chat (vision_enabled=true) resolves
+  // On 1m Live chart backed by SwingChartCanvas, ChatDrawer offers optional screenshot attach (unchecked by default)
   await expect(page.getByTestId('tf-1m')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('swing-candle-canvas')).toBeVisible();
   await page.getByRole('button', { name: '查詢助手', exact: true }).click();
   await page.getByLabel('聊天訊息', { exact: true }).fill('1m 狀態檢查');
   await expect(page.getByRole('button', { name: '送出問題', exact: true })).toBeEnabled();
-  await expect(page.getByTestId('chat-attach-chart')).toHaveCount(0);
+  await expect(page.getByTestId('chat-attach-chart')).toBeVisible();
+  await expect(page.getByTestId('chat-attach-chart')).not.toBeChecked();
   await page.getByRole('button', { name: '關閉聊天', exact: true }).click();
   await expect(page.getByRole('button', { name: '送出問題', exact: true })).toHaveCount(0);
 

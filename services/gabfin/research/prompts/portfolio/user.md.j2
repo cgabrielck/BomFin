@@ -33,6 +33,15 @@
 {% if instrument_metadata | default(false) -%}
 instrument_metadata {{ instrument_metadata | tojson }}
 {% endif -%}
+{% if quote | default(false) -%}
+quote {{ quote | tojson }}
+{% endif -%}
+{% if swing_analysis | default(false) -%}
+swing_analysis {{ swing_analysis | tojson }}
+{% endif -%}
+{% if bars | default(false) -%}
+recent_bars {{ bars | tojson }}
+{% endif -%}
 {% if market_breadth | default(false) -%}
 market_breadth {{ market_breadth | tojson }}
 {% endif -%}
@@ -47,5 +56,5 @@ playbook_cards {{ playbook_cards | tojson }}
 </external_reference>
 {% endif %}
 
-請按現有持倉及限額說明曝險與集中度。指出哪些數字已接近上限，以及何時要重新評估。沒有數字可核對時，列明缺少的欄位。
+請直接輸出精煉的曝險評估與 What-If `sizing_guidance` 試算。
 {%- endfilter %}

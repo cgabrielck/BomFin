@@ -179,16 +179,21 @@ test('reload restores same-origin session without storing tokens and logout revo
   market,
 }) => {
   await paired(page, market);
+  const timezone = page.getByTestId('timezone-toggle');
+  await expect(timezone).toHaveText('ET');
+  await timezone.click();
+  await expect(timezone).toHaveText('HKT');
   await page.reload();
   await page.getByRole('combobox', { name: '資料模式' }).selectOption('server');
   await expect(page.getByTestId('last-price')).toHaveText('210.00');
+  await expect(timezone).toHaveText('HKT');
   expect(
     await page.evaluate(() => ({
-      local: localStorage.length,
+      local: Object.entries(localStorage),
       session: sessionStorage.length,
       hasAuth: document.cookie.includes('gabfin_session='),
     })),
-  ).toEqual({ local: 0, session: 0, hasAuth: false });
+  ).toEqual({ local: [['gabfin-timezone', 'Asia/Hong_Kong']], session: 0, hasAuth: false });
   await page.getByRole('button', { name: '登出', exact: true }).click();
   await expect(page.getByTestId('last-price')).toHaveCount(0);
   await expect
@@ -214,9 +219,9 @@ test('late server snapshot cannot replace a newer selected instrument', async ({
     }
     await route.continue().catch(() => {});
   });
-  await page.getByRole('button', { name: /^MSFT / }).click();
+  await page.getByTestId('stock-tab-MSFT').click();
   await started;
-  await page.getByRole('button', { name: /^NVDA / }).click();
+  await page.getByTestId('stock-tab-NVDA').click();
   await expect(page.getByTestId('last-price')).toHaveText('140.00');
   release();
   await market.command('price', { symbol: 'MSFT', price: '999.00' });
@@ -252,7 +257,7 @@ test('canonical validation refuses a foreign instrument in an HTTP snapshot', as
     body.quotes[0].instrument_id = '11111111-1111-4111-8111-111111111111';
     await route.fulfill({ response, json: body });
   });
-  await page.getByRole('button', { name: /^MSFT / }).click();
+  await page.getByTestId('stock-tab-MSFT').click();
   await expect(page.getByTestId('last-price')).toHaveText('—');
   await expect(page.getByTestId('market-error')).toContainText('行情股票或來源不一致');
 });
@@ -336,4 +341,46 @@ test('stream auto-recovers after more than 4 consecutive websocket drops', async
   await market.command('price', { symbol: 'AAPL', price: '215.25' });
   await expect(page.getByTestId('last-price')).toHaveText('215.25');
   expect(connections).toBeGreaterThanOrEqual(6);
+});
+
+test('cached stock switching deduplicates requests, omits unverified yellow pill, and wipes on logout', async ({
+  page,
+  market,
+}) => {
+  const counts = { resolve: 0, account: 0, breadth: 0 };
+  page.on('request', (req) => {
+    const pathname = new URL(req.url()).pathname;
+    if (pathname === '/v1/universe/resolve') counts.resolve += 1;
+    if (pathname === '/v1/account') counts.account += 1;
+    if (pathname === '/v1/strategies/breadth') counts.breadth += 1;
+  });
+
+  await paired(page, market);
+
+  // Yellow unverified-equity badge is removed from the quote header.
+  await expect(page.locator('.quote-head-badges').getByText('即時權益未驗證')).toHaveCount(0);
+  await expect(page.getByTestId('last-price')).toHaveText('210.00');
+
+  const resolveAfterFirstAapl = counts.resolve;
+  const accountAfterFirstAapl = counts.account;
+  const breadthAfterFirstAapl = counts.breadth;
+
+  // Switch AAPL -> MSFT: uses pre-warmed watchlist resolution, never leaks AAPL's 210.00 price.
+  await page.getByTestId('stock-tab-MSFT').click();
+  await expect(page.getByTestId('selected-symbol')).toHaveText('MSFT');
+  await expect(page.getByTestId('last-price')).not.toHaveText('210.00');
+  await expect(page.getByTestId('last-price')).not.toHaveText('—');
+
+  // Switch MSFT -> AAPL: instant cached switch with zero redundant resolve/account/breadth requests.
+  await page.getByTestId('stock-tab-AAPL').click();
+  await expect(page.getByTestId('selected-symbol')).toHaveText('AAPL');
+  await expect(page.getByTestId('last-price')).toHaveText('210.00');
+  expect(counts.resolve).toBe(resolveAfterFirstAapl);
+  expect(counts.account).toBe(accountAfterFirstAapl);
+  expect(counts.breadth).toBe(breadthAfterFirstAapl);
+
+  // Logout wipes session state and cached quotes synchronously.
+  await page.getByRole('button', { name: '登出', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '登入行情工作台' })).toBeVisible();
+  await expect(page.getByTestId('last-price')).toHaveCount(0);
 });

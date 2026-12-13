@@ -5,8 +5,8 @@ import {
   localizeBackupStatus,
   localizeMarketQuality,
   localizeMismatchCode,
-  localizeOrderSide,
   localizeOrderStatus,
+  localizeStrategyName,
 } from '../../shared/i18n/backendText';
 import { useI18n } from '../../shared/i18n/I18nContext';
 import { deskRequest, type DeskView } from '../../shared/transport/desk';
@@ -16,6 +16,18 @@ import { RefreshIcon } from '../../shared/ui/Icons';
 function formatErr(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error).replace(/^Error:\s*/, '');
+}
+
+function formatNumber(value: string | null | undefined, decimals: number): string {
+  return value != null && value !== '' && Number.isFinite(Number(value))
+    ? Number(value).toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
+    : '--';
+}
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function shortReference(id: string) {
+  return uuid.test(id) ? id.slice(0, 8) : id;
 }
 
 function orderStatusPill(status: string): string {
@@ -54,7 +66,6 @@ export default function AccountWorkspace() {
   const { lang, msg } = useI18n();
   const [view, setView] = useState<DeskView | null>(null);
   const [ops, setOps] = useState<OpsObservationResponse | null>(null);
-  const [selectedDayIdx, setSelectedDayIdx] = useState(0);
   const [problemState, setProblemState] = useState<{ stale: boolean; text: string } | null>(null);
   const [receiptState, setReceiptState] = useState<{ status: string; requestId: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -178,6 +189,20 @@ export default function AccountWorkspace() {
   const broker = view?.broker_observation;
   const observation = broker?.observation;
 
+  function shares(quantity: string, side?: string) {
+    const amount = quantity.replace(/^[+-]/, '');
+    const sells = side ? ['sell', 'short'].includes(side.toLowerCase()) : quantity.startsWith('-');
+    const direction = sells ? msg('賣出', 'Sell') : msg('買入', 'Buy');
+    return msg(`${direction} ${amount} 股`, `${direction} ${amount} ${Number(amount) === 1 ? 'share' : 'shares'}`);
+  }
+
+  function stock(row: { symbol?: string | null; name?: string | null }, legacySymbol?: string) {
+    const symbol = row.symbol || legacySymbol;
+    return symbol && !uuid.test(symbol) ? (
+      <><strong>{symbol}</strong>{row.name && row.name !== symbol && <> <span className="muted-copy">{row.name}</span></>}</>
+    ) : msg('未知股票', 'Unknown Stock');
+  }
+
   const problemText = problemState
     ? (() => {
         const cleanDetail =
@@ -195,8 +220,8 @@ export default function AccountWorkspace() {
 
   const receiptText = receiptState
     ? msg(
-        `操作結果：${localizeOrderStatus(receiptState.status, lang)} · ${receiptState.requestId}。委託以伺服器狀態為準。`,
-        `Action result: ${localizeOrderStatus(receiptState.status, lang)} · ${receiptState.requestId}. Server state is authoritative.`,
+        `操作結果：${localizeOrderStatus(receiptState.status, lang)} · ${shortReference(receiptState.requestId)}。委託以伺服器狀態為準。`,
+        `Action result: ${localizeOrderStatus(receiptState.status, lang)} · ${shortReference(receiptState.requestId)}. Server state is authoritative.`,
       )
     : '';
 
@@ -274,8 +299,8 @@ export default function AccountWorkspace() {
             <>
               <p className="tiny muted-copy">
                 {msg('來源：', 'Source: ')}
-                {observation.source} · {msg('擷取 ID：', 'capture: ')}
-                {observation.capture_id}
+                {observation.source} · {msg('觀察編號：', 'Snapshot ref: ')}
+                {shortReference(observation.capture_id)}
                 <br />
                 {msg('觀察開始：', 'Observed: ')}
                 {observation.as_of} · {msg('取得：', 'Received: ')}
@@ -307,7 +332,7 @@ export default function AccountWorkspace() {
                 </article>
                 <article className="metric">
                   <div className="label">{msg('最大部位／權益', 'Max Position / Equity')}</div>
-                  <div className="number">{observation.max_weight ?? msg('未知', 'Unknown')}</div>
+                  <div className="number">{formatNumber(observation.max_weight, 3)}</div>
                   <div className="foot">
                     {msg('交易限制：', 'Restrictions: ')}
                     {observation.account.trading_blocked || observation.account.account_blocked
@@ -327,26 +352,27 @@ export default function AccountWorkspace() {
                   <table>
                     <thead>
                       <tr>
-                        <th>{msg('標的', 'Symbol')}</th>
-                        <th>{msg('數量', 'Qty')}</th>
+                        <th>{msg('股票', 'Stock')}</th>
+                        <th>{msg('方向與股數', 'Side and Shares')}</th>
+                        <th>{msg('平均進場價 USD', 'Avg Entry Price (USD)')}</th>
                         <th>{msg('市值 USD', 'Market Value (USD)')}</th>
-                        <th>{msg('映射狀態', 'Mapping')}</th>
+                        <th>{msg('未實現損益 USD', 'Unrealized P&L (USD)')}</th>
+                        <th>{msg('對帳狀態', 'Reconciliation')}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {observation.positions.map((position) => (
                         <tr key={position.symbol}>
+                          <td>{stock(position)}</td>
+                          <td>{shares(position.quantity)}</td>
+                          <td>{formatNumber(position.avg_entry_price, 2)}</td>
+                          <td>{formatNumber(position.market_value, 2)}</td>
+                          <td>{formatNumber(position.unrealized_pl, 2)}</td>
                           <td>
-                            <strong>{position.symbol}</strong>
-                          </td>
-                          <td>{position.quantity}</td>
-                          <td>{position.market_value}</td>
-                          <td>
-                            <span
-                              className={`pill ${position.mapping === 'mapped' ? 'up' : 'amber'}`}
-                            >
+                            <details className="tiny muted-copy">
+                              <summary>{position.mapping === 'mapped' ? msg('已配對', 'Matched') : msg('未配對', 'Unmatched')}</summary>
                               {localizeOrderStatus(position.mapping, lang)}
-                            </span>
+                            </details>
                           </td>
                         </tr>
                       ))}
@@ -365,27 +391,21 @@ export default function AccountWorkspace() {
                   <table>
                     <thead>
                       <tr>
-                        <th>{msg('標的／方向', 'Symbol / Side')}</th>
-                        <th>{msg('剩餘數量', 'Remaining Qty')}</th>
+                        <th>{msg('股票', 'Stock')}</th>
+                        <th>{msg('未成交股數', 'Remaining Shares')}</th>
                         <th>{msg('狀態', 'Status')}</th>
-                        <th>{msg('券商 ID', 'Broker ID')}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {observation.orders.map((order) => (
                         <tr key={order.broker_id}>
-                          <td>
-                            <strong>{order.symbol}</strong> / {localizeOrderSide(order.side, lang)}
-                          </td>
-                          <td>{order.remaining_quantity}</td>
+                          <td>{stock(order)}</td>
+                          <td>{shares(order.remaining_quantity, order.side)}</td>
                           <td>
                             <span className={orderStatusPill(order.status)}>
                               {localizeOrderStatus(order.status, lang)} ·{' '}
                               {localizeOrderStatus(order.mapping, lang)}
                             </span>
-                          </td>
-                          <td>
-                            <code>{order.broker_id}</code>
                           </td>
                         </tr>
                       ))}
@@ -454,7 +474,7 @@ export default function AccountWorkspace() {
               </div>
               <div className="foot">
                 {msg('回撤：', 'Drawdown: ')}
-                {view.drawdown ?? msg('無資料（未觀測高水位歷史）', 'Unavailable (no high-water history)')}
+                {view.drawdown == null ? msg('無資料（未觀測高水位歷史）', 'Unavailable (no high-water history)') : formatNumber(view.drawdown, 3)}
               </div>
             </article>
           </div>
@@ -508,21 +528,27 @@ export default function AccountWorkspace() {
           </section>
 
           <section className="aside-panel">
-            <h2>{msg('持倉', 'Positions')}</h2>
+            <h2>{msg('帳戶持倉', 'Account Positions')}</h2>
             {view.positions.length > 0 ? (
               <div className="desk-table">
                 <table>
                   <thead>
                     <tr>
-                      <th>{msg('標的 ID', 'Instrument ID')}</th>
-                      <th>{msg('帶方向數量', 'Signed Quantity')}</th>
+                      <th>{msg('股票', 'Stock')}</th>
+                      <th>{msg('方向與股數', 'Side and Shares')}</th>
+                      <th>{msg('平均進場價 USD', 'Avg Entry Price (USD)')}</th>
+                      <th>{msg('市值 USD', 'Market Value (USD)')}</th>
+                      <th>{msg('未實現損益 USD', 'Unrealized P&L (USD)')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {view.positions.map((position) => (
                       <tr key={position.instrument_id}>
-                        <td>{position.instrument_id}</td>
-                        <td>{position.quantity}</td>
+                        <td>{stock(position, position.instrument_id)}</td>
+                        <td>{shares(position.quantity)}</td>
+                        <td>{formatNumber(position.avg_entry_price, 2)}</td>
+                        <td>{formatNumber(position.market_value, 2)}</td>
+                        <td>{formatNumber(position.unrealized_pl, 2)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -537,37 +563,54 @@ export default function AccountWorkspace() {
 
           {!!view.lots?.length && (
             <section className="aside-panel">
-              <h2>{msg('批次降曝險', 'Lot Exposure Reduction')}</h2>
+              <h2>{msg('策略持倉', 'Strategy Positions')}</h2>
               <p className="tiny muted-copy">
                 {msg(
-                  '減半按整股向上取整；批次必須已成交且具備新鮮 bid／ask，退出數量由 OMS 原子鎖定。',
-                  'Halving rounds up to whole shares; lot must be filled with fresh bid/ask, and exit qty is atomically locked by OMS.',
+                  '減半股數按整股向上取整。減倉或平倉前會核對最新報價。',
+                  'Halving rounds up to whole shares. Reducing or closing a position requires a fresh quote.',
                 )}
               </p>
-              {view.lots.map((lot) => (
-                <div key={lot.entry_id} className="desk-actions">
-                  <span>
-                    <strong>{lot.instrument}</strong> · {msg('數量', 'Qty')} {lot.quantity} ·{' '}
-                    {lot.strategy} / {lot.policy}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    disabled={busy || !view.controls_connected || !view.protection_authorized}
-                    onClick={() => void command('reduce', lot.entry_id)}
-                  >
-                    {msg('減半 paper 批次', 'Halve paper lot')}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger btn-sm"
-                    disabled={busy || !view.controls_connected || !view.protection_authorized}
-                    onClick={() => void command('close', lot.entry_id)}
-                  >
-                    {msg('平掉 paper 批次', 'Close paper lot')}
-                  </button>
-                </div>
-              ))}
+              <div className="desk-table">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{msg('股票', 'Stock')}</th>
+                      <th>{msg('策略', 'Strategy')}</th>
+                      <th>{msg('方向與股數', 'Side and Shares')}</th>
+                      <th>{msg('進場價 USD', 'Entry Price (USD)')}</th>
+                      <th>{msg('市值 USD', 'Market Value (USD)')}</th>
+                      <th>{msg('未實現損益 USD', 'Unrealized P&L (USD)')}</th>
+                      <th>{msg('持倉操作', 'Position Actions')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {view.lots.map((lot) => (
+                      <tr key={lot.entry_id}>
+                        <td>{stock(lot, lot.instrument)}</td>
+                        <td>{localizeStrategyName(lot.strategy, lot.strategy, lang)}</td>
+                        <td>{shares(lot.quantity)}</td>
+                        <td>{formatNumber(lot.entry_price, 2)}</td>
+                        <td>{formatNumber(lot.market_value, 2)}</td>
+                        <td>{formatNumber(lot.unrealized_pl, 2)}</td>
+                        <td>
+                          <div className="desk-actions">
+                            <button type="button" className="btn btn-secondary btn-sm"
+                              disabled={busy || !view.controls_connected || !view.protection_authorized}
+                              onClick={() => void command('reduce', lot.entry_id)}>
+                              {msg('減半 paper 批次', 'Halve paper lot')}
+                            </button>
+                            <button type="button" className="btn btn-danger btn-sm"
+                              disabled={busy || !view.controls_connected || !view.protection_authorized}
+                              onClick={() => void command('close', lot.entry_id)}>
+                              {msg('平掉 paper 批次', 'Close paper lot')}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </section>
           )}
 
@@ -584,37 +627,29 @@ export default function AccountWorkspace() {
                 <table>
                   <thead>
                     <tr>
-                      <th>{msg('標的／方向', 'Instrument / Side')}</th>
-                      <th>{msg('委託／已成交', 'Ordered / Filled')}</th>
+                      <th>{msg('股票', 'Stock')}</th>
+                      <th>{msg('委託股數', 'Ordered Shares')}</th>
+                      <th>{msg('已成交股數', 'Filled Shares')}</th>
                       <th>{msg('成交均價', 'Avg Fill Price')}</th>
                       <th>{msg('狀態', 'Status')}</th>
-                      <th>{msg('因果 ID', 'Causal IDs')}</th>
                       <th>{msg('控制', 'Controls')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {view.orders.map((order) => (
                       <tr key={order.order_id}>
-                        <td>
-                          <strong>{order.instrument}</strong>
-                          <br />
-                          <span className="tiny">{localizeOrderSide(order.side, lang)}</span>
-                        </td>
-                        <td>
-                          {order.quantity} / {order.filled_quantity}
-                        </td>
-                        <td>{order.fill_price ?? msg('尚無成交', 'No fills yet')}</td>
+                        <td>{stock(order, order.instrument)}</td>
+                        <td>{shares(order.quantity, order.side)}</td>
+                        <td>{order.filled_quantity}</td>
+                        <td>{formatNumber(order.fill_price, 2)}</td>
                         <td>
                           <span className={orderStatusPill(order.status)}>
                             {localizeOrderStatus(order.status, lang)}
                           </span>
-                        </td>
-                        <td>
-                          <small className="tiny">
-                            intent: {order.intent_id}
-                            <br />
-                            order: {order.order_id}
-                          </small>
+                          <details className="tiny muted-copy">
+                            <summary>{msg('委託參考', 'Order Reference')}</summary>
+                            {shortReference(order.order_id)}
+                          </details>
                         </td>
                         <td>
                           <button
@@ -666,10 +701,10 @@ export default function AccountWorkspace() {
               </div>
               <div className="options-kpi-card">
                 <div className="muted-copy">{msg('當日虧損 / 1% 止損牆', 'Daily Loss / Halt')}</div>
-                <strong>{ops.portfolio_budget.daily_loss_pct}% / {ops.portfolio_budget.daily_loss_halt_pct}%</strong>
+                <strong>{formatNumber(ops.portfolio_budget.daily_loss_pct, 3)}% / {formatNumber(ops.portfolio_budget.daily_loss_halt_pct, 3)}%</strong>
                 <div>
                   {msg('高水位回撤：', 'HWM DD: ')}
-                  {ops.portfolio_budget.high_water_drawdown_pct}% / {ops.portfolio_budget.high_water_drawdown_halt_pct}%
+                  {formatNumber(ops.portfolio_budget.high_water_drawdown_pct, 3)}% / {formatNumber(ops.portfolio_budget.high_water_drawdown_halt_pct, 3)}%
                 </div>
               </div>
               <div className="options-kpi-card">
@@ -700,63 +735,6 @@ export default function AccountWorkspace() {
                 </div>
               ))}
             </div>
-          </section>
-
-          <section className="aside-panel" data-testid="paper-observation-ledger">
-            <div className="radar-section-head">
-              <h2>{msg('20 交易日紙上觀察帳本（本機 Windows 實盤驗收）', '20-Trading-Day Paper Observation Ledger')}</h2>
-              <span className={`pill ${ops.observation.acceptance_ready ? 'up' : 'amber'} tabular-nums`}>
-                {ops.observation.clean_broker_days} / {ops.observation.target_days}{' '}
-                {msg('真實乾淨交易日', 'clean broker days')}
-              </span>
-            </div>
-            <p className="tiny muted-copy tabular-nums">
-              {msg(
-                `模擬演練日不計入 20 日門檻（演練 ${ops.observation.simulated_drill_days} 日 · UNKNOWN 總數 ${ops.observation.unknown_total} · 對帳失敗 ${ops.observation.reconciliation_failures}）· 須 owner 人工簽核`,
-                `Simulated drills excluded (${ops.observation.simulated_drill_days} drills · UNKNOWN=${ops.observation.unknown_total} · recon fails=${ops.observation.reconciliation_failures}) · Owner sign-off required`,
-              )}
-            </p>
-            <div className="observation-day-grid tabular-nums">
-              {Array.from({ length: ops.observation.target_days }, (_, idx) => {
-                const realDays = ops.observation.days.filter((d) => d.provenance === 'broker_paper');
-                const rec = realDays[idx];
-                const stateCls = rec
-                  ? rec.reconciliation_clean && rec.unknown_count === 0
-                    ? 'pass'
-                    : 'warn'
-                  : 'pending';
-                return (
-                  <button
-                    key={idx}
-                    type="button"
-                    className={`observation-cell ${stateCls} ${selectedDayIdx === idx ? 'selected' : ''}`}
-                    onClick={() => setSelectedDayIdx(idx)}
-                  >
-                    <strong>D{String(idx + 1).padStart(2, '0')}</strong>
-                    <span>{rec ? (stateCls === 'pass' ? msg('通過', 'OK') : msg('阻擋', 'Hold')) : msg('待跑', 'Wait')}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {(() => {
-              const realDays = ops.observation.days.filter((d) => d.provenance === 'broker_paper');
-              const cur = realDays[selectedDayIdx];
-              return cur ? (
-                <p className="tiny notice tabular-nums">
-                  {cur.trading_day} · {cur.strategy_version} · {msg('委託', 'orders')}=
-                  {cur.orders_count} · {msg('未知', 'unknown')}={cur.unknown_count} ·{' '}
-                  {msg('報酬', 'ret')}={cur.daily_return_pct}% {msg('對標', 'vs')} SPY{' '}
-                  {cur.spy_return_pct}% · sha256={cur.evidence_sha256.slice(0, 12)}
-                </p>
-              ) : (
-                <p className="tiny muted-copy">
-                  {msg(
-                    `第 ${selectedDayIdx + 1} 個實盤觀察日尚未寫入（目前累計 ${ops.observation.clean_broker_days}/20 日）。`,
-                    `Trading day ${selectedDayIdx + 1} has not been recorded yet (${ops.observation.clean_broker_days}/20).`,
-                  )}
-                </p>
-              );
-            })()}
           </section>
 
           <section className="aside-panel" data-testid="ops-sentinel-panel">

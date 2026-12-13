@@ -120,6 +120,7 @@ export interface ChatPostPayload {
   chart_context?: ChatChartContext;
   image_data_url?: string;
   language?: Lang;
+  model?: string;
 }
 
 export function buildChatPostBody(payload: ChatPostPayload): Record<string, unknown> {
@@ -136,6 +137,9 @@ export function buildChatPostBody(payload: ChatPostPayload): Record<string, unkn
     }
     if (payload.image_data_url) {
       body.image_data_url = payload.image_data_url;
+    }
+    if (payload.model) {
+      body.model = payload.model;
     }
   }
   if (payload.language) {
@@ -156,6 +160,8 @@ export interface ChatStatus {
   configured: boolean;
   reason: string | null;
   vision_enabled?: boolean;
+  available_models?: string[];
+  default_model?: string | null;
   mode: string;
   tools: string[];
 }

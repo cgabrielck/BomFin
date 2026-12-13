@@ -129,7 +129,7 @@ test('demo chart draws sourced candles, supports zoom, and leaves missing bars e
     fullPage: true,
   });
   expect(errors).toEqual([]);
-  await page.getByRole('button', { name: /^NVDA NVIDIA/ }).click();
+  await page.getByTestId('stock-tab-NVDA').click();
   await expect(
     page.getByText('尚無可靠 K 線資料', { exact: true }),
   ).toBeVisible();
@@ -175,7 +175,7 @@ test('late candle request cannot replace a newer selected instrument', async ({
   try {
     await page.goto('/#stock/AAPL');
     await requested;
-    await page.getByRole('button', { name: /^MSFT Microsoft/ }).click();
+    await page.getByTestId('stock-tab-MSFT').click();
     await expect(page.getByTestId('chart-last-close')).toHaveText('419.90');
     release();
     await completed;

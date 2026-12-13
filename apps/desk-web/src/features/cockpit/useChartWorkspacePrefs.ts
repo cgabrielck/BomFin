@@ -8,6 +8,15 @@ import {
 } from './strategyCatalog';
 import type { ParsedStrategyResult } from './strategySentenceParser';
 import {
+  DRAWING_TOOL_TYPES,
+  MAX_CHART_DRAWINGS,
+  type ChartDrawing,
+  type DrawingAnchor,
+  type DrawingDashStyle,
+  type DrawingLineWidth,
+  type DrawingToolType,
+} from '../chart/drawing-types';
+import {
   DEFAULT_COCKPIT_LAYERS,
   VIEW_PRESETS,
   type ChartIndicatorId,
@@ -27,6 +36,9 @@ const MAX_CUSTOM_LINES = 8;
 const LAYER_KEYS = Object.keys(DEFAULT_COCKPIT_LAYERS) as ChartLayerKey[];
 const NO_RULE_LAYERS: RuleLayers = {};
 const NO_CUSTOM_LINES: CustomPriceLine[] = [];
+const NO_DRAWINGS: ChartDrawing[] = [];
+const DASH_STYLES: readonly DrawingDashStyle[] = ['solid', 'dashed', 'dotted'];
+const LINE_WIDTHS: readonly DrawingLineWidth[] = [1, 2, 3];
 const TIMEFRAMES: readonly ChartTimeframeMode[] = [
   '1m', '1day', '1week', '1min', '2min', '3min', '5min', '10min', '15min',
   '20min', '30min', '45min', '60min', '1hour', '2hour', '3hour', '4hour',
@@ -48,11 +60,13 @@ type PresetQueries = Partial<Record<ViewPresetId, string>>;
 interface SymbolPrefs {
   tradePlanOverride?: TradePlanOverride | null;
   customLines?: CustomPriceLine[];
+  drawings?: ChartDrawing[];
 }
 
 interface GlobalPrefs {
   savedTimeframe: ChartTimeframeMode | null;
   sessionMode: SessionMode;
+  showSessionMarkers: boolean;
   vpWindow: VpWindow;
   activePreset: ViewPresetId | null;
   baseLayers: OverlayLayerMap;
@@ -72,6 +86,7 @@ interface StoredPrefs extends GlobalPrefs {
 const DEFAULT_PREFS: StoredPrefs = {
   savedTimeframe: null,
   sessionMode: '23h',
+  showSessionMarkers: true,
   vpWindow: 60,
   activePreset: null,
   baseLayers: DEFAULT_COCKPIT_LAYERS,
@@ -96,8 +111,10 @@ export interface ChartWorkspacePrefs extends GlobalPrefs {
   effectiveLayers: OverlayLayerMap;
   tradePlanOverride: TradePlanOverride | null;
   customLines: CustomPriceLine[];
+  drawings: ChartDrawing[];
   setSavedTimeframe(next: ChartTimeframeMode | null): void;
   setSessionMode(next: SessionMode): void;
+  setShowSessionMarkers(next: boolean): void;
   setVpWindow(next: VpWindow): void;
   setActiveTab(next: CockpitTabId): void;
   setPresetQuery(presetId: ViewPresetId, query: string | null): void;
@@ -115,6 +132,7 @@ export interface ChartWorkspacePrefs extends GlobalPrefs {
   applyParsedStrategy(result: ParsedStrategyResult, rawSentence: string): void;
   setTradePlanOverride(next: TradePlanOverride | null): void;
   setCustomLines(next: CustomPriceLine[] | ((previous: CustomPriceLine[]) => CustomPriceLine[])): void;
+  setDrawings(next: ChartDrawing[] | ((previous: ChartDrawing[]) => ChartDrawing[])): void;
   resetSymbolPrefs(): void;
 }
 
@@ -159,6 +177,65 @@ function readCustomLines(value: unknown): CustomPriceLine[] {
   return lines.slice(-MAX_CUSTOM_LINES);
 }
 
+function readDrawingAnchor(value: unknown): DrawingAnchor | null {
+  const { timeSec, day, price } = asRecord(value);
+  if (
+    typeof timeSec !== 'number' ||
+    !Number.isFinite(timeSec) ||
+    typeof day !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+    !isPrice(price)
+  ) {
+    return null;
+  }
+  return { timeSec, day, price };
+}
+
+function readChartDrawings(value: unknown): ChartDrawing[] {
+  if (!Array.isArray(value)) return [];
+  const parsed = value.flatMap((item: unknown): ChartDrawing[] => {
+    const rec = asRecord(item);
+    const id = rec.id;
+    const type = rec.type;
+    const color = rec.color;
+    const width = rec.width;
+    const dash = rec.dash;
+    const createdAt = rec.createdAt;
+    const rawPoints = rec.points;
+    if (
+      typeof id !== 'string' ||
+      !id ||
+      !isChoice<DrawingToolType>(DRAWING_TOOL_TYPES, type) ||
+      typeof color !== 'string' ||
+      !/^#[0-9a-fA-F]{6}$/.test(color) ||
+      !isChoice<DrawingLineWidth>(LINE_WIDTHS, width) ||
+      !isChoice<DrawingDashStyle>(DASH_STYLES, dash) ||
+      typeof createdAt !== 'number' ||
+      !Number.isFinite(createdAt) ||
+      !Array.isArray(rawPoints) ||
+      rawPoints.length < 1 ||
+      rawPoints.length > 3
+    ) {
+      return [];
+    }
+    const points = rawPoints
+      .map(readDrawingAnchor)
+      .filter((pt): pt is DrawingAnchor => pt !== null);
+    if (points.length !== rawPoints.length) return [];
+    return [{
+      id,
+      type,
+      points,
+      color,
+      width,
+      dash,
+      ...(typeof rec.locked === 'boolean' ? { locked: rec.locked } : {}),
+      createdAt,
+    }];
+  });
+  return parsed.slice(-MAX_CHART_DRAWINGS);
+}
+
 function safeReadStorageRaw(): { ok: true; raw: string | null } | { ok: false } {
   try {
     return { ok: true, raw: window.localStorage.getItem(STORAGE_KEY) };
@@ -194,11 +271,13 @@ function parsePrefsRaw(raw: string | null): StoredPrefs {
       return [symbol, {
         tradePlanOverride: readTradePlan(prefs.tradePlanOverride),
         customLines: readCustomLines(prefs.customLines),
+        drawings: readChartDrawings(prefs.drawings),
       }];
     }));
     return {
       savedTimeframe: isChoice(TIMEFRAMES, data.savedTimeframe) ? data.savedTimeframe : null,
       sessionMode: data.sessionMode === 'rth' ? 'rth' : '23h',
+      showSessionMarkers: typeof data.showSessionMarkers === 'boolean' ? data.showSessionMarkers : true,
       vpWindow: data.vpWindow === 120 ? 120 : 60,
       activePreset: isChoice(PRESET_IDS, data.activePreset) ? data.activePreset : null,
       baseLayers,
@@ -293,7 +372,7 @@ function subscribeStore(listener: () => void): () => void {
 function updateSymbol(prefs: StoredPrefs, symbol: string, next: SymbolPrefs): StoredPrefs {
   const symbolOrder = prefs.symbolOrder.filter((key) => key !== symbol);
   const symbols = { ...prefs.symbols };
-  if (next.tradePlanOverride || next.customLines?.length) {
+  if (next.tradePlanOverride || next.customLines?.length || next.drawings?.length) {
     symbols[symbol] = next;
     symbolOrder.push(symbol);
   } else {
@@ -380,6 +459,11 @@ export function useChartWorkspacePrefs(symbol: string): ChartWorkspacePrefs {
   }, []);
   const setSessionMode = useCallback((sessionMode: SessionMode) => {
     updateStore((previous) => ({ ...previous, sessionMode }));
+  }, []);
+  const setShowSessionMarkers = useCallback((showSessionMarkers: boolean) => {
+    updateStore((previous) => previous.showSessionMarkers === showSessionMarkers
+      ? previous
+      : { ...previous, showSessionMarkers });
   }, []);
   const setVpWindow = useCallback((vpWindow: VpWindow) => {
     updateStore((previous) => ({ ...previous, vpWindow }));
@@ -633,24 +717,34 @@ export function useChartWorkspacePrefs(symbol: string): ChartWorkspacePrefs {
     });
   }, [symbolKey]);
 
+  const setDrawings = useCallback((next: Parameters<ChartWorkspacePrefs['setDrawings']>[0]) => {
+    if (!symbolKey) return;
+    updateStore((previous) => {
+      const current = previous.symbols[symbolKey];
+      const drawings = typeof next === 'function' ? next(current?.drawings ?? NO_DRAWINGS) : next;
+      return updateSymbol(previous, symbolKey, { ...current, drawings: readChartDrawings(drawings) });
+    });
+  }, [symbolKey]);
+
   const resetSymbolPrefs = useCallback(() => {
     updateStore((previous) => updateSymbol(previous, symbolKey, {}));
     clearRuleLayers();
   }, [clearRuleLayers, symbolKey]);
 
   const {
-    savedTimeframe, sessionMode, vpWindow, activePreset, baseLayers, activeTab, presetQueries,
+    savedTimeframe, sessionMode, showSessionMarkers, vpWindow, activePreset, baseLayers, activeTab, presetQueries,
     selectedIndicators, selectedRules, customPanelOpen, strategySentence,
   } = prefs;
   return {
-    savedTimeframe, sessionMode, vpWindow, activePreset, baseLayers, activeTab, presetQueries,
+    savedTimeframe, sessionMode, showSessionMarkers, vpWindow, activePreset, baseLayers, activeTab, presetQueries,
     selectedIndicators, selectedRules, customPanelOpen, strategySentence,
     ruleAddedLayers, effectiveLayers,
     tradePlanOverride: symbolPrefs?.tradePlanOverride ?? null,
     customLines: symbolPrefs?.customLines ?? NO_CUSTOM_LINES,
-    setSavedTimeframe, setSessionMode, setVpWindow, setActiveTab, setPresetQuery,
+    drawings: symbolPrefs?.drawings ?? NO_DRAWINGS,
+    setSavedTimeframe, setSessionMode, setShowSessionMarkers, setVpWindow, setActiveTab, setPresetQuery,
     applyPreset, applyCleanChart, resetDefaults, toggleLayer, setLayers, toggleRuleLayer, isRuleApplied,
     toggleIndicator, toggleRule, setSelectedRules, setCustomPanelOpen, applyParsedStrategy,
-    setTradePlanOverride, setCustomLines, resetSymbolPrefs,
+    setTradePlanOverride, setCustomLines, setDrawings, resetSymbolPrefs,
   };
 }

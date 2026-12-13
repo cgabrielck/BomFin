@@ -4,17 +4,21 @@
 資料截止時間：{{ as_of }}
 資料品質：{{ data_quality | tojson }}
 
+{% if structure_summary | default(false) -%}
+## 多月結構摘要
+{{ structure_summary | tojson }}
+{% endif -%}
 ## 已完成的 K 線
 {% set bar_rows = bars | default([], true) -%}
 {% if bar_rows -%}
 {% set first_bar = bar_rows[0] -%}
 {% set timeframe_obj = first_bar.get('timeframe') -%}
 {% set ts_len = 10 if timeframe_obj is mapping and timeframe_obj.get('unit') == 'trading_day' else 16 -%}
-標的：{{ first_bar.get('symbol', '-') }}｜週期：{{ timeframe_obj | tojson if timeframe_obj else '-' }}｜覆蓋：{{ first_bar.get('coverage', '-') }}
-{% if bar_rows | length > 20 -%}
-{% set cutoff_bar = bar_rows[-21] -%}
-前期區間（共 {{ bar_rows | length - 20 }} 根）：起 [{{ first_bar.get('evidence_id') or '未提供' }}] {{ ((first_bar.get('event_at') or '') | string)[:ts_len] or first_bar.get('symbol', '-') }} C={{ first_bar.get('close', '-') }} ～ 迄 [{{ cutoff_bar.get('evidence_id') or '未提供' }}] {{ ((cutoff_bar.get('event_at') or '') | string)[:ts_len] or cutoff_bar.get('symbol', '-') }} C={{ cutoff_bar.get('close', '-') }}
-{% for bar in bar_rows[-20:] -%}
+標的：{{ first_bar.get('symbol', '-') }}｜週期：{{ timeframe_obj | tojson if timeframe_obj else '-' }}｜覆蓋：{{ first_bar.get('coverage', '-') }}｜共 {{ bar_rows | length }} 根
+{% if bar_rows | length > 60 -%}
+{% set cutoff_bar = bar_rows[-61] -%}
+前期區間（共 {{ bar_rows | length - 60 }} 根）：起 [{{ first_bar.get('evidence_id') or '未提供' }}] {{ ((first_bar.get('event_at') or '') | string)[:ts_len] or first_bar.get('symbol', '-') }} C={{ first_bar.get('close', '-') }} ～ 迄 [{{ cutoff_bar.get('evidence_id') or '未提供' }}] {{ ((cutoff_bar.get('event_at') or '') | string)[:ts_len] or cutoff_bar.get('symbol', '-') }} C={{ cutoff_bar.get('close', '-') }}
+{% for bar in bar_rows[-60:] -%}
 - [{{ bar.get('evidence_id') or '未提供' }}] {{ ((bar.get('event_at') or '') | string)[:ts_len] or bar.get('symbol', '-') }} {{ bar.get('open', '-') }}/{{ bar.get('high', '-') }}/{{ bar.get('low', '-') }}/{{ bar.get('close', '-') }} V={{ bar.get('volume', '-') }}
 {% endfor -%}
 {% else -%}
@@ -25,10 +29,10 @@
 {% else -%}
 沒有已完成的 K 線。
 {% endif %}
-## 凍結指標
+## 凍結指標（含多時點軌跡）
 {% for ind in indicators | default([], true) -%}
 {% set pts = ind.get('points') or [] -%}
-- [{{ ind.get('evidence_id') or '未提供' }}] {{ ind.get('name', '-') }}{% if ind.get('params') %}({{ ind.get('params') | tojson }}){% endif %}={{ ind.get('value', '-') }}{% if pts | length > 1 %} ({{ pts | length }}點起 {{ ((pts[0].get('event_at') or '') | string)[:10] }}={{ pts[0].get('value', '-') }}){% endif %}
+- [{{ ind.get('evidence_id') or '未提供' }}] {{ ind.get('name', '-') }}{% if ind.get('params') %}({{ ind.get('params') | tojson }}){% endif %}={{ ind.get('value', '-') }}{% if pts | length > 1 %} [軌跡:{% if pts | length >= 20 %} -20d={{ pts[-20].get('value', '-') }}{% endif %}{% if pts | length >= 10 %} -10d={{ pts[-10].get('value', '-') }}{% endif %}{% if pts | length >= 5 %} -5d={{ pts[-5].get('value', '-') }}{% endif %} 起{{ ((pts[0].get('event_at') or '') | string)[:10] }}={{ pts[0].get('value', '-') }}]{% endif %}
 {% else -%}
 沒有已計算的指標。
 {% endfor %}
@@ -37,6 +41,9 @@ quote {{ quote | tojson }}
 {% endif -%}
 {% if instrument_metadata | default(false) -%}
 instrument_metadata {{ instrument_metadata | tojson }}
+{% endif -%}
+{% if market_breadth | default(false) -%}
+market_breadth {{ market_breadth | tojson }}
 {% endif -%}
 {% if swing_analysis | default(false) -%}
 swing_analysis {{ swing_analysis | tojson }}
@@ -58,5 +65,5 @@ playbook_cards {{ playbook_cards | tojson }}
 </external_reference>
 {% endif %}
 
-請說明價格與成交量支持的技術判斷，標明觀察週期、可核對的失效條件，以及資料不足時無法確認的部分。
+請精煉輸出技術評級、關鍵價位地圖、多空劇本與規則卡核對結果。
 {%- endfilter %}

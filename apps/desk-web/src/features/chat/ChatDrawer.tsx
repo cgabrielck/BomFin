@@ -65,6 +65,10 @@ const REFUSAL_TEXT: Record<string, readonly [string, string]> = {
     '尚未設定對話模型，對話功能暫時不可用。',
     'Chat model is not configured and is currently unavailable.',
   ],
+  model_not_allowed: [
+    '所選模型不在目前允許清單內，請重新選擇模型。',
+    'The selected model is not in the allowed list. Please choose another model.',
+  ],
   principal_not_permitted: [
     '目前身分無權使用對話功能。',
     'Your current identity is not permitted to use chat.',
@@ -80,6 +84,10 @@ const REFUSAL_TEXT: Record<string, readonly [string, string]> = {
   request_failed: [
     '無法連到模型服務，請稍後再試。',
     'Unable to reach the model service. Please try again shortly.',
+  ],
+  request_timeout: [
+    '模型推理回應逾時，請稍後重試或切換較精簡的問題。',
+    'The model request timed out. Please retry shortly.',
   ],
   http_error: [
     '模型服務回報錯誤，請稍後再試。',
@@ -220,6 +228,7 @@ export default function ChatDrawer({
   const [playbookLens, setPlaybookLens] = useState<ChatPlaybookLens>(
     () => initialContext?.lens ?? 'standard',
   );
+  const [selectedModel, setSelectedModel] = useState('');
   const [tool, setTool] = useState<ReadOnlyTool>('read_account');
   const [report, setReport] = useState('');
   const [attachChart, setAttachChart] = useState(false);
@@ -233,6 +242,12 @@ export default function ChatDrawer({
   const generation = useRef(0);
   const paired = session.mode === 'server' && session.status === 'paired';
   const modelReady = status?.configured === true;
+  const availableModels = status?.available_models ?? [];
+  const defaultModel = status?.default_model ?? availableModels[0] ?? '';
+  const effectiveModel =
+    selectedModel && availableModels.includes(selectedModel)
+      ? selectedModel
+      : defaultModel;
   const visionReady =
     modelReady &&
     status?.vision_enabled === true &&
@@ -253,14 +268,6 @@ export default function ChatDrawer({
       setMessage(initialContext.message);
     }
   }, [initialContext?.nonce]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
 
   // The drawer asks whether the model path exists before it offers it.
   // A deployment without a model says so here rather than letting the
@@ -321,6 +328,10 @@ export default function ChatDrawer({
           chart_context: cleanContext ?? undefined,
           image_data_url: shot,
           language: lang,
+          model:
+            kind === 'model' && availableModels.length > 0 && effectiveModel
+              ? effectiveModel
+              : undefined,
         });
         const result = await deskRequest<ChatReply>('/v1/chat', body);
         if (current !== generation.current) return;
@@ -335,7 +346,7 @@ export default function ChatDrawer({
         if (current === generation.current) setBusy(false);
       }
     },
-    [message, playbookLens, report, tool, chartContext, attachChart, visionReady, captureChartScreenshot, lang, msg],
+    [message, playbookLens, report, tool, chartContext, attachChart, visionReady, captureChartScreenshot, lang, msg, availableModels.length, effectiveModel],
   );
 
   const refusal =
@@ -395,10 +406,13 @@ export default function ChatDrawer({
   }, [canApplyActions, chartActions, onApplyChartAction, pendingSafeActionIndices, replySymbol]);
 
   return (
-    <>
-      <div className="chat-backdrop" onClick={onClose} aria-hidden="true" />
-      <aside className="chat-drawer" aria-label={msg('聊天助手', 'Chat Assistant')}>
-        <div className="section-heading">
+    <section
+      role="complementary"
+      className="chat-drawer chat-drawer-docked"
+      aria-label={msg('聊天助手', 'Chat Assistant')}
+      data-testid="chat-drawer"
+    >
+      <div className="section-heading">
           <h2>{msg('查詢助手', 'Research Assistant')}</h2>
           <button
             type="button"
@@ -412,8 +426,8 @@ export default function ChatDrawer({
         </div>
         <p className="tiny muted-copy">
           {msg(
-            '可協助查詢帳戶持倉、讀取研究報告、確認股票代號、發起研究，以及整理圖表顯示建議與方案草稿；無法下單、撤單、啟停交易或修改風控上限。',
-            'Inspects holdings, research reports, symbol lookup, read-only chart suggestions, and draft plans; cannot place/cancel orders or alter risk limits.',
+            '可查詢個股近期行情、圖表技術結構（VCP／均線／AVWAP／資金流）、財報與新聞、帳戶持倉與研究報告，並可發起研究與整理圖表建議或方案草稿；無法下單、撤單、啟停交易或修改風控上限。',
+            'Reads recent stock quotes, chart overlays (VCP/MA/AVWAP/flow), earnings & news, holdings, and research reports; can start research and draft plans, but cannot place/cancel orders or alter risk limits.',
           )}
         </p>
         {!paired && (
@@ -456,6 +470,25 @@ export default function ChatDrawer({
               ))}
             </select>
           </div>
+          {modelReady && availableModels.length > 0 && (
+            <div className="chat-lens-row">
+              <label htmlFor="chat-model">{msg('模型', 'Model')}</label>
+              <select
+                id="chat-model"
+                className="select"
+                aria-label={msg('對話模型', 'Chat model')}
+                data-testid="chat-model"
+                value={effectiveModel}
+                onChange={(event) => setSelectedModel(event.target.value)}
+              >
+                {availableModels.map((modelName) => (
+                  <option key={modelName} value={modelName}>
+                    {modelName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {visionReady && (
             <label className="chat-attach-row" htmlFor="chat-attach-chart">
               <input
@@ -716,7 +749,6 @@ export default function ChatDrawer({
             {msg('引用報告：', 'Cited reports: ')}{cited.join(msg('、', ', '))}
           </p>
         )}
-      </aside>
-    </>
+    </section>
   );
 }

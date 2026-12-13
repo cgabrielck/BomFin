@@ -316,7 +316,7 @@ export default function IndicatorOverlay({
           {msg(`載入 ${normalizedSymbol} 日線波段指標…`, `Loading ${normalizedSymbol} daily swing indicators…`)}
         </p>
       )}
-      {needsSwing && swingState.phase === 'error' && (
+      {needsSwing && swingState.phase === 'error' && swingState.symbol === normalizedSymbol && (
         <p className="tiny" data-testid="swing-indicator-error">
           {msg(
             `波段指標暫無資料：${swingState.message}；不影響既有 K 線與標準指標。`,

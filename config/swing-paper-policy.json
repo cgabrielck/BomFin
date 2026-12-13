@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.0",
+  "version": "swing-paper-2026-12-12-v1",
+  "allowed_strategies": [
+    "swing-multi-v1",
+    "rsi2_trend_pullback",
+    "avwap_bear_trap_swing",
+    "donchian_trend_atr",
+    "stage2_vcp_breakout",
+    "qullamaggie_flag_breakout",
+    "dual_momentum_rotation"
+  ],
+  "allowed_sessions": [
+    "regular"
+  ],
+  "allowed_assets": [
+    "equity"
+  ],
+  "risk_bounds": {
+    "per_trade_risk": "0.01",
+    "daily_loss": "0.04",
+    "runtime_drawdown": "0.15",
+    "gross_exposure_leverage": "1",
+    "missing_data_policy": "halt_entries"
+  },
+  "portfolio_guards": {
+    "dedup_single_symbol_across_strategies": true,
+    "sector_hard_cap_enabled": false,
+    "earnings_blackout_trading_days": 5,
+    "broker_gtc_stop_required": true,
+    "extended_hours_stop_trigger_allowed": false
+  },
+  "approval_hash": null,
+  "approved_at": null,
+  "status": "draft",
+  "notes": [
+    "Hard ceiling policy for 24/7 Swing Paper Trading. Runtime AI profiles in runtime/swing-runtime-config.json may only tighten risk strictly inside these ceilings.",
+    "Single-sector count and exposure caps are intentionally disabled (display-only in UI/Telegram); cross-strategy single-symbol deduplication remains enforced."
+  ]
+}

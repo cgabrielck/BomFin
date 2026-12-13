@@ -42,6 +42,10 @@ export interface ResearchStatus {
   reason: string | null;
   /** True when on-demand translation of existing reports is supported. */
   translation_supported?: boolean;
+  /** Allowlisted models selectable for new research jobs. */
+  available_models?: string[];
+  /** Server default model when no override is selected. */
+  default_model?: string | null;
 }
 
 /**
@@ -71,6 +75,8 @@ export interface ResearchJob {
    * assistant could start one.
    */
   origin?: ResearchJobOrigin;
+  /** Model requested for this job, when recorded by the server. */
+  model?: string | null;
   created_at?: string;
 }
 
@@ -89,6 +95,35 @@ export interface ResearchPlaybookRef {
   note?: string;
 }
 
+export interface ResearchKeyLevel {
+  kind: 'pivot_entry' | 'support' | 'invalidation_stop' | 'resistance' | 'target';
+  price: string;
+  rationale: string;
+  evidence_id: string;
+  evidence_label?: string;
+}
+
+export interface ResearchScenario {
+  case: 'bull' | 'base' | 'bear';
+  trigger: string;
+  outcome: string;
+  risk_reward?: string;
+  evidence_id: string;
+  evidence_label?: string;
+}
+
+export interface ResearchSizingGuidance {
+  max_position_pct?: string | null;
+  suggested_r_fraction?: string | null;
+  one_r_usd?: string | null;
+  max_risk_usd?: string | null;
+  risk_per_share?: string | null;
+  est_shares_range?: string | null;
+  regime_multiplier?: string | null;
+  rationale: string;
+  evidence_id: string;
+}
+
 /** What one role produced. */
 export interface ResearchRoleResult {
   role: ResearchRole;
@@ -101,11 +136,83 @@ export interface ResearchRoleResult {
   counter_evidence?: ResearchFinding[];
   gap_disclosures?: string[];
   playbook_refs?: ResearchPlaybookRef[];
+  bias?: 'bullish' | 'neutral' | 'bearish';
+  setup_grade?: string;
+  action_stance?: string;
+  regime?: string;
+  event_risk?: string;
+  veto_flags?: string[];
+  valid_until_sessions?: number;
+  key_levels?: ResearchKeyLevel[];
+  scenarios?: ResearchScenario[];
+  sizing_guidance?: ResearchSizingGuidance;
 }
 
-/** What the whole graph produced: one report per role. */
+/** Chief Trader synthesizer output (Plan B Superstep 2). */
+export interface ResearchSynthesisResult {
+  role: 'synthesizer';
+  snapshot_id: string;
+  execution_authority?: 'none';
+  one_line_verdict?: string;
+  verdict_summary?: string;
+  bias?: 'bullish' | 'neutral' | 'bearish';
+  raw_technical_grade?: string;
+  final_setup_grade?: string;
+  action_stance?: string;
+  confidence?: number;
+  regime?: string;
+  event_risk?: string;
+  downgrade_reasons?: string[];
+  veto_flags?: string[];
+  bull_case?: string;
+  bear_case?: string;
+  conflict_resolution?: string;
+  chase_forbidden_above?: string | null;
+  hold_through_earnings_allowed?: boolean | null;
+  horizon?: string;
+  invalidation?: string;
+  valid_until_sessions?: number;
+  risk_reward?: string | null;
+  key_levels?: ResearchKeyLevel[];
+  sizing?: ResearchSizingGuidance | null;
+  findings?: ResearchFinding[];
+  counter_evidence?: ResearchFinding[];
+  missing_data?: string[];
+  gap_disclosures?: string[];
+}
+
+/** Machine-readable canonical decision packet for human & 24/7 AI consumers. */
+export interface ResearchDecisionPacket {
+  schema_version?: string;
+  symbol?: string | null;
+  snapshot_id?: string;
+  as_of?: string;
+  execution_authority?: 'none';
+  synthesis_mode?: string;
+  one_line_verdict?: string | null;
+  bias?: string;
+  raw_technical_grade?: string | null;
+  final_setup_grade?: string | null;
+  action_stance?: string | null;
+  confidence?: number | null;
+  regime?: string;
+  event_risk?: string;
+  downgrade_reasons?: string[];
+  veto_flags?: string[];
+  chase_forbidden_above?: string | null;
+  hold_through_earnings_allowed?: boolean | null;
+  risk_reward?: string | null;
+  key_levels?: ResearchKeyLevel[];
+  sizing?: ResearchSizingGuidance | null;
+  invalidation?: string | null;
+  valid_until_sessions?: number | null;
+}
+
+/** What the whole graph produced: one report per role plus Chief Trader synthesis. */
 export interface ResearchGraphResult {
   reports?: Record<string, ResearchRoleResult>;
+  synthesis?: ResearchSynthesisResult | null;
+  decision_packet?: ResearchDecisionPacket | null;
   status?: string;
 }
 
@@ -271,11 +378,20 @@ export async function fetchResearchStatus(
   const body = await readJson(response);
   if (!isRecord(body))
     throw new ResearchUnavailable(tMsg('研究狀態格式無法解析', 'Unable to parse research status response'), 503);
+  const availableModels = Array.isArray(body.available_models)
+    ? body.available_models.filter(
+        (item): item is string => typeof item === 'string' && item.length > 0,
+      )
+    : undefined;
   return {
     configured: body.configured === true,
     reason: textOf(body.reason),
     ...(typeof body.translation_supported === 'boolean'
       ? { translation_supported: body.translation_supported }
+      : {}),
+    ...(availableModels ? { available_models: availableModels } : {}),
+    ...(body.default_model !== undefined
+      ? { default_model: textOf(body.default_model) }
       : {}),
   };
 }
@@ -334,6 +450,7 @@ function parseJob(value: Record<string, unknown>): ResearchJob {
     instrument_id: textOf(value.instrument_id) ?? undefined,
     reason: textOf(value.reason),
     origin: parseOrigin(value.origin),
+    model: textOf(value.model),
     created_at: textOf(value.created_at) ?? undefined,
   };
 }
@@ -349,11 +466,13 @@ export async function createResearchJob(
   role: ResearchRole | null,
   signal?: AbortSignal,
   language?: Lang,
+  model?: string | null,
 ): Promise<ResearchJob> {
   const nonce = csrfNonce();
   if (!nonce) throw new ResearchSessionRequired(tMsg('請重新配對登入', 'Please pair and sign in again'));
   const payload: Record<string, unknown> = { instrument_id: instrumentId, role };
   if (language) payload.language = language;
+  if (model) payload.model = model;
   const response = await fetch('/v1/research/jobs', {
     method: 'POST',
     credentials: 'same-origin',

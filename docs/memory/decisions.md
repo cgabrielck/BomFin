@@ -203,3 +203,13 @@
 - Consequence & Watchpoints: 有界探針誠實呈現 `G7_not_passed`（`80 req` 於第 1 日耗盡、`completed_sessions=0`、`trades=0`）、真實券商紙上觀察日為 `0/20`、Massive 歷史 REST 不提供歷史未平倉量，且 Tailscale CLI 尚未安裝；完成多批次全期覆蓋通過 G7、`20/20` 實盤觀察與核實 Level 2 前，期權袖口維持停用與研究用途。
 - Evidence: 全量確定性 Python `tests/gabfin tests/providers` **3,401 passed, 2 skipped**；Playwright `session78-cockpit.spec.ts --repeat-each=3` **3 passed**；Gate 7/8 Round 11（Codex `gpt-6.2-sol`）判 **`VERDICT: APPROVE`**。
 
+## D020 — 24/7 AI 波段自動交易架構、0–10 評分卡與風險護欄（owner 拍板）
+
+- Status: accepted & implemented 2026-12-11（Phase 0 / Sprint 2A / 2B / 3 全棧實作與驗證完成）。
+- Choice:
+  1. **策略範圍**：僅保留原本 6 套內建波段策略（`rsi2_trend_pullback`、`avwap_bear_trap_swing`、`donchian_trend_atr`、`stage2_vcp_breakout`、`qullamaggie_flag_breakout`、`dual_momentum_rotation`，預設啟用前三套）＋通過 `InternalBacktestGate`（5 項純 `Decimal` 因果回測檢查）之用戶自訂 YAML 策略；不另加額外日內策略。
+  2. **去重與板塊風險顯示**：強制跨策略同標的硬去重（單一標的同時最多由一個策略持有／開單）；**取消單一板塊檔數與佔比硬擋單**（`sector_hard_cap_enabled=false`），於 Web 與 Telegram 並列純顯示「最高板塊佔比」與「組合總止損風險（Total Open Risk）」，並以總止損風險上限作為帳戶級風險護欄。
+  3. **四段式全市場掃描與盤前 AI 排雷**：Stage 1 流動性前 200 檔全掃 → Stage 2 策略命中＋零成本 Layer-0（已持有、5 日內財報黑窗、CPI/FOMC 護盾）→ Stage 3 客觀排序與動態配額 `K = min(12, max(6, remaining_slots * 3))` 盤前質性排雷（嚴格不放盤中熱路徑）→ Stage 4 盤中觸價執行與券商原生 GTC 硬停損。
+  4. **0–10 分項證據評分卡與白話 UI**：7.0 客觀量化（A–D）＋3.0 AI 質性排雷與 `HARD VETO`（E），對外一律顯示白話裁決（`買入 · 標準倉`／`買入 · 半倉`／`已持有 · 略過`／`臨近財報 · 暫避`／`不買入 · 重大利空`）與具體美元部位／最大止損金額；執行模式採 `全自動交易`／`半人工操作`；UI 採 `BR` 倒角圖示、統一無襯線 `tabular-nums` 與常駐展開策略開關。
+- Evidence: [test_sprint2a_core.py](../../tests/gabfin/swing/test_sprint2a_core.py)、[test_sprint2b_scorecard_gate_api.py](../../tests/gabfin/swing/test_sprint2b_scorecard_gate_api.py)、[swing-auto-desk.spec.ts](../../tests/e2e/swing-auto-desk.spec.ts)；Python `561 passed, 2 skipped`、Playwright `10 passed`。
+

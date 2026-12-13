@@ -666,6 +666,8 @@ def test_research_status_exposes_translation_supported_flag(tmp_path):
             'configured': True,
             'reason': None,
             'translation_supported': True,
+            'available_models': ['test-model'],
+            'default_model': 'test-model',
         }
 
         jobs.service = None
@@ -675,4 +677,221 @@ def test_research_status_exposes_translation_supported_flag(tmp_path):
             'configured': False,
             'reason': 'model_not_configured',
             'translation_supported': False,
+            'available_models': [],
+            'default_model': None,
         }
+
+
+def test_translate_plan_b_synthesis_syncs_decision_packet_uses_low_effort_and_dedupes(tmp_path):
+    from copy import deepcopy
+    from gabfin.api.research import (
+        _report_translation_request,
+        ensure_job_translation,
+    )
+
+    plan_b_result = {
+        'status': 'completed',
+        'reports': {
+            'technical': {
+                'role': 'technical',
+                'snapshot_id': str(SNAP),
+                'verdict_summary': '短線反彈但尚未確認突破。',
+                'findings': [{'text': '收盤高於 20 日均線', 'evidence_id': EV}],
+                'missing_data': [],
+                'scenarios': [
+                    {
+                        'case': 'bull',
+                        'trigger': '放量站上 124.29',
+                        'outcome': '確認轉強',
+                        'risk_reward': '快照未提供',
+                        'evidence_id': EV,
+                    },
+                    {
+                        'case': 'base',
+                        'trigger': '區間震盪',
+                        'outcome': '維持觀望',
+                        'risk_reward': '1:2.5',
+                        'evidence_id': EV,
+                    },
+                ],
+            },
+        },
+        'synthesis': {
+            'role': 'synthesizer',
+            'snapshot_id': str(SNAP),
+            'execution_authority': 'none',
+            'one_line_verdict': 'ANT 降級觀望：不追高，跌破 110.48 失效。',
+            'verdict_summary': '防禦市況下先觀察收盤確認。',
+            'bias': 'neutral',
+            'raw_technical_grade': 'C',
+            'final_setup_grade': 'avoid',
+            'action_stance': 'wait',
+            'regime': 'defensive',
+            'veto_flags': ['market_breadth_defensive', 'vcp_unconfirmed'],
+            'downgrade_reasons': ['三大指數低於 50 日均線'],
+            'bull_case': '站穩 20 日均線之上。',
+            'bear_case': '量能不足且事件未明。',
+            'conflict_resolution': '防禦優先，暫不追高。',
+            'invalidation': '日收跌破 110.48 失效。',
+            'key_levels': [
+                {
+                    'kind': 'invalidation_stop',
+                    'price': '110.48',
+                    'rationale': '回檔低點支撐',
+                    'evidence_id': EV,
+                },
+            ],
+            'sizing': {
+                'suggested_r_fraction': '0.375',
+                'est_shares_range': '7-23 股',
+                'rationale': '僅供研究試算',
+                'evidence_id': EV,
+            },
+        },
+        'decision_packet': {
+            'schema_version': '1.0',
+            'execution_authority': 'none',
+            'one_line_verdict': 'ANT 降級觀望：不追高，跌破 110.48 失效。',
+            'downgrade_reasons': ['三大指數低於 50 日均線'],
+            'invalidation': '日收跌破 110.48 失效。',
+            'veto_flags': ['market_breadth_defensive', 'vcp_unconfirmed'],
+            'key_levels': [
+                {
+                    'kind': 'invalidation_stop',
+                    'price': '110.48',
+                    'rationale': '回檔低點支撐',
+                    'evidence_id': EV,
+                },
+            ],
+            'sizing': {
+                'suggested_r_fraction': '0.375',
+                'est_shares_range': '7-23 股',
+                'rationale': '僅供研究試算',
+                'evidence_id': EV,
+            },
+        },
+    }
+
+    req = _report_translation_request({'synthesis': {'one_line_verdict': '測試'}}, 'en')
+    assert req.reasoning_effort == 'low'
+    assert req.max_output_tokens >= 4000
+
+    seen_calls = []
+
+    def respond(payload):
+        seen_calls.append(json.loads(payload['messages'][1]['content']))
+        # Pure ratio '1:2.5' should not be sent for translation; Chinese '快照未提供' should be.
+        tech_scenarios = seen_calls[-1]['reports']['technical']['scenarios']
+        assert tech_scenarios[0]['risk_reward'] == '快照未提供'
+        assert 'risk_reward' not in tech_scenarios[1]
+        assert seen_calls[-1]['synthesis']['sizing']['est_shares_range'] == '7-23 股'
+        return {
+            'reports': {
+                'technical': {
+                    'verdict_summary': 'Short-term rebound without confirmed breakout.',
+                    'findings': [{'text': 'Close holds above 20-day EMA'}],
+                    'scenarios': [
+                        {
+                            'trigger': 'Reclaim 124.29 on volume',
+                            'outcome': 'Confirm strength',
+                            'risk_reward': 'Not provided in snapshot',
+                        },
+                        {
+                            'trigger': 'Rangebound action',
+                            'outcome': 'Stay patient',
+                        },
+                    ],
+                },
+            },
+            'synthesis': {
+                'one_line_verdict': 'ANT downgraded to wait: do not chase, invalidated below 110.48.',
+                'verdict_summary': 'Wait for closing confirmation in a defensive market.',
+                'downgrade_reasons': ['All three major indices remain below 50-day SMA'],
+                'bull_case': 'Holds above rising 20-day EMA.',
+                'bear_case': 'Volume lacks confirmation and events are unverified.',
+                'conflict_resolution': 'Defense first; do not chase.',
+                'invalidation': 'Daily close below 110.48 invalidates rebound.',
+                'key_levels': [{'rationale': 'Pullback low support'}],
+                'sizing': {
+                    'rationale': 'Research sizing only',
+                    'est_shares_range': '7-23 shares',
+                },
+            },
+        }
+
+    budget = _budget(tmp_path)
+    model = _http_model(respond)
+    _app, session_store, jobs, _ = _research_app(tmp_path, model=model, budget=budget)
+    job_id = _seed_completed_job(jobs, str(session_store.owner_id), plan_b_result)
+
+    async def run_concurrent():
+        return await asyncio.gather(
+            ensure_job_translation(jobs=jobs, job_id=job_id, result=plan_b_result, target_lang='en'),
+            ensure_job_translation(jobs=jobs, job_id=job_id, result=plan_b_result, target_lang='en'),
+        )
+
+    (res1, cached1), (res2, cached2) = asyncio.run(run_concurrent())
+    assert len(seen_calls) == 1
+    assert cached1 is False and cached2 is False
+    assert res1 == res2
+    # Zero CJK remains in synthesis, reports, AND decision_packet!
+    assert res1['decision_packet']['one_line_verdict'] == res1['synthesis']['one_line_verdict']
+    assert res1['decision_packet']['key_levels'][0]['rationale'] == 'Pullback low support'
+    assert res1['decision_packet']['sizing']['est_shares_range'] == '7-23 shares'
+    assert res1['reports']['technical']['scenarios'][0]['risk_reward'] == 'Not provided in snapshot'
+    assert res1['reports']['technical']['scenarios'][1]['risk_reward'] == '1:2.5'
+    assert res1['decision_packet']['veto_flags'] == ['market_breadth_defensive', 'vcp_unconfirmed']
+    assert not any('\u4e00' <= ch <= '\u9fff' for ch in json.dumps(res1, ensure_ascii=False))
+
+    # Stale cached EN translation with untranslated decision_packet is repaired on cached read.
+    stale_cached = deepcopy(res1)
+    stale_cached['decision_packet']['one_line_verdict'] = '殘留中文'
+    stale_cached['reports']['technical']['scenarios'][0]['risk_reward'] = '快照未提供'
+    jobs.save_translation(job_id, 'en', stale_cached)
+    repaired, was_cached = asyncio.run(
+        ensure_job_translation(jobs=jobs, job_id=job_id, result=plan_b_result, target_lang='en'),
+    )
+    assert was_cached is True
+    assert len(seen_calls) == 1
+    assert repaired['decision_packet']['one_line_verdict'] == res1['synthesis']['one_line_verdict']
+    assert repaired['reports']['technical']['scenarios'][0]['risk_reward'] == 'Not provided in snapshot'
+
+
+def test_research_jobs_on_completed_hook_runs_without_failing_job(tmp_path):
+    hook_calls = []
+
+    async def model(request, dispatch):
+        return ModelReply(
+            {
+                'role': request.role,
+                'snapshot_id': str(app_jobs.get(created_id)['snapshot_id']),
+                'findings': [{'text': 'Signal', 'evidence_id': EV}],
+                'missing_data': [],
+            },
+            10,
+            10,
+            'fixture-v1',
+        )
+
+    async def on_done(job_id: str, record: dict):
+        hook_calls.append((job_id, record.get('language')))
+        raise RuntimeError('best-effort hook error')
+
+    app, session_store, app_jobs, _ = _research_app(tmp_path / 'hook', model=model, budget=_budget(tmp_path / 'hook'))
+    app_jobs._on_completed = on_done
+    created_id = ''
+    with TestClient(app, base_url=ORIGIN) as client:
+        headers = _pair(client, session_store)
+        created = client.post(
+            '/v1/research/jobs',
+            json={'instrument_id': INSTRUMENT, 'role': 'technical', 'language': 'zh-TW'},
+            headers=headers,
+        )
+        assert created.status_code == 202
+        created_id = created.json()['job_id']
+        for _ in range(200):
+            polled = client.get(f'/v1/research/jobs/{created_id}').json()
+            if polled['status'] in ('completed', 'failed'):
+                break
+        assert polled['status'] == 'completed'
+    assert hook_calls == [(created_id, 'zh-TW')]

@@ -495,28 +495,6 @@ export interface MarketBreadthResponse extends NoAuthority {
   coverage_ratio: Dec;
 }
 
-export type TriageGrade = 1 | 2 | 3;
-
-export interface TriageItem {
-  symbol: string;
-  grade: TriageGrade;
-  note: string | null;
-}
-
-export interface GetTriageResponse extends NoAuthority {
-  items: TriageItem[];
-}
-
-export interface SetTriageRequest {
-  symbol: string;
-  grade: TriageGrade | null;
-  note?: string | null;
-}
-
-export interface SetTriageResponse extends NoAuthority {
-  item: TriageItem | null;
-}
-
 export interface PineScriptResponse extends NoAuthority {
   lens: Lens;
   version: 5;
@@ -591,6 +569,9 @@ async function readJson<T>(response: Response): Promise<T> {
 async function ensureOk(response: Response): Promise<void> {
   if (response.ok) return;
   if (response.status === 401) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('gabfin-session-expired'));
+    }
     throw new StrategyRequestError(
       tMsg('登入狀態已失效或未授權，請重新配對登入。', 'Session expired or unauthorized; please pair and sign in again.'),
       401,
@@ -784,45 +765,6 @@ export async function fetchMarketBreadth(
     search ? `/v1/strategies/breadth?${search}` : '/v1/strategies/breadth',
     signal,
   );
-}
-
-export async function fetchStrategyTriage(
-  signal?: AbortSignal,
-): Promise<GetTriageResponse> {
-  return getJson<GetTriageResponse>('/v1/strategies/triage', signal);
-}
-
-export async function saveStrategyTriage(
-  payload: SetTriageRequest,
-  signal?: AbortSignal,
-  csrfToken?: string,
-): Promise<SetTriageResponse> {
-  if (!navigator.onLine || document.visibilityState === 'hidden') {
-    throw new StrategyRequestError(
-      tMsg('離線或背景頁面不可儲存分級標記；請重新連線後再試。', 'Offline or background tab; reconnect and try saving triage grade again.'),
-      0,
-    );
-  }
-  const token = csrfToken ?? readStrategyCsrfToken();
-  const body: SetTriageRequest = {
-    symbol: payload.symbol.trim().toUpperCase(),
-    grade: payload.grade,
-    ...(payload.note !== undefined ? { note: payload.note } : {}),
-  };
-  const response = await fetch('/v1/strategies/triage', {
-    method: 'POST',
-    credentials: 'same-origin',
-    cache: 'no-store',
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'X-CSRF-Token': token,
-    },
-    body: JSON.stringify(body),
-  });
-  await ensureOk(response);
-  return readJson<SetTriageResponse>(response);
 }
 
 export async function fetchPineScript(

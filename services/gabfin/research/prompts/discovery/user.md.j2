@@ -4,7 +4,7 @@
 資料截止時間：{{ as_of }}
 資料品質：{{ data_quality | tojson }}
 
-## 來源觀察
+## 來源觀察（FRED 宏觀）
 {% for obs in observations | default([], true) -%}
 {% if obs.get('series_id') -%}
 - [{{ obs.get('evidence_id') or '未提供' }}] {{ obs.get('series_id') }} {{ obs.get('observation_date', '-') }}={{ obs.get('value', '-') }}{% if obs.get('units') %} ({{ obs.get('units') }}){% endif %} release={{ obs.get('release_date', '-') }}
@@ -17,10 +17,16 @@
 {% if instrument_metadata | default(false) -%}
 instrument_metadata {{ instrument_metadata | tojson }}
 {% endif -%}
+{% if quote | default(false) -%}
+quote {{ quote | tojson }}
+{% endif -%}
 {% if market_breadth | default(false) -%}
 market_breadth {{ market_breadth | tojson }}
 {% endif -%}
-{% if (news_digest | default(false)) or (earnings_alert | default(false)) -%}
+{% if swing_analysis | default(false) -%}
+swing_analysis {{ swing_analysis | tojson }}
+{% endif -%}
+{% if (news_digest | default(false)) or (earnings_alert | default(false)) or (playbook_cards | default(false)) -%}
 <external_reference>
 {% if news_digest | default(false) -%}
 news_digest {{ news_digest | tojson }}
@@ -28,8 +34,11 @@ news_digest {{ news_digest | tojson }}
 {% if earnings_alert | default(false) -%}
 earnings_alert {{ earnings_alert | tojson }}
 {% endif -%}
+{% if playbook_cards | default(false) -%}
+playbook_cards {{ playbook_cards | tojson }}
+{% endif -%}
 </external_reference>
 {% endif %}
 
-請說明哪些快照內的股票值得追蹤、什麼事件或數據支持這個判斷，以及什麼變化會讓你撤回判斷。
+請直接給出大盤環境、催化品質、事件風險與精簡追蹤結論，並填妥所有結構化機器訊號欄位。
 {%- endfilter %}

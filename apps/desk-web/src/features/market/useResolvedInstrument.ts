@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect } from 'react';
 import { useServerSession } from '../../app/ServerSession';
+import { touchCachedResolution } from '../../shared/cache/deskCache';
 import { resolveSymbols } from '../../shared/transport/universe';
 import { findCandidate } from './demo-catalog';
 import type { Candidate } from './useCandidatesList';
@@ -12,28 +14,61 @@ export interface InstrumentResolution {
 /** A route names a registered instrument, independently of mover candidacy. */
 export function useResolvedInstrument(symbol: string | null): InstrumentResolution {
   const session = useServerSession();
-  const key = `${session.mode}:${session.status}:${symbol}`;
-  const [state, setState] = useState<InstrumentResolution & { key: string }>({
-    key: '', instrument: null, status: 'loading',
+  const upperSymbol = symbol ? symbol.trim().toUpperCase() : '';
+  const enabled =
+    Boolean(upperSymbol) &&
+    session.mode === 'server' &&
+    session.status === 'paired';
+
+  const query = useQuery<InstrumentResolution>({
+    queryKey: ['universe', 'resolve', session.mode, session.status, upperSymbol],
+    queryFn: async ({ signal }) => {
+      const rows = await resolveSymbols(upperSymbol, signal);
+      const row = rows.find((item) => item.symbol.toUpperCase() === upperSymbol);
+      if (row?.status === 'resolved' && row.instrument_id) {
+        return {
+          status: 'ready',
+          instrument: {
+            id: row.instrument_id,
+            symbol: row.symbol,
+            name: row.name ?? row.symbol,
+          },
+        };
+      }
+      if (row?.status === 'unknown' || row?.status === 'invalid') {
+        return { status: 'unknown', instrument: null };
+      }
+      // Throw on provider/network unavailability so transient failures are not
+      // cached for 30 minutes.
+      throw new Error(row?.reason || 'Instrument resolution unavailable');
+    },
+    staleTime: 30 * 60_000,
+    gcTime: 60 * 60_000,
+    enabled,
+    retry: false,
   });
+
   useEffect(() => {
-    if (!symbol || session.mode === 'demo' || session.status !== 'paired') return;
-    const controller = new AbortController();
-    void resolveSymbols(symbol, controller.signal).then(rows => {
-      if (controller.signal.aborted) return;
-      const row = rows.find(item => item.symbol === symbol.toUpperCase());
-      setState(row?.status === 'resolved' && row.instrument_id
-        ? { key, status: 'ready', instrument: { id: row.instrument_id, symbol: row.symbol, name: row.name ?? row.symbol } }
-        : { key, instrument: null, status: row?.status === 'unknown' || row?.status === 'invalid' ? 'unknown' : 'unavailable' });
-    }).catch(() => {
-      if (!controller.signal.aborted) setState({ key, instrument: null, status: 'unavailable' });
-    });
-    return () => controller.abort();
-  }, [key, symbol, session.mode, session.status]);
+    if (enabled && upperSymbol) {
+      touchCachedResolution(upperSymbol);
+    }
+  }, [enabled, upperSymbol]);
+
   if (session.mode === 'demo') {
     const candidate = findCandidate(symbol ?? '');
     return { instrument: candidate ?? null, status: candidate ? 'ready' : 'unknown' };
   }
-  if (session.status !== 'paired') return { instrument: null, status: 'needs_login' };
-  return state.key === key ? state : { instrument: null, status: 'loading' };
+  if (session.status !== 'paired') {
+    return { instrument: null, status: 'needs_login' };
+  }
+  if (!upperSymbol) {
+    return { instrument: null, status: 'loading' };
+  }
+  if (query.data) {
+    return query.data;
+  }
+  if (query.isError) {
+    return { instrument: null, status: 'unavailable' };
+  }
+  return { instrument: null, status: 'loading' };
 }

@@ -38,6 +38,7 @@ _add('T10Y2Y', '10-Year Treasury Minus 2-Year Treasury Yield', 'rates', 'daily',
 _add('DFEDTARU', 'Federal Funds Target Range Upper Limit', 'rates', 'daily', 'Percent')
 _add('DFEDTARL', 'Federal Funds Target Range Lower Limit', 'rates', 'daily', 'Percent')
 _add('SOFR', 'Secured Overnight Financing Rate', 'rates', 'daily', 'Percent')
+_add('DTB3', '3-Month Treasury Bill Secondary Market Rate, Discount Basis', 'rates', 'daily', 'Percent')
 _add('RRPONTSYD', 'Effective Rate of Overnight Repo', 'rates', 'daily', 'Percent')
 
 # Inflation.

@@ -12,11 +12,11 @@ forbidden:
   - 不得以文字估算指標數值，數值必須來自 compute_indicators
   - 證據必須引用快照內存在的 ID，否則視為無效
 budget:
-  max_input_tokens: 20000
-  max_output_tokens: 4000
+  max_input_tokens: 100000
+  max_output_tokens: 8000
   max_attempts_per_node: 2
-  deadline_seconds: 120
+  deadline_seconds: 240
 prompt:
   system: technical/system.md.j2
   user: technical/user.md.j2
-  version: 2
+  version: 3

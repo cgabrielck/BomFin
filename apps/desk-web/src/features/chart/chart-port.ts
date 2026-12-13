@@ -91,7 +91,7 @@ function chartOptions(palette: Palette) {
     layout: {
       background: { type: ColorType.Solid as const, color: palette.background },
       textColor: palette.text,
-      attributionLogo: true,
+      attributionLogo: false,
     },
     grid: { vertLines: { color: palette.grid }, horzLines: { color: palette.grid } },
     timeScale: {

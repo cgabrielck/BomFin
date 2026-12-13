@@ -1,5 +1,11 @@
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type JSX } from 'react';
 import { useServerSession } from '../../app/ServerSession';
+import {
+  getSessionCacheEpoch,
+  setCachedNewsTranslation,
+  snapshotCachedTranslations,
+} from '../../shared/cache/deskCache';
 import { useI18n, type I18nContextValue } from '../../shared/i18n/I18nContext';
 import {
   fetchCompanyNews,
@@ -132,12 +138,14 @@ function NewsArticleCard({
     if (pending.current || !article.article_id) return;
 
     const controller = new AbortController();
+    const cacheEpoch = getSessionCacheEpoch();
     pending.current = controller;
     setManualLoading(true);
     setFailure(null);
     try {
       const result = await translateNewsArticle(article.article_id, undefined, controller.signal);
       if (!controller.signal.aborted) {
+        setCachedNewsTranslation(article.article_id, result, cacheEpoch);
         setLocalTranslation(result);
         setShowOriginal(false);
         onTranslated(article.article_id, result);
@@ -209,56 +217,93 @@ function NewsArticleCard({
 function SymbolNews({ symbol, onLocateNewsDate, onNewsChange, onEarningsChange }: Omit<StockNewsTabProps, 'paired'>) {
   const { expire } = useServerSession();
   const { lang, msg } = useI18n();
-  const [news, setNews] = useState<Remote<CompanyNewsResponse>>({ state: 'loading' });
-  const [earnings, setEarnings] = useState<Remote<EarningsResponse>>({ state: 'loading' });
-  const [translations, setTranslations] = useState<Record<string, TranslateArticleResponse>>({});
+  const symbolKey = symbol.trim().toUpperCase();
   const [autoBusyIds, setAutoBusyIds] = useState<Set<string>>(() => new Set());
   const [autoNotice, setAutoNotice] = useState<{ error: unknown } | null>(null);
   const autoHaltedRef = useRef(false);
   const attemptedAutoRef = useRef<Set<string>>(new Set());
-  const translationsRef = useRef(translations);
-  translationsRef.current = translations;
 
   const publishNews = useEffectEvent((data: CompanyNewsResponse | null) => onNewsChange?.(data));
   const publishEarnings = useEffectEvent((data: EarningsResponse | null) => onEarningsChange?.(data));
   const notifyExpired = useEffectEvent(() => expire());
 
+  const newsQuery = useQuery({
+    queryKey: ['news', 'company', symbolKey] as const,
+    queryFn: ({ signal }) => fetchCompanyNews(symbolKey, signal),
+    staleTime: 3 * 60_000,
+    gcTime: 10 * 60_000,
+  });
+
+  const earningsQuery = useQuery({
+    queryKey: ['news', 'earnings', symbolKey] as const,
+    queryFn: ({ signal }) => fetchEarnings(symbolKey, signal),
+    staleTime: 5 * 60_000,
+    gcTime: 10 * 60_000,
+  });
+
+  const news = useMemo<Remote<CompanyNewsResponse>>(() => {
+    if (newsQuery.data !== undefined) return { state: 'loaded', data: newsQuery.data };
+    if (newsQuery.isError) return { state: 'failed', error: newsQuery.error };
+    return { state: 'loading' };
+  }, [newsQuery.data, newsQuery.isError, newsQuery.error]);
+
+  const earnings = useMemo<Remote<EarningsResponse>>(() => {
+    if (earningsQuery.data !== undefined) return { state: 'loaded', data: earningsQuery.data };
+    if (earningsQuery.isError) return { state: 'failed', error: earningsQuery.error };
+    return { state: 'loading' };
+  }, [earningsQuery.data, earningsQuery.isError, earningsQuery.error]);
+
   useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
+    if (
+      (newsQuery.error instanceof NewsRequestError && newsQuery.error.status === 401) ||
+      (earningsQuery.error instanceof NewsRequestError && earningsQuery.error.status === 401)
+    ) {
+      notifyExpired();
+    }
+  }, [newsQuery.error, earningsQuery.error]);
 
-    void fetchCompanyNews(symbol, signal).then((data) => {
-      if (signal.aborted) return;
-      setNews({ state: 'loaded', data });
-      publishNews(data);
-    }, (error: unknown) => {
-      if (signal.aborted) return;
-      if (error instanceof NewsRequestError && error.status === 401) notifyExpired();
-      setNews({ state: 'failed', error });
-    });
-    void fetchEarnings(symbol, signal).then((data) => {
-      if (signal.aborted) return;
-      setEarnings({ state: 'loaded', data });
-      publishEarnings(data);
-    }, (error: unknown) => {
-      if (signal.aborted) return;
-      if (error instanceof NewsRequestError && error.status === 401) notifyExpired();
-      setEarnings({ state: 'failed', error });
-    });
+  useEffect(() => {
+    publishNews(newsQuery.data ?? null);
+  }, [newsQuery.data]);
 
+  useEffect(() => {
+    publishEarnings(earningsQuery.data ?? null);
+  }, [earningsQuery.data]);
+
+  useEffect(() => {
     return () => {
-      controller.abort();
       publishNews(null);
       publishEarnings(null);
     };
-  }, [symbol]);
+  }, []);
 
   const articles = useMemo(
-    () => news.state === 'loaded' && news.data.configured
-      ? [...news.data.articles].sort((left, right) => publicationTime(right) - publicationTime(left))
+    () => newsQuery.data?.configured
+      ? [...newsQuery.data.articles].sort((left, right) => publicationTime(right) - publicationTime(left))
       : [],
-    [news],
+    [newsQuery.data],
   );
+
+  const cachedTranslations = useMemo(() => {
+    if (articles.length === 0) return {};
+    const ids = articles
+      .map((article) => article.article_id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    return ids.length > 0 ? snapshotCachedTranslations(ids) : {};
+  }, [articles]);
+
+  const [translations, setTranslations] = useState<Record<string, TranslateArticleResponse>>(
+    () => cachedTranslations,
+  );
+  const effectiveTranslations = useMemo(
+    () =>
+      Object.keys(cachedTranslations).length > 0
+        ? { ...cachedTranslations, ...translations }
+        : translations,
+    [cachedTranslations, translations],
+  );
+  const translationsRef = useRef(effectiveTranslations);
+  translationsRef.current = effectiveTranslations;
 
   // Bilingual auto-alignment: in zh-TW mode, auto-translate up to top 10 untranslated
   // articles in view using a bounded concurrency-2 queue; cancel on unmount/symbol/en switch
@@ -284,6 +329,7 @@ function SymbolNews({ symbol, onLocateNewsDate, onNewsChange, onEarningsChange }
     if (candidates.length === 0) return;
 
     const controller = new AbortController();
+    const cacheEpoch = getSessionCacheEpoch();
     const { signal } = controller;
     let cursor = 0;
 
@@ -301,6 +347,7 @@ function SymbolNews({ symbol, onLocateNewsDate, onNewsChange, onEarningsChange }
         try {
           const result = await translateNewsArticle(id, undefined, signal);
           if (signal.aborted) break;
+          setCachedNewsTranslation(id, result, cacheEpoch);
           setTranslations((prev) => (prev[id] ? prev : { ...prev, [id]: result }));
         } catch (error) {
           if (signal.aborted) {
@@ -342,7 +389,7 @@ function SymbolNews({ symbol, onLocateNewsDate, onNewsChange, onEarningsChange }
     return () => {
       controller.abort();
     };
-  }, [lang, news, articles, symbol]);
+  }, [lang, news, articles, symbolKey]);
 
   return (
     <div className="cockpit-tab-stack">
@@ -405,11 +452,12 @@ function SymbolNews({ symbol, onLocateNewsDate, onNewsChange, onEarningsChange }
               <NewsArticleCard
                 key={id ?? article.url + '/' + article.published_at}
                 article={article}
-                sharedTranslation={id ? translations[id] : undefined}
+                sharedTranslation={id ? effectiveTranslations[id] : undefined}
                 autoBusy={Boolean(id && autoBusyIds.has(id))}
-                onTranslated={(articleId, result) =>
-                  setTranslations((prev) => ({ ...prev, [articleId]: result }))
-                }
+                onTranslated={(articleId, result) => {
+                  setCachedNewsTranslation(articleId, result);
+                  setTranslations((prev) => ({ ...prev, [articleId]: result }));
+                }}
                 onLocateNewsDate={onLocateNewsDate}
                 onSessionExpired={notifyExpired}
               />

@@ -1,20 +1,31 @@
 import { tMsg } from '../i18n/I18nContext';
 
+interface DeskStock {
+  symbol?: string | null;
+  name?: string | null;
+}
+
+interface DeskHolding extends DeskStock {
+  quantity: string;
+  market_value?: string | null;
+  unrealized_pl?: string | null;
+}
+
 export interface DeskView {
   mode: string; source: string; as_of: string | null; quality: string; controls_connected?: boolean;
   account: { equity: { amount: string; currency: string }; buying_power: { amount: string; currency: string } } | null;
   broker_observation?: { quality: string; reason: string | null; observation: {
     capture_id: string; source: string; as_of: string; received_at: string; complete: boolean; reasons: string[];
     account: { equity: string; buying_power: string; currency: string; cash?: string; status: string; trading_blocked: boolean; account_blocked: boolean };
-    positions: { symbol: string; quantity: string; market_value: string; mapping: string }[];
+    positions: (DeskHolding & { symbol: string; avg_entry_price?: string | null; mapping: string })[];
     orders: { broker_id: string; symbol: string; side: string; remaining_quantity: string; status: string; mapping: string }[];
     max_weight: string | null;
   } | null };
   cash?: string | null; day_pnl?: string | null; drawdown?: string | null; drawdown_reason?: string;
   gross_exposure?: string; paused: boolean; entry_ready: boolean; protection_authorized: boolean;
-  mismatches: string[]; positions: { instrument_id: string; quantity: string }[];
-  lots?: { entry_id: string; instrument: string; quantity: string; strategy: string; policy: string }[];
-  orders: { order_id: string; intent_id: string; instrument: string; side: string; quantity: string; filled_quantity: string; fill_price: string | null; status: string }[];
+  mismatches: string[]; positions: (DeskHolding & { instrument_id: string; avg_entry_price?: string | null })[];
+  lots?: (DeskHolding & { entry_id: string; instrument: string; entry_price?: string | null; strategy: string; policy: string })[];
+  orders: (DeskStock & { order_id: string; intent_id: string; instrument: string; side: string; quantity: string; filled_quantity: string; fill_price: string | null; status: string })[];
 }
 export async function deskRequest<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   if (body !== undefined && (!navigator.onLine || document.visibilityState === 'hidden')) {

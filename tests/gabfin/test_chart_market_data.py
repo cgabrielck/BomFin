@@ -217,13 +217,12 @@ def test_intraday_rth_pages_past_holiday_and_returns_latest_limit():
     from gabfin.analysis.chart_market_data import ChartMarketDataService
 
     rest = AggregateRest([
-        provider_bar('2025-07-07T13:29:00+00:00', 105),
-        provider_bar('2025-07-07T13:30:00+00:00', 106),
-        provider_bar('2025-07-07T20:00:00+00:00', 107),
-    ], [
         provider_bar('2025-07-03T13:30:00+00:00', 101),
         provider_bar('2025-07-03T13:31:00+00:00', 102),
         provider_bar('2025-07-03T13:32:00+00:00', 103),
+        provider_bar('2025-07-07T13:29:00+00:00', 105),
+        provider_bar('2025-07-07T13:30:00+00:00', 106),
+        provider_bar('2025-07-07T20:00:00+00:00', 107),
     ])
     charts = ChartMarketDataService(massive_client=rest)
     response = charts.intraday_bars('AAPL', '1min', session='rth', limit=3,
@@ -231,10 +230,74 @@ def test_intraday_rth_pages_past_holiday_and_returns_latest_limit():
 
     assert [c['close'] for c in response['candles']] == ['102', '103', '106']
     assert all(c['session_tag'] == 'rth' for c in response['candles'])
-    assert rest.paths == [
-        '/v2/aggs/ticker/AAPL/range/1/minute/2025-07-05/2025-07-07?adjusted=true&sort=asc&limit=5000',
-        '/v2/aggs/ticker/AAPL/range/1/minute/2025-07-02/2025-07-04?adjusted=true&sort=asc&limit=5000',
+    assert len(rest.paths) == 1
+    assert 'limit=50000' in rest.paths[0]
+
+
+def test_4hour_uses_wide_parallel_chunks_with_50000_limit_and_deduplicates():
+    from gabfin.analysis.chart_market_data import ChartMarketDataService
+
+    # Build realistic 23h 4H bars (4 bars per weekday across 10 months) for limit=750.
+    from datetime import timedelta
+    base = instant('2025-07-07T20:00:00+00:00')
+    all_bars = []
+    for offset in range(0, 320):
+        day_dt = base - timedelta(days=offset)
+        if day_dt.weekday() >= 5:
+            continue
+        for hour_utc in (8, 12, 16, 20):
+            ts = day_dt.replace(hour=hour_utc, minute=0, second=0, microsecond=0)
+            if ts <= base:
+                all_bars.append(provider_bar(ts.isoformat(), 100 + (offset % 20)))
+
+    class WindowRest:
+        def __init__(self):
+            self.paths = []
+
+        def get(self, path):
+            self.paths.append(path)
+            parts = path.split('?')[0].split('/')
+            start_d = date.fromisoformat(parts[-2])
+            end_d = date.fromisoformat(parts[-1])
+            matched = [
+                row for row in all_bars
+                if start_d <= datetime.fromtimestamp(row['t'] / 1000, tz=base.tzinfo).date() <= end_d
+            ]
+            return {'adjusted': True, 'results': matched}
+
+    rest = WindowRest()
+    charts = ChartMarketDataService(massive_client=rest)
+    response = charts.intraday_bars('AAPL', '4hour', session='23h', limit=750, now=base)
+
+    assert response['available']
+    assert len(response['candles']) == 750
+    assert len(rest.paths) <= 5
+    assert all('limit=50000' in p and '/range/4/hour/' in p for p in rest.paths)
+    times = [c['time'] for c in response['candles']]
+    assert times == sorted(set(times))
+
+
+def test_daily_backfill_extends_short_tape_to_requested_history_days(tmp_path):
+    from gabfin.analysis.chart_market_data import ChartMarketDataService
+
+    store_daily(tmp_path, 'adjusted', [('2025-07-02T04:00:00+00:00', 100)])
+    rest = AggregateRest(
+        [provider_bar('2025-06-30T04:00:00+00:00', 95)],
+        [provider_bar('2025-07-03T04:00:00+00:00', 103)],
+    )
+    charts = ChartMarketDataService(tape_roots=(tmp_path,), massive_client=rest)
+    bars, _ = charts.daily_bars(
+        'AAPL', instant('2025-07-03T20:00:00+00:00'), history_days=10, backfill=True,
+    )
+
+    assert [(b.day, b.close) for b in bars] == [
+        (date(2025, 6, 30), Decimal(95)),
+        (date(2025, 7, 2), Decimal(100)),
+        (date(2025, 7, 3), Decimal(103)),
     ]
+    assert len(rest.paths) == 2
+    assert rest.paths[0].startswith('/v2/aggs/ticker/AAPL/range/1/day/2025-06-23/2025-07-01')
+    assert rest.paths[1].startswith('/v2/aggs/ticker/AAPL/range/1/day/2025-07-03/2025-07-03')
 
 
 @pytest.mark.parametrize(('frame', 'range_spec'), [
@@ -335,3 +398,37 @@ def test_intraday_cache_evicts_least_recently_used_entry():
     read('A1')
     assert len(rest.paths) == 130
     assert '/ticker/A1/' in rest.paths[-1]
+
+
+def test_daily_extension_maps_0200z_massive_bars_to_exact_session_date(tmp_path):
+    from gabfin.analysis.chart_market_data import ChartMarketDataService
+
+    # Local tape ends Friday 2026-12-04 (05:00Z); Massive returns 02:00Z bars starting Monday 2026-12-07.
+    store_daily(tmp_path, 'adjusted', [
+        ('2026-12-04T05:00:00+00:00', 690),
+    ])
+    rest = AggregateRest([
+        provider_bar('2026-12-07T02:00:00+00:00', 695),
+        provider_bar('2026-12-08T02:00:00+00:00', 698),
+        provider_bar('2026-12-09T02:00:00+00:00', 701),
+        provider_bar('2026-12-10T02:00:00+00:00', 704),
+        provider_bar('2026-12-11T02:00:00+00:00', 706),
+    ])
+    charts = ChartMarketDataService(tape_roots=(tmp_path,), massive_client=rest)
+    # Friday 2026-12-11 10:00 ET (15:00Z): Thursday 12-10 is finalized, Friday 12-11 is still open.
+    bars, sessions = charts.daily_bars('AAPL', instant('2026-12-11T15:00:00+00:00'))
+
+    assert [(b.day, b.close) for b in bars] == [
+        (date(2026, 12, 4), Decimal(690)),
+        (date(2026, 12, 7), Decimal(695)),
+        (date(2026, 12, 8), Decimal(698)),
+        (date(2026, 12, 9), Decimal(701)),
+        (date(2026, 12, 10), Decimal(704)),
+    ]
+    assert sessions == (
+        date(2026, 12, 4),
+        date(2026, 12, 7),
+        date(2026, 12, 8),
+        date(2026, 12, 9),
+        date(2026, 12, 10),
+    )

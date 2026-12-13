@@ -1,4 +1,6 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useTimezone } from '../../app/TimezoneContext';
+import { formatClock, formatTimestamp, timezoneLabels } from '../../shared/time/formatters';
 import {
   CandlestickSeries,
   ColorType,
@@ -11,9 +13,15 @@ import type { IChartApi, ISeriesApi, LineData, SeriesType, Time, UTCTimestamp } 
 import { useTheme } from '../../app/ThemeContext';
 import { useI18n } from '../../shared/i18n/I18nContext';
 import type { AiChartDrawing } from '../../shared/transport/chat';
-import { CloseIcon, CompressIcon, ExpandIcon, RefreshIcon, RulerIcon } from '../../shared/ui/Icons';
-import type { CustomPriceLine, TradePlanOverride } from '../cockpit/types';
+import { CloseIcon, CompressIcon, ExpandIcon, PencilIcon, RefreshIcon, RulerIcon, SunMoonIcon } from '../../shared/ui/Icons';
+import type { ChartDrawing, CustomPriceLine, TradePlanOverride } from '../cockpit/types';
+import { BomFinChartBadge } from './BomFinChartBadge';
 import { attachChartInteractions, MAX_CUSTOM_LINES, type ChartInteractionProps } from './chart-interactions';
+import ChartDrawingToolbar from './ChartDrawingToolbar';
+import { ChartDrawingsPrimitive } from './drawing-primitive';
+import DrawingStylePopover from './DrawingStylePopover';
+import type { DrawingToolMode } from './drawing-types';
+import SessionAxisOverlay, { SessionGuidePopover, SessionLegendBadge } from './SessionAxisOverlay';
 import {
   computeIndicatorBundle,
   DEFAULT_SELECTED_INDICATORS,
@@ -74,9 +82,6 @@ export const LENS_OPTIONS: ReadonlyArray<{ value: Lens; label: string; labelEn: 
   { value: 'none', label: '純淨 K 線', labelEn: 'Candlesticks only' },
 ];
 
-const EASTERN_CLOCK = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
 const EASTERN_PARTS = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York',
   year: 'numeric',
@@ -232,6 +237,7 @@ function lookupSeriesValue(
 }
 
 const EMPTY_LINES: CustomPriceLine[] = [];
+const EMPTY_DRAWINGS: ChartDrawing[] = [];
 const EMPTY_AI_DRAWINGS: readonly AiChartDrawing[] = [];
 const NO_LAYERS: OverlayLayerOptions = {
   ma: false, zones: false, patterns: false, rr: false, avwap: false, vpfr: false, flow: false, dtl: false,
@@ -399,6 +405,8 @@ export default function SwingChartCanvas({
   selectedIndicators = DEFAULT_SELECTED_INDICATORS,
   sessionMode = '23h',
   onSessionModeChange,
+  showSessionMarkers: controlledShowSessionMarkers,
+  onShowSessionMarkersChange,
   vpWindow = 60,
   onVpWindowChange,
   layers: controlledLayers,
@@ -409,6 +417,8 @@ export default function SwingChartCanvas({
   sizingHint = null,
   customLines: controlledLines,
   onCustomLinesChange,
+  drawings: controlledDrawings,
+  onDrawingsChange,
   newsHighlight,
   onDismissNewsHighlight,
   zenMode = false,
@@ -421,10 +431,27 @@ export default function SwingChartCanvas({
 }: SwingChartCanvasProps) {
   const { theme } = useTheme();
   const { msg, lang } = useI18n();
+  const { zone } = useTimezone();
   const [storedLayers, setStoredLayers] = useState<OverlayLayerOptions>(readStoredLayers);
   const [localPlans, setLocalPlans] = useState<Record<string, TradePlanOverride | null>>({});
   const [localLines, setLocalLines] = useState<Record<string, CustomPriceLine[]>>({});
-  const [hoverTime, setHoverTime] = useState<Time | null>(null);
+  const [localDrawings, setLocalDrawings] = useState<Record<string, ChartDrawing[]>>({});
+  const [localShowSessionMarkers, setLocalShowSessionMarkers] = useState(true);
+  const [drawingBarOpen, setDrawingBarOpen] = useState(false);
+  const [activeTool, setActiveTool] = useState<DrawingToolMode>('select');
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
+  const [magnetEnabled, setMagnetEnabled] = useState(true);
+  const [continuousEnabled, setContinuousEnabled] = useState(false);
+  const [drawingsHidden, setDrawingsHidden] = useState(false);
+  const undoStackRef = useRef<ChartDrawing[][]>([]);
+  const [undoDepth, setUndoDepth] = useState(0);
+  const [sessionGuideOpen, setSessionGuideOpen] = useState(false);
+  const [chartInstance, setChartInstance] = useState<IChartApi | null>(null);
+  const datasetKey = `${symbol.toUpperCase()}|${timeframe}|${sessionMode}|${lens}`;
+  const datasetKeyRef = useRef(datasetKey);
+  datasetKeyRef.current = datasetKey;
+  const [hoverState, setHoverState] = useState<{ datasetKey: string; time: Time } | null>(null);
+  const hoverTime = hoverState?.datasetKey === datasetKey ? hoverState.time : null;
   const [chartError, setChartError] = useState(false);
   const [rulerArmed, setRulerArmed] = useState(false);
   const [newsPosition, setNewsPosition] = useState<{
@@ -435,7 +462,14 @@ export default function SwingChartCanvas({
   const layers = lens === 'none' ? NO_LAYERS : effectiveLayers ?? selectedLayers;
   const plan = controlledPlan === undefined ? localPlans[symbol] ?? null : controlledPlan;
   const customLines = controlledLines ?? localLines[symbol] ?? EMPTY_LINES;
+  const drawings = controlledDrawings ?? localDrawings[symbol] ?? EMPTY_DRAWINGS;
+  const showSessionMarkers = controlledShowSessionMarkers ?? localShowSessionMarkers;
   const isIntraday = timeframe !== '1day' && timeframe !== '1week';
+  const sessionMarkersActive = isIntraday && sessionMode === '23h' && showSessionMarkers;
+  const selectedDrawing = useMemo(
+    () => drawings.find((item) => item.id === selectedDrawingId) ?? null,
+    [drawings, selectedDrawingId],
+  );
   const bars = useMemo(() => {
     const source: readonly ChartBar[] = isIntraday ? data?.intraday_candles ?? [] : data?.bars ?? [];
     return source.filter((bar) => [bar.open, bar.high, bar.low, bar.close].every((value) =>
@@ -448,11 +482,13 @@ export default function SwingChartCanvas({
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
   const primitiveRef = useRef<JLawOverlayPrimitive | null>(null);
+  const drawingPrimitiveRef = useRef<ChartDrawingsPrimitive | null>(null);
   const extraSeriesRef = useRef<ISeriesApi<SeriesType>[]>([]);
   const interactionsRef = useRef<ReturnType<typeof attachChartInteractions> | null>(null);
   const prevDatasetKeyRef = useRef<string | null>(null);
   const prevBarCountRef = useRef(0);
   const liveTailRef = useRef<{
+    datasetKey: string;
     timeKey: Time;
     timeSec: number | null;
     day: string;
@@ -463,13 +499,19 @@ export default function SwingChartCanvas({
     close: number;
     isNewBar: boolean;
   } | null>(null);
-  const [liveCandle, setLiveCandle] = useState<{ bar: ChartBar; isNewBar: boolean } | null>(null);
+  const [liveCandleState, setLiveCandleState] = useState<{
+    datasetKey: string;
+    bar: ChartBar;
+    isNewBar: boolean;
+  } | null>(null);
+  const liveCandle = liveCandleState?.datasetKey === datasetKey ? liveCandleState : null;
 
   const dailyReference = useMemo(() => {
     if (timeframe === '1day' || !dailyOverlayData) return null;
+    if (dailyOverlayData.symbol.toUpperCase() !== symbol.toUpperCase()) return null;
     if (data && dailyOverlayData.symbol.toUpperCase() !== data.symbol.toUpperCase()) return null;
     return dailyOverlayData;
-  }, [timeframe, dailyOverlayData, data]);
+  }, [timeframe, dailyOverlayData, symbol, data]);
 
   const intradayVwap = useMemo(() => {
     if (!isIntraday || !bars.length) return null;
@@ -776,15 +818,94 @@ export default function SwingChartCanvas({
     changePlan(next);
   });
 
+  function updateDrawings(next: ChartDrawing[]) {
+    if (controlledDrawings === undefined) setLocalDrawings((current) => ({ ...current, [symbol]: next }));
+    onDrawingsChange?.(next);
+  }
+
+  function recordDrawingUndo(snapshot: readonly ChartDrawing[]) {
+    const cloned = snapshot.map((item) => ({ ...item, points: item.points.map((pt) => ({ ...pt })) }));
+    undoStackRef.current = [...undoStackRef.current.slice(-29), cloned];
+    setUndoDepth(undoStackRef.current.length);
+  }
+
+  function handleUndoDrawing() {
+    if (!undoStackRef.current.length) return;
+    const previous = undoStackRef.current[undoStackRef.current.length - 1];
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    setUndoDepth(undoStackRef.current.length);
+    updateDrawings(previous);
+    setSelectedDrawingId(null);
+  }
+
   const getBarCount = useEffectEvent(() => bars.length);
+  const getBars = useEffectEvent(() => bars);
   const getCustomLines = useEffectEvent(() => customLines);
   const changeCustomLines = useEffectEvent((next: CustomPriceLine[]) => {
     if (controlledLines === undefined) setLocalLines((current) => ({ ...current, [symbol]: next }));
     onCustomLinesChange?.(next);
   });
+  const getDrawings = useEffectEvent(() => drawings);
+  const changeDrawingsFromInteraction = useEffectEvent((next: ChartDrawing[]) => {
+    updateDrawings(next);
+  });
+  const getDrawingTool = useEffectEvent(() => activeTool);
+  const changeDrawingTool = useEffectEvent((mode: DrawingToolMode) => {
+    setActiveTool(mode);
+  });
+  const getSelectedDrawingId = useEffectEvent(() => selectedDrawingId);
+  const changeSelectedDrawingId = useEffectEvent((id: string | null) => {
+    setSelectedDrawingId(id);
+  });
+  const getMagnetEnabled = useEffectEvent(() => magnetEnabled);
+  const getContinuousEnabled = useEffectEvent(() => continuousEnabled);
+  const getDrawingsHidden = useEffectEvent(() => drawingsHidden);
+  const pushDrawingUndoFromInteraction = useEffectEvent((snapshot: readonly ChartDrawing[]) => {
+    recordDrawingUndo(snapshot);
+  });
+  const undoDrawingFromInteraction = useEffectEvent(() => {
+    handleUndoDrawing();
+  });
 
-  // Create chart instance once per mount
   useEffect(() => {
+    setSelectedDrawingId(null);
+    undoStackRef.current = [];
+    setUndoDepth(0);
+    setActiveTool('select');
+    setSessionGuideOpen(false);
+  }, [symbol]);
+
+  function handleUpdateDrawing(
+    id: string,
+    patch: Partial<Pick<ChartDrawing, 'color' | 'width' | 'dash' | 'locked'>>,
+  ) {
+    recordDrawingUndo(drawings);
+    updateDrawings(drawings.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }
+
+  function handleDeleteDrawing(id: string) {
+    const target = drawings.find((item) => item.id === id);
+    if (!target || target.locked) return;
+    recordDrawingUndo(drawings);
+    updateDrawings(drawings.filter((item) => item.id !== id));
+    if (selectedDrawingId === id) setSelectedDrawingId(null);
+  }
+
+  function handleClearDrawings() {
+    if (!drawings.length) return;
+    recordDrawingUndo(drawings);
+    updateDrawings([]);
+    setSelectedDrawingId(null);
+  }
+
+  function handleToggleSessionMarkers() {
+    const next = !showSessionMarkers;
+    if (controlledShowSessionMarkers === undefined) setLocalShowSessionMarkers(next);
+    onShowSessionMarkersChange?.(next);
+  }
+
+  // Create chart instance once per mount before layout data-sync effects run
+  useLayoutEffect(() => {
     const node = containerRef.current;
     if (!node) return;
     const palette = SWING_CHART_PALETTES[theme];
@@ -796,7 +917,7 @@ export default function SwingChartCanvas({
         layout: {
           background: { type: ColorType.Solid, color: palette.background },
           textColor: palette.text,
-          attributionLogo: true,
+          attributionLogo: false,
         },
         grid: {
           vertLines: { color: palette.grid },
@@ -839,27 +960,51 @@ export default function SwingChartCanvas({
 
     const primitive = new JLawOverlayPrimitive(theme, DEFAULT_OVERLAY_OPTIONS, lang);
     candles.attachPrimitive(primitive);
+    const drawingPrimitive = new ChartDrawingsPrimitive(theme, lang);
+    candles.attachPrimitive(drawingPrimitive);
 
     chartRef.current = chart;
     candleSeriesRef.current = candles;
     volumeSeriesRef.current = volumes;
     primitiveRef.current = primitive;
+    drawingPrimitiveRef.current = drawingPrimitive;
+    setChartInstance(chart);
 
     const interactions = attachChartInteractions(node, chart, candles, {
       getBarCount,
+      getBars,
       getPlan: () => primitive.getPlan(),
       changePlan: changePlanFromDrag,
       setActiveLevel: (activeLevel) => primitive.setInteraction({ activeLevel }),
       getCustomLines,
       changeCustomLines,
+      getDrawings,
+      changeDrawings: changeDrawingsFromInteraction,
+      getDrawingTool,
+      setDrawingTool: changeDrawingTool,
+      getSelectedDrawingId,
+      setSelectedDrawingId: changeSelectedDrawingId,
+      getMagnetEnabled,
+      getContinuousEnabled,
+      getDrawingsHidden,
+      setDraftDrawing: (draft) => drawingPrimitive.setDraft(draft),
+      setSnapIndicator: (indicator) => drawingPrimitive.setSnapIndicator(indicator),
+      pushDrawingUndo: pushDrawingUndoFromInteraction,
+      undoDrawing: undoDrawingFromInteraction,
       setMeasurement: (measurement) => primitive.setInteraction({ measurement }),
       setRulerArmed,
     });
     interactionsRef.current = interactions;
 
-    const handleCrosshair = (event: { time?: Time }) => setHoverTime(event.time ?? null);
+    const handleCrosshair = (event: { time?: Time }) =>
+      setHoverState(
+        event.time !== undefined ? { datasetKey: datasetKeyRef.current, time: event.time } : null,
+      );
     chart.subscribeCrosshairMove(handleCrosshair);
-    const handleVisibleRange = () => primitive.notifyViewportChange();
+    const handleVisibleRange = () => {
+      primitive.notifyViewportChange();
+      drawingPrimitive.notifyViewportChange();
+    };
     chart.timeScale().subscribeVisibleLogicalRangeChange(handleVisibleRange);
 
     const observer = new ResizeObserver((entries) => {
@@ -867,6 +1012,7 @@ export default function SwingChartCanvas({
       if (rect && rect.width > 0 && rect.height > 0) {
         chart.resize(Math.floor(rect.width), Math.floor(rect.height));
         primitive.updateAllViews();
+        drawingPrimitive.updateAllViews();
       }
     });
     observer.observe(node);
@@ -882,6 +1028,8 @@ export default function SwingChartCanvas({
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
       primitiveRef.current = null;
+      drawingPrimitiveRef.current = null;
+      setChartInstance(null);
       extraSeriesRef.current = [];
     };
   }, []);
@@ -914,19 +1062,29 @@ export default function SwingChartCanvas({
     });
     volumes.applyOptions({ color: palette.volUp });
     primitive.setTheme(theme);
+    drawingPrimitiveRef.current?.setTheme(theme);
   }, [theme]);
 
-  // Push overlay toggles & position cost overlay to primitive
-  useEffect(() => {
+  // Push overlay toggles & position cost overlay to primitive synchronously before paint
+  useLayoutEffect(() => {
     const avwapActive = lens !== 'none' && (layers.avwap || selectedIndicators.includes('avwap'));
     primitiveRef.current?.setOverlayOptions({ ...layers, avwap: avwapActive });
   }, [layers, lens, selectedIndicators]);
 
-  useEffect(() => {
-    primitiveRef.current?.setLang(lang);
-  }, [lang]);
+  useLayoutEffect(() => {
+    primitiveRef.current?.setShowSessionMarkers(sessionMarkersActive);
+  }, [sessionMarkersActive]);
+
+  useLayoutEffect(() => {
+    drawingPrimitiveRef.current?.setDrawings(drawings, selectedDrawingId, drawingsHidden);
+  }, [drawings, selectedDrawingId, drawingsHidden]);
 
   useEffect(() => {
+    primitiveRef.current?.setLang(lang);
+    drawingPrimitiveRef.current?.setLang(lang);
+  }, [lang]);
+
+  useLayoutEffect(() => {
     primitiveRef.current?.setPosition(positionOverlay);
   }, [positionOverlay]);
 
@@ -934,17 +1092,24 @@ export default function SwingChartCanvas({
     chartRef.current?.applyOptions({
       timeScale: {
         timeVisible: isIntraday,
-        tickMarkFormatter: (time: Time) => typeof time === 'number'
-          ? EASTERN_CLOCK.format(time * 1000) : null,
+        tickMarkFormatter: (time: Time) => isIntraday && typeof time === 'number'
+          ? formatClock(time * 1000, zone) : null,
       },
       localization: {
         locale: lang === 'en' ? 'en-US' : 'zh-HK',
-        timeFormatter: (time: Time) => typeof time === 'number'
-          ? `${EASTERN_CLOCK.format(time * 1000)} ET`
-          : typeof time === 'string' ? time : `${time.year}-${String(time.month).padStart(2, '0')}-${String(time.day).padStart(2, '0')}`,
+        timeFormatter: (time: Time) => {
+          if (typeof time === 'number') {
+            const epochMs = time * 1000;
+            return isIntraday
+              ? `${formatClock(epochMs, zone)} ${timezoneLabels[zone]}`
+              : new Date(epochMs).toISOString().slice(0, 10);
+          }
+          if (typeof time === 'string') return time;
+          return `${time.year}-${String(time.month).padStart(2, '0')}-${String(time.day).padStart(2, '0')}`;
+        },
       },
     });
-  }, [isIntraday, lang]);
+  }, [isIntraday, lang, zone]);
 
   const registerScreenshot = useEffectEvent((capture: (() => string | null) | null) => {
     onRegisterScreenshot?.(capture);
@@ -987,7 +1152,7 @@ export default function SwingChartCanvas({
     return () => registerScreenshot(null);
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     primitiveRef.current?.setInteraction({
       planOverride: plan,
       sizing: sizingHint,
@@ -1030,14 +1195,14 @@ export default function SwingChartCanvas({
     };
   }, [newsHighlight, bars]);
 
-  // Keep candles and volume in sync with the source, independent of overlay switches.
-  useEffect(() => {
+  // Keep candles and volume in sync with the source synchronously before paint
+  // so zero-unmount symbol switches never flash the prior symbol's canvas frame.
+  useLayoutEffect(() => {
     const chart = chartRef.current;
     const candles = candleSeriesRef.current;
     const primitive = primitiveRef.current;
     if (!chart || !candles || !primitive) return;
 
-    const datasetKey = `${symbol.toUpperCase()}|${timeframe}|${sessionMode}|${lens}`;
     const isSilentRefresh =
       prevDatasetKeyRef.current === datasetKey && prevBarCountRef.current > 0 && bars.length > 0;
     const prevRange = isSilentRefresh ? chart.timeScale().getVisibleLogicalRange() : null;
@@ -1047,11 +1212,12 @@ export default function SwingChartCanvas({
       time: chartBarTime(bar),
       open: Number(bar.open), high: Number(bar.high), low: Number(bar.low), close: Number(bar.close),
     })));
-    setLiveCandle(null);
+    setLiveCandleState(null);
     const lastBar = bars.at(-1);
     if (lastBar) {
       const timeKey = chartBarTime(lastBar);
       liveTailRef.current = {
+        datasetKey,
         timeKey,
         timeSec: typeof timeKey === 'number' ? timeKey : null,
         day: tradingDay(lastBar),
@@ -1067,6 +1233,7 @@ export default function SwingChartCanvas({
     }
 
     primitive.setData(data, bars, dailyReference);
+    drawingPrimitiveRef.current?.setBars(bars);
 
     if (isSilentRefresh && prevRange) {
       if (barDelta > 0) {
@@ -1078,19 +1245,19 @@ export default function SwingChartCanvas({
         chart.timeScale().setVisibleLogicalRange(prevRange);
       }
     } else {
-      setHoverTime(null);
+      setHoverState(null);
       interactionsRef.current?.reset();
     }
     prevDatasetKeyRef.current = datasetKey;
     prevBarCountRef.current = bars.length;
-  }, [bars, data, dailyReference, symbol, timeframe, sessionMode, lens]);
+  }, [bars, data, dailyReference, datasetKey]);
 
   // Real-time live tick updates for ALL timeframes (5m, 15m, 1h, 4h, D, W, and More intraday)
   useEffect(() => {
     const candles = candleSeriesRef.current;
     const tail = liveTailRef.current;
     const lastBaseBar = bars.at(-1);
-    if (!candles || !tail || !lastBaseBar || !liveQuote) return;
+    if (!candles || !tail || tail.datasetKey !== datasetKey || !lastBaseBar || !liveQuote) return;
     const price = liveQuote.price;
     if (!Number.isFinite(price) || price <= 0) return;
 
@@ -1132,6 +1299,7 @@ export default function SwingChartCanvas({
         volume: isNew ? '0' : lastBaseBar.volume,
       };
       liveTailRef.current = {
+        datasetKey,
         timeKey: nextTime,
         timeSec: bucketSec,
         day: et.ymd,
@@ -1142,7 +1310,7 @@ export default function SwingChartCanvas({
         close: price,
         isNewBar: tail.isNewBar || isNew,
       };
-      setLiveCandle({ bar: nextBar, isNewBar: tail.isNewBar || isNew });
+      setLiveCandleState({ datasetKey, bar: nextBar, isNewBar: tail.isNewBar || isNew });
       primitiveRef.current?.updateAllViews();
       return;
     }
@@ -1166,6 +1334,7 @@ export default function SwingChartCanvas({
         volume: isNew ? null : lastBaseBar.volume,
       };
       liveTailRef.current = {
+        datasetKey,
         timeKey: et.ymd,
         timeSec: null,
         day: et.ymd,
@@ -1176,7 +1345,7 @@ export default function SwingChartCanvas({
         close: price,
         isNewBar: tail.isNewBar || isNew,
       };
-      setLiveCandle({ bar: nextBar, isNewBar: tail.isNewBar || isNew });
+      setLiveCandleState({ datasetKey, bar: nextBar, isNewBar: tail.isNewBar || isNew });
       primitiveRef.current?.updateAllViews();
       return;
     }
@@ -1216,6 +1385,7 @@ export default function SwingChartCanvas({
             volume: lastBaseBar.volume,
           };
       liveTailRef.current = {
+        datasetKey,
         timeKey,
         timeSec: null,
         day: timeKey,
@@ -1226,12 +1396,12 @@ export default function SwingChartCanvas({
         close: price,
         isNewBar: tail.isNewBar || isNew,
       };
-      setLiveCandle({ bar: nextBar, isNewBar: tail.isNewBar || isNew });
+      setLiveCandleState({ datasetKey, bar: nextBar, isNewBar: tail.isNewBar || isNew });
       primitiveRef.current?.updateAllViews();
     }
-  }, [liveQuote, bars, isIntraday, timeframe, sessionMode]);
+  }, [liveQuote, bars, isIntraday, timeframe, sessionMode, datasetKey]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const volumes = volumeSeriesRef.current;
     if (!volumes) return;
     const palette = SWING_CHART_PALETTES[theme];
@@ -1250,7 +1420,7 @@ export default function SwingChartCanvas({
     }));
   }, [bars, theme]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
     const palette = SWING_CHART_PALETTES[theme];
@@ -1731,8 +1901,8 @@ export default function SwingChartCanvas({
 
   const frameLabel = timeframe === '1week' ? msg('週', 'W') :
     timeframe === '1day' ? msg('日', 'D') : timeframe.replace('min', 'm').replace('hour', 'H');
-  const legendTime = legendBar && 'et_time' in legendBar.bar
-    ? `${legendBar.bar.et_date} ${legendBar.bar.et_time} ET`
+  const legendTime = legendBar && isIntraday && 'time' in legendBar.bar
+    ? formatTimestamp(legendBar.bar.time * 1000, zone)
     : legendBar?.bar.day;
   const rulerLabel = msg('測量尺', 'Ruler');
   const zenLabel = zenMode ? msg('離開專注模式', 'Exit Zen mode') : msg('專注模式', 'Zen mode');
@@ -1751,6 +1921,7 @@ export default function SwingChartCanvas({
       data-sizing-shares={sizingHint ? String(sizingHint.shares) : ''}
       data-sizing-max-loss={sizingHint ? String(sizingHint.maxLossUsd) : ''}
       data-ai-drawings-count={String(aiDrawings.length)}
+      data-drawings-count={String(drawings.length)}
     >
       <div className="swing-controls-bar">
         <div className="swing-controls-left">
@@ -1782,17 +1953,45 @@ export default function SwingChartCanvas({
             </span>
           )}
           {isIntraday ? (
-            <button
-              type="button"
-              className="layer-pill"
-              data-testid="chart-session-toggle"
-              aria-label={msg('交易時段', 'Trading session')}
-              title={msg('切換 23 小時／常規交易時段', 'Switch between 23-hour and regular trading sessions')}
-              disabled={!onSessionModeChange}
-              onClick={() => onSessionModeChange?.(sessionMode === '23h' ? 'rth' : '23h')}
-            >
-              {sessionMode === '23h' ? '23H' : 'RTH'}
-            </button>
+            <>
+              <button
+                type="button"
+                className={`layer-pill ${sessionMode === '23h' ? 'active' : ''}`}
+                data-testid="chart-session-toggle"
+                aria-label={msg('交易時段', 'Trading session')}
+                title={msg('切換 23 小時／常規交易時段', 'Switch between 23-hour and regular trading sessions')}
+                disabled={!onSessionModeChange}
+                onClick={() => onSessionModeChange?.(sessionMode === '23h' ? 'rth' : '23h')}
+              >
+                {sessionMode === '23h' ? '23H' : 'RTH'}
+              </button>
+              {sessionMode === '23h' && (
+                <>
+                  <button
+                    type="button"
+                    className={`layer-pill ${showSessionMarkers ? 'active' : ''}`}
+                    aria-pressed={showSessionMarkers}
+                    data-testid="chart-session-markers-toggle"
+                    title={msg('顯示或隱藏盤前／盤後／夜盤太陽月亮標示', 'Toggle pre-market, after-hours, and overnight sun/moon markers')}
+                    onClick={handleToggleSessionMarkers}
+                  >
+                    <SunMoonIcon width={13} height={13} />
+                    {msg('時段標示', 'Sessions')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`layer-pill session-guide-trigger ${sessionGuideOpen ? 'active' : ''}`}
+                    aria-expanded={sessionGuideOpen}
+                    aria-label={msg('時段圖示說明', 'Session icon legend')}
+                    data-testid="chart-session-guide-btn"
+                    title={msg('查看盤前／盤後／夜盤時段說明', 'View pre-market, after-hours, and overnight guide')}
+                    onClick={() => setSessionGuideOpen((open) => !open)}
+                  >
+                    ?
+                  </button>
+                </>
+              )}
+            </>
           ) : (
             <button
               type="button"
@@ -1806,6 +2005,28 @@ export default function SwingChartCanvas({
               VP {vpWindow}D
             </button>
           )}
+          <button
+            type="button"
+            className={`chart-draw-toggle-btn ${drawingBarOpen ? 'active' : ''}`}
+            aria-expanded={drawingBarOpen}
+            data-testid="chart-drawing-toggle"
+            title={msg('展開或收合畫圖工具列（平時收合零佔位）', 'Toggle chart drawing toolbar')}
+            onClick={() => {
+              setDrawingBarOpen((prev) => {
+                const next = !prev;
+                if (!next) setActiveTool('select');
+                return next;
+              });
+            }}
+          >
+            <PencilIcon width={13} height={13} />
+            {msg('畫圖', 'Draw')}
+            {drawings.length > 0 && (
+              <span className="chart-draw-count-chip" data-testid="chart-drawing-count">
+                {drawings.length}
+              </span>
+            )}
+          </button>
           {plan?.customized && (
             <button type="button" className="text-button" data-testid="chart-reset-plan-btn" onClick={() => {
               interactionsRef.current?.clear();
@@ -1877,6 +2098,25 @@ export default function SwingChartCanvas({
         </div>
       </div>
 
+      <ChartDrawingToolbar
+        open={drawingBarOpen}
+        activeTool={activeTool}
+        onSelectTool={(mode) => {
+          setActiveTool(mode);
+          if (mode !== 'select') setSelectedDrawingId(null);
+        }}
+        magnetEnabled={magnetEnabled}
+        onToggleMagnet={() => setMagnetEnabled((prev) => !prev)}
+        continuousEnabled={continuousEnabled}
+        onToggleContinuous={() => setContinuousEnabled((prev) => !prev)}
+        drawingsHidden={drawingsHidden}
+        onToggleHidden={() => setDrawingsHidden((prev) => !prev)}
+        canUndo={undoDepth > 0}
+        onUndo={handleUndoDrawing}
+        drawingCount={drawings.length}
+        onClearAll={handleClearDrawings}
+      />
+
       <div className="swing-layer-pills" role="group" aria-label={msg('波段圖層開關', 'Chart layers')}>
         {LAYER_DEFS.map((def) => {
           const active = selectedLayers[def.key];
@@ -1913,6 +2153,9 @@ export default function SwingChartCanvas({
               </>
             )}
           </span>
+          {isIntraday && 'session_tag' in legendBar.bar && (
+            <SessionLegendBadge session={legendBar.bar.session_tag} />
+          )}
           <span>
             O <b>{formatNum(legendBar.bar.open)}</b>
           </span>
@@ -1979,62 +2222,81 @@ export default function SwingChartCanvas({
         </ul>
       )}
 
-      <div
-        className="swing-candle-canvas"
-        ref={containerRef}
-        data-testid="swing-candle-canvas"
-        style={{ position: 'relative', touchAction: 'pan-y' }}
-      >
-        {newsHighlight && newsPosition && bars.length > 0 && (
-          <div style={{
-            position: 'absolute', inset: '0 auto auto 0', width: newsPosition.width,
-            height: newsPosition.height, overflow: 'hidden', pointerEvents: 'none', zIndex: 5,
-          }}>
-            {newsPosition.x >= 0 && newsPosition.x < newsPosition.width && (
-              <div aria-hidden="true" style={{
-                position: 'absolute', top: 0, bottom: 0, left: newsPosition.x,
-                width: Math.max(6, Math.min(26, newsPosition.spacing)), transform: 'translateX(-50%)',
-                backgroundColor: SWING_CHART_PALETTES[theme].blueGlow,
-              }} />
-            )}
-            {newsToastWidth > 0 && (
-              <div
-                className="notice"
-                role="status"
-                data-testid="chart-news-highlight"
-                style={{
-                  position: 'absolute', top: 8,
-                  left: Math.max(8, Math.min(newsPosition.width - newsToastWidth - 8, newsPosition.x + 6)),
-                  width: newsToastWidth, maxHeight: Math.max(0, newsPosition.height - 16),
-                  backgroundColor: SWING_CHART_PALETTES[theme].badgeBg,
-                  display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px',
-                  overflow: 'hidden', boxSizing: 'border-box',
-                }}
-              >
-                <span title={newsHighlight.title} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                  {newsHighlight.day} · {newsHighlight.title}
-                  {newsOutOfRange && (
-                    <span className="muted-copy" data-testid="chart-news-out-of-range">
-                      {msg(' · 超出視窗已對齊最近 K 線', ' · Outside window, aligned to nearest bar')}
-                    </span>
+      <div className="swing-chart-stage">
+        <div
+          className="swing-candle-canvas"
+          ref={containerRef}
+          data-testid="swing-candle-canvas"
+          style={{ position: 'relative', touchAction: 'pan-y' }}
+        >
+          <DrawingStylePopover
+            drawing={selectedDrawing}
+            hidden={drawingsHidden}
+            onUpdate={handleUpdateDrawing}
+            onDelete={handleDeleteDrawing}
+          />
+          <SessionGuidePopover
+            open={sessionGuideOpen && isIntraday && sessionMode === '23h'}
+            onClose={() => setSessionGuideOpen(false)}
+          />
+          {newsHighlight && newsPosition && bars.length > 0 && (
+            <div style={{
+              position: 'absolute', inset: '0 auto auto 0', width: newsPosition.width,
+              height: newsPosition.height, overflow: 'hidden', pointerEvents: 'none', zIndex: 5,
+            }}>
+              {newsPosition.x >= 0 && newsPosition.x < newsPosition.width && (
+                <div aria-hidden="true" style={{
+                  position: 'absolute', top: 0, bottom: 0, left: newsPosition.x,
+                  width: Math.max(6, Math.min(26, newsPosition.spacing)), transform: 'translateX(-50%)',
+                  backgroundColor: SWING_CHART_PALETTES[theme].blueGlow,
+                }} />
+              )}
+              {newsToastWidth > 0 && (
+                <div
+                  className="notice"
+                  role="status"
+                  data-testid="chart-news-highlight"
+                  style={{
+                    position: 'absolute', top: 8,
+                    left: Math.max(8, Math.min(newsPosition.width - newsToastWidth - 8, newsPosition.x + 6)),
+                    width: newsToastWidth, maxHeight: Math.max(0, newsPosition.height - 16),
+                    backgroundColor: SWING_CHART_PALETTES[theme].badgeBg,
+                    display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px',
+                    overflow: 'hidden', boxSizing: 'border-box',
+                  }}
+                >
+                  <span title={newsHighlight.title} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                    {newsHighlight.day} · {newsHighlight.title}
+                    {newsOutOfRange && (
+                      <span className="muted-copy" data-testid="chart-news-out-of-range">
+                        {msg(' · 超出視窗已對齊最近 K 線', ' · Outside window, aligned to nearest bar')}
+                      </span>
+                    )}
+                  </span>
+                  {onDismissNewsHighlight && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      data-testid="chart-news-dismiss"
+                      style={{ pointerEvents: 'auto' }}
+                      aria-label={msg('關閉新聞標記', 'Dismiss news highlight')}
+                      onClick={onDismissNewsHighlight}
+                    >
+                      <CloseIcon />
+                    </button>
                   )}
-                </span>
-                {onDismissNewsHighlight && (
-                  <button
-                    type="button"
-                    className="text-button"
-                    data-testid="chart-news-dismiss"
-                    style={{ pointerEvents: 'auto' }}
-                    aria-label={msg('關閉新聞標記', 'Dismiss news highlight')}
-                    onClick={onDismissNewsHighlight}
-                  >
-                    <CloseIcon />
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+                </div>
+              )}
+            </div>
+          )}
+          <BomFinChartBadge />
+        </div>
+        <SessionAxisOverlay
+          chart={chartInstance}
+          bars={bars}
+          visible={sessionMarkersActive}
+          onAnyOpen={() => setSessionGuideOpen(false)}
+        />
       </div>
 
       {!loading && !error && bars.length === 0 && (
@@ -2046,15 +2308,7 @@ export default function SwingChartCanvas({
       )}
 
       <p className="chart-attribution tiny">
-        {msg('圖表：', 'Chart: ')}
-        <a
-          href="https://www.tradingview.com/"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          TradingView Lightweight Charts™
-        </a>{' '}
-        · Apache 2.0 · {msg('僅供研究標註，不具下單權限', 'Research annotations only · No order authority')}
+        {msg('BomFin 研究圖表 · 僅供研究標註，不具下單權限', 'BomFin Research Chart · Research annotations only · No order authority')}
       </p>
     </section>
   );

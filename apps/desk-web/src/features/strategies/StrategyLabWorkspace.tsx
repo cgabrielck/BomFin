@@ -26,6 +26,8 @@ import {
   type StrategyScanResponse,
 } from '../../shared/transport/strategies';
 import { CompressIcon, ExpandIcon, RefreshIcon, SearchIcon } from '../../shared/ui/Icons';
+import { StrategyStudio } from './StrategyStudio';
+import { canCloneStrategy, cloneStrategy, initialSource } from './studioDraft';
 
 type RiskFilter = 'all' | 'growth_swing' | 'defensive';
 type SectionView = 'all' | 'scoreboard' | 'scan' | 'playbooks';
@@ -385,6 +387,8 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
 
   const [sectionView, setSectionView] = useState<SectionView>('all');
   const [riskFilter, setRiskFilter] = useState<RiskFilter>('all');
+  const [studioSource, setStudioSource] = useState(initialSource);
+  const [cloneLabel, setCloneLabel] = useState('');
 
   // Section A: Catalog, preferences & expanded report
   const [catalog, setCatalog] = useState<StrategyCatalogResponse | null>(null);
@@ -698,6 +702,9 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
         </div>
       )}
 
+      <StrategyStudio key={String(paired)} paired={paired} source={studioSource} cloneLabel={cloneLabel}
+        onChange={(source) => { setStudioSource(source); setCloneLabel(''); }} />
+
       <div
         className="filters strategy-section-tabs"
         role="tablist"
@@ -854,6 +861,15 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
                                   : msg('進取波段', 'Growth Swing')}
                               </span>
                             </button>
+                            {canCloneStrategy(item.strategy_id) && <button type="button" className="studio-button"
+                              data-testid={'studio-clone-' + item.strategy_id}
+                              onClick={() => {
+                                setStudioSource(cloneStrategy(item.strategy_id));
+                                setCloneLabel(localized.name);
+                                document.getElementById('studio-title')?.focus();
+                              }}>
+                              {msg('以此為藍本自訂', 'Clone Built-in Strategy')}
+                            </button>}
                           </td>
                           <td className={signedTone(continuous?.net_return)}>
                             {formatPercent(continuous?.net_return, true)}

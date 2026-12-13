@@ -3,6 +3,40 @@ import { test, expect } from './fixtures/secure-market';
 
 test.use({ barsEnabled: true, ignoreHTTPSErrors: true, trace: 'off' });
 
+test('Strategy Studio clones a built-in and keeps visual rules, YAML, and translation in sync', async ({ page }) => {
+  await page.goto('/#strategies');
+  const studio = page.getByTestId('strategy-studio');
+  await expect(studio).toBeVisible();
+  await expect(studio.locator('[data-studio-module]')).toHaveCount(7);
+  await expect(studio.getByTestId('studio-indicator-category')).toHaveCount(5);
+  await studio.getByText('動能與震盪', { exact: true }).click();
+  for (const id of ['rsi14', 'stoch_k', 'roc']) await studio.getByTestId(`studio-indicator-${id}`).check();
+  await expect(studio.getByTestId('studio-collinearity')).toBeVisible();
+  await studio.getByTestId('studio-indicator-roc').uncheck();
+  await expect(studio.getByTestId('studio-collinearity')).toHaveCount(0);
+
+  await page.getByTestId('studio-clone-rsi2_trend_pullback').click();
+  await expect(studio.getByLabel('策略代碼')).toHaveValue('custom_rsi2_trend_pullback');
+  const entry = studio.getByTestId('studio-rules-entry');
+  await entry.getByLabel('視窗持續條件').first().selectOption('at_least');
+  await entry.getByLabel('回看偏移').first().fill('1');
+  await entry.getByLabel('右側倍數').first().fill('1.05');
+  await expect(studio.getByTestId('studio-translation')).toContainText('過去 3 個交易日中至少 2 日符合');
+  await studio.getByRole('button', { name: '進階 YAML' }).click();
+  const yaml = studio.getByTestId('studio-yaml');
+  await expect(yaml).toHaveValue(/at_least\(rsi2\[1\] <= 10 \* 1\.05, 2, 3\)/);
+  const draft = `strategy_id: from_yaml\nguards: ["close > sma200"]\nentry: ["consecutive(close > high[1], 2)"]\nranking: {"by": "volume_ratio_50"}\nstop: {"atr_multiple": 2.75}\nexits: {"any": ["close < ema10"], "max_holding_bars": 19}`;
+  await yaml.fill(draft);
+  await studio.getByRole('button', { name: '視覺編輯' }).click();
+  await expect(studio.getByLabel('策略代碼')).toHaveValue('from_yaml');
+  await expect(studio.getByLabel('硬停損 ATR 倍數')).toHaveValue('2.75');
+  await expect(studio.getByLabel('最大持有天數')).toHaveValue('19');
+  await expect(entry.getByLabel('右側回看偏移')).toHaveValue('1');
+  await page.getByRole('button', { name: /切換介面語言/ }).click();
+  await expect(studio.getByTestId('studio-translation')).toContainText('For 2 consecutive sessions');
+  await expect(studio.getByRole('button', { name: 'Run backtest' })).toBeDisabled();
+});
+
 async function login(
   page: Page,
   market: { origin: string; command: (action: string) => Promise<Record<string, unknown>> },
@@ -18,6 +52,72 @@ async function login(
   await page.getByRole('button', { name: '配對登入', exact: true }).click();
   await expect(page.getByRole('button', { name: '登出', exact: true })).toBeVisible();
 }
+
+test('Strategy Studio polls and cancels research jobs and displays completed audit evidence', async ({ page, market }) => {
+  const runningId = '11111111-1111-4111-8111-111111111111';
+  const completedId = '22222222-2222-4222-8222-222222222222';
+  const saved = {
+    job_id: completedId, strategy_version_id: 'saved-v1', status: 'completed', progress_pct: 100, audit_passed: true,
+  };
+  const audit = {
+    passed: true,
+    holdout: { view_count: 2, holdout_overused: false },
+    trade_gate: { independent_closed_trades: 45, minimum_trades: 40, passed: true,
+      filter_attribution: [{ rule_path: 'entry[0]', failed_candidates: 7, evaluated_candidates: 12 }] },
+    outliers: { concentration_code: 'PASS', top_profit_share: '0.35',
+      stresses: [{ removal_pct: 10, passed: true }, { removal_pct: 20, passed: true }] },
+    plateau: { code: 'PASS' }, prefix: { passed: true, checked_cutpoints: 20 }, warmup: { passed: true },
+  };
+  let submitted: { source: string; eval_end: string; indicator_names: string[] } | undefined;
+  let canceled = false;
+  let polls = 0;
+  const postHeaders: string[] = [];
+  let validatedSource: string | undefined;
+  await page.route('**/v1/backtests/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const post = request.method() === 'POST';
+    if (post) postHeaders.push(request.headers()['x-csrf-token']);
+    if (path.endsWith('/validate-dsl')) {
+      validatedSource = request.postDataJSON().source;
+      return route.fulfill({ json: { valid: true, translation_lines: ['伺服器已驗證選股規則'],
+        filter_attribution: [{ rule_path: 'entry[0]', failed_candidates: null, evaluated_candidates: null }] } });
+    }
+    if (path.endsWith('/audited-strategies')) return route.fulfill({ json: { strategies: [saved] } });
+    if (path.endsWith('/indicators')) return route.continue();
+    if (path.endsWith('/jobs') && !post) return route.fulfill({ json: { jobs: [saved] } });
+    if (path.endsWith('/jobs')) submitted = request.postDataJSON();
+    else if (path.endsWith('/cancel')) canceled = true;
+    else if (path.endsWith(completedId)) return route.fulfill({ json: { ...saved, audit, source: validatedSource } });
+    else if (path.endsWith(runningId)) polls++;
+    const status = canceled ? 'canceled' : polls ? 'running' : 'queued';
+    return route.fulfill({ json: { job_id: runningId, strategy_version_id: 'run-v1', status,
+      progress_pct: polls ? 42 : 0, source: submitted?.source } });
+  });
+  await login(page, market, '#strategies');
+  const studio = page.getByTestId('strategy-studio');
+  await expect(studio.getByTestId('studio-translation')).toContainText('伺服器已驗證選股規則');
+  const stop = studio.getByLabel('硬停損 ATR 倍數');
+  await stop.fill('5.1');
+  await expect(studio.getByRole('button', { name: '執行回測' })).toBeDisabled();
+  await expect(studio.getByTestId('studio-translation')).toContainText('0.5 至 5 倍');
+  await stop.fill('2');
+  await studio.getByRole('button', { name: '執行回測' }).click();
+  await expect(studio.getByRole('progressbar')).toHaveAttribute('value', '42');
+  expect(submitted?.source).toContain('atr_multiple');
+  expect(submitted?.eval_end).toBe('2025-11-18');
+  await studio.getByRole('button', { name: '取消回測' }).click();
+  await expect(studio.getByTestId('studio-job-progress')).toContainText('已取消');
+  await studio.getByRole('list', { name: '工作紀錄' }).getByRole('button', { name: /saved-v1/ }).click();
+  const report = studio.getByTestId('studio-audit');
+  await expect(report.getByTestId('studio-holdout-views')).toContainText('2');
+  await expect(report).toContainText('45 / 40');
+  await expect(report).toContainText('20');
+  await expect(studio.getByTestId('studio-filter-counts')).toContainText('7 / 12');
+  await expect(studio.locator('[aria-current="step"]')).toHaveText('審計通過');
+  expect(postHeaders.length).toBeGreaterThanOrEqual(3);
+  expect(postHeaders.every(Boolean)).toBe(true);
+});
 
 function mockCatalogPayload() {
   const period = {
@@ -747,8 +847,10 @@ test('ChatDrawer playbook lens selector sends playbook_lens when non-standard an
   expect(postedBodies[1]).toEqual({ message: '標準查詢 AAPL', language: 'zh-TW' });
   expect('playbook_lens' in postedBodies[1]).toBe(false);
 
-  // Escape still closes drawer
+  // Escape keeps pinned assistant open; Close button hides it
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('complementary', { name: '聊天助手' })).toBeVisible();
+  await page.getByRole('button', { name: '關閉聊天', exact: true }).click();
   await expect(page.getByRole('complementary', { name: '聊天助手' })).toBeHidden();
 });
 
@@ -791,7 +893,7 @@ test('Strategy Lab meets 1440x900 (Dark & Light) and 390x844 layout, >=12px font
       const computed = Array.from(document.querySelectorAll('*')).flatMap((element) =>
         ['', '::before', '::after'].flatMap((pseudo) => {
           const style = getComputedStyle(element, pseudo || null);
-          return Array.from(style)
+          return ['background-image', 'border-image-source', 'mask-image', 'list-style-image', 'content']
             .map((property) => style.getPropertyValue(property))
             .filter((value) => pattern.test(value));
         }),
@@ -822,5 +924,16 @@ test('Strategy Lab meets 1440x900 (Dark & Light) and 390x844 layout, >=12px font
   // 390x844 Mobile
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByTestId('nav-strategies')).toBeVisible();
-  await checkLayoutInvariants('390x844 mobile');
+  const studio = page.getByTestId('strategy-studio');
+  for (const override of await studio.locator('[data-studio-module="override"] summary').all()) await override.click();
+  for (const enable of await studio.getByRole('checkbox', { name: '覆寫此策略設定' }).all()) await enable.check();
+  await studio.getByText('趨勢與均線', { exact: true }).click();
+  await expect(studio).toHaveCSS('font-variant-numeric', 'tabular-nums');
+  const studioFonts = await studio.evaluate((root) => [...root.querySelectorAll('button, input, select, summary')]
+    .filter((element) => element.getClientRects().length)
+    .map((element) => Number.parseFloat(getComputedStyle(element).fontSize)));
+  expect(Math.min(...studioFonts)).toBeGreaterThanOrEqual(12);
+  await checkLayoutInvariants('390x844 light');
+  await page.getByRole('button', { name: '切換淺色／深色主題' }).click();
+  await checkLayoutInvariants('390x844 dark');
 });

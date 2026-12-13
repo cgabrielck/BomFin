@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTheme } from '../../app/ThemeContext';
 import type { Bar } from '../../shared/contracts/generated';
 import { useI18n } from '../../shared/i18n/I18nContext';
+import { BomFinChartBadge } from './BomFinChartBadge';
 import { createChartPort } from './chart-port';
 import type { ChartPort } from './chart-port';
 import type { ChartScope } from './bar-series';
@@ -162,7 +163,10 @@ export default function ChartCanvas({
           {latest.revision}
         </p>
       )}
-      <div className="candle-canvas" ref={container} />
+      <div className="candle-canvas-wrap">
+        <div className="candle-canvas" ref={container} />
+        <BomFinChartBadge />
+      </div>
       {indicatorErrorKey !== 'none' && (
         <p role="status" className="tiny" data-testid="indicator-draw-error">
           {msg(

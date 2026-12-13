@@ -25,12 +25,13 @@ import asyncio
 from collections.abc import Mapping
 from copy import deepcopy
 import json
+import re
 import sqlite3
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from gabfin.api.auth import read_origin, validate_request
 from gabfin.api.capabilities import authorize, require_scope
@@ -62,6 +63,7 @@ class ResearchJobRequest(BaseModel):
     instrument_id: UUID
     role: str | None = None
     language: Literal['zh-TW', 'en'] | None = None
+    model: str | None = Field(None, min_length=1, max_length=64)
 
 
 class _TranslateJobRequest(BaseModel):
@@ -130,12 +132,16 @@ def research_router(store, *, allowed_origin, jobs):
         """
         principal(request)
         service = getattr(jobs, 'service', None)
+        available_models = list(getattr(jobs, 'available_models', ()) or ())
+        default_model = getattr(jobs, 'default_model', None)
         return {
             'configured': jobs.configured,
             'reason': jobs.reason,
             'translation_supported': bool(
                 jobs.configured and getattr(service, 'model', None) is not None
             ),
+            'available_models': available_models,
+            'default_model': default_model,
         }
 
     @router.post('/v1/research/jobs', status_code=202)
@@ -158,16 +164,25 @@ def research_router(store, *, allowed_origin, jobs):
             raise HTTPException(422, 'Invalid research job request') from None
         if payload.role is not None and payload.role not in ROLES:
             raise HTTPException(422, 'Invalid research job request')
+        if payload.model is not None:
+            allowed_models = tuple(getattr(jobs, 'available_models', ()) or ())
+            if not allowed_models or payload.model not in allowed_models:
+                raise HTTPException(422, 'Invalid research job request')
         instrument_id = str(payload.instrument_id)
         if instrument_id not in jobs.instrument_ids:
             raise HTTPException(404, 'Instrument not found')
+        enqueue_kwargs: dict[str, Any] = {
+            'owner': str(user.actor_id),
+            'instrument_id': payload.instrument_id,
+            'role': payload.role,
+            'origin': DEFAULT_JOB_ORIGIN,
+            'triggered_by': str(user.actor_id),
+            'language': payload.language,
+        }
+        if payload.model is not None:
+            enqueue_kwargs['model'] = payload.model
         try:
-            job_id = jobs.enqueue(owner=str(user.actor_id),
-                                  instrument_id=payload.instrument_id,
-                                  role=payload.role,
-                                  origin=DEFAULT_JOB_ORIGIN,
-                                  triggered_by=str(user.actor_id),
-                                  language=payload.language)
+            job_id = jobs.enqueue(**enqueue_kwargs)
         except JobQueueFull:
             raise HTTPException(503, 'Research capacity reached') from None
         except JobError:
@@ -180,6 +195,7 @@ def research_router(store, *, allowed_origin, jobs):
             'instrument_id': instrument_id,
             'role': payload.role,
             'language': payload.language,
+            'model': payload.model,
             'origin': DEFAULT_JOB_ORIGIN,
             'result': None,
             'reason': None,
@@ -262,33 +278,17 @@ def research_router(store, *, allowed_origin, jobs):
         if record.get('status') != 'completed' or not isinstance(result, Mapping) or not result:
             raise HTTPException(409, 'Research job not completed')
 
-        try:
-            cached = await asyncio.to_thread(jobs.get_translation, job_id, payload.target_lang)
-        except (JobError, sqlite3.Error):
-            raise HTTPException(503, 'translation_unavailable') from None
-        if cached is not None:
-            return {
-                'job_id': job_id,
-                'target_lang': payload.target_lang,
-                'result': cached,
-                'cached': True,
-            }
-
-        translated = await _translate_report_result(
+        translated, was_cached = await ensure_job_translation(
             jobs=jobs,
             job_id=job_id,
             result=result,
             target_lang=payload.target_lang,
         )
-        try:
-            await asyncio.to_thread(jobs.save_translation, job_id, payload.target_lang, translated)
-        except (JobError, sqlite3.Error):
-            raise HTTPException(503, 'translation_unavailable') from None
         return {
             'job_id': job_id,
             'target_lang': payload.target_lang,
             'result': translated,
-            'cached': False,
+            'cached': was_cached,
         }
 
     return router
@@ -331,6 +331,7 @@ def _public(record, jobs=None, *, include_result: bool = True) -> dict:
         'instrument_id': record['instrument_id'],
         'role': record.get('role'),
         'language': record.get('language'),
+        'model': record.get('model'),
         'snapshot_id': snapshot_id,
         # Where the job was asked for: `manual` for the research
         # centre and `chat` for the application assistant. The browser
@@ -383,9 +384,75 @@ async def _json_body(request: Request) -> dict:
     return parsed
 
 
-_PROSE_STR_FIELDS = ('verdict_summary', 'horizon', 'invalidation')
-_PROSE_LIST_STR_FIELDS = ('missing_data', 'gap_disclosures')
+_PROSE_STR_FIELDS = (
+    'one_line_verdict', 'verdict_summary', 'horizon', 'invalidation',
+    'bull_case', 'bear_case', 'conflict_resolution',
+)
+_PROSE_MAYBE_TEXT_FIELDS = ('risk_reward', 'chase_forbidden_above')
+_PROSE_LIST_STR_FIELDS = ('missing_data', 'gap_disclosures', 'downgrade_reasons')
 _PROSE_ENTRY_FIELDS = ('findings', 'counter_evidence')
+_PROSE_OBJECT_STR_FIELDS = {
+    'key_levels': ('rationale', 'evidence_label'),
+    'scenarios': ('trigger', 'outcome', 'evidence_label', 'risk_reward'),
+}
+_PROSE_SINGLE_OBJ_FIELDS = {
+    'sizing_guidance': ('rationale', 'est_shares_range'),
+    'sizing': ('rationale', 'est_shares_range'),
+}
+_MAYBE_TEXT_SUBKEYS = frozenset({'risk_reward', 'est_shares_range'})
+_LETTER_OR_CJK_RE = re.compile(r'[A-Za-z\u4e00-\u9fff]')
+_CJK_RE = re.compile(r'[\u4e00-\u9fff]')
+_INFLIGHT_TRANSLATIONS: dict[tuple[int, str, str], asyncio.Task[dict[str, Any]]] = {}
+
+
+def _has_letters_or_cjk(value: Any) -> bool:
+    return isinstance(value, str) and bool(_LETTER_OR_CJK_RE.search(value))
+
+
+def _sync_decision_packet_from_synthesis(merged: dict[str, Any], *, target_lang: str | None = None) -> dict[str, Any]:
+    """Keep machine-readable decision_packet prose aligned with translated synthesis."""
+    synthesis = merged.get('synthesis')
+    packet = merged.get('decision_packet')
+    if isinstance(synthesis, Mapping) and isinstance(packet, dict):
+        for key in (
+            'one_line_verdict', 'downgrade_reasons', 'key_levels', 'sizing',
+            'invalidation', 'risk_reward', 'chase_forbidden_above',
+        ):
+            if key in synthesis:
+                packet[key] = deepcopy(synthesis[key])
+    if target_lang == 'en':
+        reports = merged.get('reports')
+        if isinstance(reports, Mapping):
+            for rep in reports.values():
+                if not isinstance(rep, dict):
+                    continue
+                scenarios = rep.get('scenarios')
+                if isinstance(scenarios, list):
+                    for sc in scenarios:
+                        if isinstance(sc, dict) and sc.get('risk_reward') == '快照未提供':
+                            sc['risk_reward'] = 'Not provided in snapshot'
+    return merged
+
+
+def _cached_translation_needs_refresh(cached: Mapping[str, Any], target_lang: str) -> bool:
+    """Detect stale cached EN translations missing synthesis/summary translation."""
+    if target_lang != 'en':
+        return False
+    synthesis = cached.get('synthesis')
+    if isinstance(synthesis, Mapping):
+        for key in ('one_line_verdict', 'verdict_summary', 'bull_case', 'bear_case', 'invalidation'):
+            val = synthesis.get(key)
+            if isinstance(val, str) and _CJK_RE.search(val):
+                return True
+    reports = cached.get('reports')
+    if isinstance(reports, Mapping):
+        for rep in reports.values():
+            if not isinstance(rep, Mapping):
+                continue
+            val = rep.get('verdict_summary')
+            if isinstance(val, str) and _CJK_RE.search(val):
+                return True
+    return False
 
 
 def _extract_gaps_prose(gaps: Any) -> dict[str, list[str]]:
@@ -406,6 +473,10 @@ def _extract_report_prose(report: Mapping[str, Any]) -> dict[str, Any]:
     for field in _PROSE_STR_FIELDS:
         value = report.get(field)
         if isinstance(value, str) and value.strip():
+            prose[field] = value
+    for field in _PROSE_MAYBE_TEXT_FIELDS:
+        value = report.get(field)
+        if _has_letters_or_cjk(value):
             prose[field] = value
     for field in _PROSE_ENTRY_FIELDS:
         entries = report.get(field)
@@ -439,6 +510,39 @@ def _extract_report_prose(report: Mapping[str, Any]) -> dict[str, Any]:
         ]
         if any(bool(item) for item in ref_prose):
             prose['playbook_refs'] = ref_prose
+    for field, sub_keys in _PROSE_OBJECT_STR_FIELDS.items():
+        entries = report.get(field)
+        if not isinstance(entries, (list, tuple)) or not entries:
+            continue
+        extracted_entries = []
+        for entry in entries:
+            if isinstance(entry, Mapping):
+                item_prose = {}
+                for sk in sub_keys:
+                    val = entry.get(sk)
+                    if sk in _MAYBE_TEXT_SUBKEYS:
+                        if _has_letters_or_cjk(val):
+                            item_prose[sk] = val
+                    elif isinstance(val, str) and val.strip():
+                        item_prose[sk] = val
+                extracted_entries.append(item_prose)
+            else:
+                extracted_entries.append({})
+        if any(bool(item) for item in extracted_entries):
+            prose[field] = extracted_entries
+    for field, sub_keys in _PROSE_SINGLE_OBJ_FIELDS.items():
+        obj = report.get(field)
+        if isinstance(obj, Mapping):
+            item_prose = {}
+            for sk in sub_keys:
+                val = obj.get(sk)
+                if sk in _MAYBE_TEXT_SUBKEYS:
+                    if _has_letters_or_cjk(val):
+                        item_prose[sk] = val
+                elif isinstance(val, str) and val.strip():
+                    item_prose[sk] = val
+            if item_prose:
+                prose[field] = item_prose
     gaps = _extract_gaps_prose(report.get('gaps'))
     if gaps:
         prose['gaps'] = gaps
@@ -456,6 +560,11 @@ def _extract_result_prose(result: Mapping[str, Any]) -> dict[str, Any]:
         }
         if extracted_reports:
             prose['reports'] = extracted_reports
+        synthesis = result.get('synthesis')
+        if isinstance(synthesis, Mapping):
+            synth_prose = _extract_report_prose(synthesis)
+            if synth_prose:
+                prose['synthesis'] = synth_prose
         gaps = _extract_gaps_prose(result.get('gaps'))
         if gaps:
             prose['gaps'] = gaps
@@ -502,7 +611,7 @@ def _merge_report_prose(target: dict[str, Any], src_prose: Mapping[str, Any],
                         translated: Any) -> None:
     if not isinstance(translated, Mapping):
         raise ValueError('translation_invalid_output')
-    for field in _PROSE_STR_FIELDS:
+    for field in (*_PROSE_STR_FIELDS, *_PROSE_MAYBE_TEXT_FIELDS):
         if field in src_prose:
             t_val = translated.get(field)
             if not isinstance(t_val, str) or not t_val.strip():
@@ -556,6 +665,40 @@ def _merge_report_prose(target: dict[str, Any], src_prose: Mapping[str, Any],
                 if not isinstance(t_ref, Mapping) or not isinstance(t_ref.get('note'), str) or not t_ref['note'].strip():
                     raise ValueError('translation_invalid_output')
                 target_refs[idx]['note'] = t_ref['note']
+    for field, sub_keys in _PROSE_OBJECT_STR_FIELDS.items():
+        if field not in src_prose:
+            continue
+        src_entries = src_prose[field]
+        t_entries = translated.get(field)
+        target_entries = target.get(field)
+        if (not isinstance(t_entries, list) or len(t_entries) != len(src_entries)
+                or not isinstance(target_entries, list) or len(target_entries) != len(src_entries)):
+            raise ValueError('translation_invalid_output')
+        for idx, src_entry in enumerate(src_entries):
+            if not src_entry:
+                continue
+            t_entry = t_entries[idx]
+            if not isinstance(t_entry, Mapping):
+                raise ValueError('translation_invalid_output')
+            for sk in sub_keys:
+                if sk in src_entry:
+                    sub_val = t_entry.get(sk)
+                    if not isinstance(sub_val, str) or not sub_val.strip():
+                        raise ValueError('translation_invalid_output')
+                    target_entries[idx][sk] = sub_val
+    for field, sub_keys in _PROSE_SINGLE_OBJ_FIELDS.items():
+        if field not in src_prose:
+            continue
+        t_obj = translated.get(field)
+        target_obj = target.get(field)
+        if not isinstance(t_obj, Mapping) or not isinstance(target_obj, dict):
+            raise ValueError('translation_invalid_output')
+        for sk in sub_keys:
+            if sk in src_prose[field]:
+                sub_val = t_obj.get(sk)
+                if not isinstance(sub_val, str) or not sub_val.strip():
+                    raise ValueError('translation_invalid_output')
+                target_obj[sk] = sub_val
     if 'gaps' in src_prose:
         _merge_gaps_prose(target, src_prose['gaps'], translated.get('gaps'))
 
@@ -576,9 +719,14 @@ def _merge_result_prose(result: Mapping[str, Any], prose: Mapping[str, Any],
                 if not isinstance(target_report, dict):
                     raise ValueError('translation_invalid_output')
                 _merge_report_prose(target_report, role_prose, t_reports.get(role_key))
+        if 'synthesis' in prose:
+            target_synth = merged.get('synthesis')
+            if not isinstance(target_synth, dict):
+                raise ValueError('translation_invalid_output')
+            _merge_report_prose(target_synth, prose['synthesis'], translated.get('synthesis'))
         if 'gaps' in prose:
             _merge_gaps_prose(merged, prose['gaps'], translated.get('gaps'))
-        return merged
+        return _sync_decision_packet_from_synthesis(merged)
     _merge_report_prose(merged, prose, translated)
     return merged
 
@@ -599,15 +747,93 @@ def _report_translation_request(prose: Mapping[str, Any], target_lang: str):
         'Return a bare JSON object with the exact same structure and keys.'
     )
     user = json.dumps(prose, ensure_ascii=False)
-    input_tokens = len((system + user).encode('utf-8')) + 256
-    output_tokens = max(1600, min(6000, len(user.encode('utf-8')) + 512))
+    input_tokens = max(24000, len((system + user).encode('utf-8')) + 2048)
+    output_tokens = max(4000, min(16000, len(user.encode('utf-8')) * 2 + 2048))
     return ModelRequest(
         role='report_translation',
         system=system,
         user=user,
         max_input_tokens=input_tokens,
         max_output_tokens=output_tokens,
+        reasoning_effort='low',
     )
+
+
+async def ensure_job_translation(
+    *,
+    jobs,
+    job_id: str,
+    result: Mapping[str, Any],
+    target_lang: str,
+) -> tuple[dict[str, Any], bool]:
+    """Return a cached or freshly translated report with single-flight dedupe."""
+    try:
+        cached = await asyncio.to_thread(jobs.get_translation, job_id, target_lang)
+    except (JobError, sqlite3.Error):
+        raise HTTPException(503, 'translation_unavailable') from None
+    if cached is not None and not _cached_translation_needs_refresh(cached, target_lang):
+        repaired = _sync_decision_packet_from_synthesis(
+            deepcopy(dict(cached)), target_lang=target_lang,
+        )
+        if repaired != cached:
+            try:
+                await asyncio.to_thread(jobs.save_translation, job_id, target_lang, repaired)
+            except (JobError, sqlite3.Error):
+                pass
+        return repaired, True
+
+    flight_key = (id(jobs), job_id, target_lang)
+    existing = _INFLIGHT_TRANSLATIONS.get(flight_key)
+    if existing is not None:
+        return await asyncio.shield(existing), False
+
+    async def _run_and_persist() -> dict[str, Any]:
+        translated = await _translate_report_result(
+            jobs=jobs,
+            job_id=job_id,
+            result=result,
+            target_lang=target_lang,
+        )
+        translated = _sync_decision_packet_from_synthesis(translated, target_lang=target_lang)
+        try:
+            await asyncio.to_thread(jobs.save_translation, job_id, target_lang, translated)
+        except (JobError, sqlite3.Error):
+            raise HTTPException(503, 'translation_unavailable') from None
+        return translated
+
+    task = asyncio.create_task(_run_and_persist())
+    _INFLIGHT_TRANSLATIONS[flight_key] = task
+
+    def _cleanup(_done: asyncio.Task[dict[str, Any]]) -> None:
+        if _INFLIGHT_TRANSLATIONS.get(flight_key) is task:
+            _INFLIGHT_TRANSLATIONS.pop(flight_key, None)
+
+    task.add_done_callback(_cleanup)
+    return await asyncio.shield(task), False
+
+
+async def pretranslate_job_background(jobs, job_id: str, *, source_lang: str | None = None) -> None:
+    """Warm the alternate language cache right after a job completes."""
+    if not getattr(jobs, 'configured', False):
+        return
+    service = getattr(jobs, 'service', None)
+    if getattr(service, 'model', None) is None or getattr(service, 'budget', None) is None:
+        return
+    target_lang = 'zh-TW' if source_lang == 'en' else 'en'
+    try:
+        record = await asyncio.to_thread(jobs.get, job_id)
+        result = record.get('result')
+        if record.get('status') != 'completed' or not isinstance(result, Mapping) or not result:
+            return
+        await ensure_job_translation(
+            jobs=jobs,
+            job_id=job_id,
+            result=result,
+            target_lang=target_lang,
+        )
+    except Exception:
+        # Pre-translation is best-effort; on-demand translation remains available.
+        return
 
 
 async def _deny_tool(_name, _arguments):

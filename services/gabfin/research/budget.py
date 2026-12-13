@@ -426,6 +426,13 @@ class ModelBudget:
     def price_version(self) -> str | None:
         return self._prices.price_version if self._prices is not None else None
 
+    @property
+    def priced_models(self) -> tuple[str, ...]:
+        """The models this budget's price table prices, in config order."""
+        if self._prices is None:
+            return ()
+        return tuple(self._prices.models.keys())
+
     def resolve_price_key(self, model: str | None) -> str | None:
         """The price key to charge a request against, or None when unknown."""
         if self._prices is None:

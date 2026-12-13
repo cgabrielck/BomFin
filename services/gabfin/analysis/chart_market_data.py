@@ -1,6 +1,7 @@
 """Adjusted market data for interactive stock charts."""
 
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from math import isfinite
@@ -21,7 +22,11 @@ from gabfin.storage.manifest import read_manifest
 
 _DAY = timedelta(days=1)
 _PRICE_SCALE = 'split_adjusted'
-_DAILY_HISTORY_DAYS = 730
+_DAILY_HISTORY_DAYS = 1825
+_MAX_DAILY_HISTORY_DAYS = 3650
+_INTRADAY_CHUNK_DAYS = 60
+_INTRADAY_MAX_WORKERS = 4
+_INTRADAY_AGG_LIMIT = 50000
 _PRICE_FIELDS = ('open', 'high', 'low', 'close', 'volume')
 
 
@@ -93,6 +98,17 @@ _DAILY_TAPE_CACHE: OrderedDict[tuple, tuple[tuple[datetime, date, SwingBar], ...
 _DAILY_TAPE_CACHE_MAX = 128
 
 
+def daily_bar_session_date(event_at: datetime) -> date:
+    """Resolve a daily OHLCV aggregate timestamp to its US trading session date.
+
+    Massive/Polygon daily aggregates use UTC start-of-day anchors (historically 04:00Z/05:00Z,
+    and 02:00Z since 2026-12-07). Converting 02:00Z to America/New_York (UTC-5) shifts bars
+    backward by one calendar day and drops Mondays as Sundays; UTC date preserves the true
+    exchange session date across EDT, EST, and 02:00Z anchors.
+    """
+    return event_at.astimezone(timezone.utc).date()
+
+
 def _daily_tape(root: Path, symbol: str, cutoff: datetime) -> dict[date, SwingBar]:
     directory = root / 'equity' / symbol / '1day'
     mpath = directory / 'manifest.json'
@@ -134,7 +150,7 @@ def _daily_tape(root: Path, symbol: str, cutoff: datetime) -> dict[date, SwingBa
     full_manifest = manifest.model_copy(update={'partitions': all_partitions})
     for row in read_rows(root, series, manifest=full_manifest):
         ev = row['event_at']
-        day = ev.astimezone(NEW_YORK).date()
+        day = daily_bar_session_date(ev)
         full_entries.append((ev, day, _swing_bar(day, row)))
     frozen = tuple(full_entries)
     with _DAILY_TAPE_LOCK:
@@ -174,7 +190,8 @@ class ChartMarketDataService:
                 self._flight_locks[key] = lock
             return lock
 
-    def daily_bars(self, symbol: str, cutoff: datetime) -> tuple[tuple[SwingBar, ...], tuple[date, ...]]:
+    def daily_bars(self, symbol: str, cutoff: datetime, *, history_days: int | None = None,
+                   backfill: bool = False) -> tuple[tuple[SwingBar, ...], tuple[date, ...]]:
         """Return daily bars and the exchange sessions they cover, including gaps."""
         validate_stock_symbol(symbol)
         cutoff = _require_aware(cutoff)
@@ -186,13 +203,22 @@ class ChartMarketDataService:
         if not bars and self._client is None:
             return (), ()
 
-        floor = day - timedelta(days=_DAILY_HISTORY_DAYS)
-        sessions = self._session_dates(min(bars, default=floor), cutoff)
+        span_days = _DAILY_HISTORY_DAYS if history_days is None else max(1, min(_MAX_DAILY_HISTORY_DAYS, int(history_days)))
+        floor = day - timedelta(days=span_days)
+        session_start = min(floor, min(bars)) if (bars and backfill) else min(bars, default=floor)
+        sessions = self._session_dates(session_start, cutoff)
+        session_set = set(sessions)
         bars = {session: bars[session] for session in sessions if session in bars}
         if sessions and self._client is not None:
+            if backfill and bars and sessions[0] < min(bars):
+                backfill_end = min(bars) - _DAY
+                if sessions[0] <= backfill_end:
+                    earlier = self._daily_extension(symbol, sessions[0], backfill_end, cutoff, session_set)
+                    for bar_day, bar in earlier.items():
+                        bars.setdefault(bar_day, bar)
             start = max(bars) + _DAY if bars else sessions[0]
             if start <= sessions[-1]:
-                bars.update(self._daily_extension(symbol, start, sessions[-1], cutoff, set(sessions)))
+                bars.update(self._daily_extension(symbol, start, sessions[-1], cutoff, session_set))
         if not bars:
             return (), ()
         first = min(bars)
@@ -217,7 +243,7 @@ class ChartMarketDataService:
                         self._daily_cache.put(key, rows)
             for row in rows:
                 event_at = row['event_at']
-                day = event_at.astimezone(NEW_YORK).date()
+                day = daily_bar_session_date(event_at)
                 if start <= day <= through and day in sessions and event_at <= cutoff:
                     bars[day] = _swing_bar(day, row)
             start = through + _DAY
@@ -293,41 +319,85 @@ class ChartMarketDataService:
     def _recent_candles(self, symbol, frame, session, limit, now, end):
         multiplier, span = frame
         minutes = multiplier * (60 if span == 'hour' else 1)
-        # Estimate from regular-session liquidity even if extended hours are
-        # requested. Leave room for weekends, holidays and sparse trading.
-        per_session = max(1, 390 // minutes)
-        trading_days = (limit + per_session - 1) // per_session
-        lookback = min(730, 7 + 3 * trading_days)
+        # Generous outer floor (using regular-session density) so sparse or
+        # RTH-only symbols can still satisfy `limit` across holidays/weekends.
+        rth_per_session = max(1, 390 // minutes)
+        max_trading_days = (limit + rth_per_session - 1) // rth_per_session
+        lookback = min(730, 7 + 3 * max_trading_days)
         floor = end - timedelta(days=lookback - 1)
-        candles = []
-        while end >= floor and len(candles) < limit:
-            # Both minute and hour ranges use minute base bars: three
-            # calendar days fit under 5000 even across a DST change.
-            start = max(floor, end - timedelta(days=2))
-            batch = {}
-            for row in self._aggregates(symbol, multiplier, span, start, end):
+
+        # Estimate realistic calendar window needed for the first wave so liquid
+        # 23h symbols fetch in 1-4 parallel requests with zero over-fetching.
+        expected_per_session = max(1, (960 if session == '23h' else 390) // minutes)
+        est_trading_days = (limit + expected_per_session - 1) // expected_per_session
+        est_calendar_days = max(7, int(est_trading_days * 1.55) + 7)
+        chunk_days = min(_INTRADAY_CHUNK_DAYS, max(7, est_calendar_days))
+
+        def fetch_chunk(chunk_start: date, chunk_end: date) -> dict[int, dict]:
+            batch: dict[int, dict] = {}
+            for row in self._aggregates(
+                symbol, multiplier, span, chunk_start, chunk_end, limit=_INTRADAY_AGG_LIMIT,
+            ):
                 stamp = row['event_at']
                 local = stamp.astimezone(NEW_YORK)
                 local_day = local.date()
-                if stamp > now or not start <= local_day <= end:
+                if stamp > now or not chunk_start <= local_day <= chunk_end:
                     continue
                 tag = _session_tag(local)
                 if tag is None or (session == 'rth' and tag != 'rth'):
                     continue
                 seconds = int(stamp.timestamp())
-                day = local_day.isoformat()
+                day_iso = local_day.isoformat()
                 batch[seconds] = {
-                    'time': seconds, 'day': day, 'et_date': day, 'et_time': local.strftime('%H:%M'),
+                    'time': seconds, 'day': day_iso, 'et_date': day_iso, 'et_time': local.strftime('%H:%M'),
                     'session_tag': tag, **{field: str(row[field]) for field in _PRICE_FIELDS},
                 }
-            remaining = limit - len(candles)
-            candles.extend(batch[key] for key in sorted(batch, reverse=True)[:remaining])
-            end = start - _DAY
-        return tuple(reversed(candles))
+            return batch
 
-    def _aggregates(self, symbol, multiplier, span, start, end):
+        collected: dict[int, dict] = {}
+        cursor_end = end
+        first_wave = True
+        while cursor_end >= floor and len(collected) < limit:
+            remaining_days = (cursor_end - floor).days + 1
+            if first_wave:
+                active_chunk_days = chunk_days
+                wave_chunks = min(_INTRADAY_MAX_WORKERS, max(1, (est_calendar_days + active_chunk_days - 1) // active_chunk_days))
+                first_wave = False
+            else:
+                active_chunk_days = _INTRADAY_CHUNK_DAYS
+                remaining_bars = max(1, limit - len(collected))
+                rem_trading_days = (remaining_bars + expected_per_session - 1) // expected_per_session
+                needed_days = max(active_chunk_days, int(rem_trading_days * 1.55) + 7)
+                wave_chunks = min(
+                    _INTRADAY_MAX_WORKERS,
+                    max(1, (min(remaining_days, needed_days) + active_chunk_days - 1) // active_chunk_days),
+                )
+
+            ranges: list[tuple[date, date]] = []
+            for _ in range(wave_chunks):
+                if cursor_end < floor:
+                    break
+                chunk_start = max(floor, cursor_end - timedelta(days=active_chunk_days - 1))
+                ranges.append((chunk_start, cursor_end))
+                cursor_end = chunk_start - _DAY
+
+            if len(ranges) == 1:
+                batches = [fetch_chunk(*ranges[0])]
+            else:
+                with ThreadPoolExecutor(max_workers=len(ranges)) as pool:
+                    futures = [pool.submit(fetch_chunk, s, e) for s, e in ranges]
+                    batches = [f.result() for f in futures]
+
+            for batch in batches:
+                for ts, candle in batch.items():
+                    collected.setdefault(ts, candle)
+
+        latest_keys = sorted(collected, reverse=True)[:limit]
+        return tuple(collected[key] for key in reversed(latest_keys))
+
+    def _aggregates(self, symbol, multiplier, span, start, end, *, limit: int = 5000):
         path = (f'/v2/aggs/ticker/{quote(symbol, safe="")}/range/{multiplier}/{span}/{start}/{end}'
-                '?adjusted=true&sort=asc&limit=5000')
+                f'?adjusted=true&sort=asc&limit={int(limit)}')
         body = self._client.get(path)
         rows = body.get('results', [])
         if body.get('adjusted', True) is not True or not isinstance(rows, list):
