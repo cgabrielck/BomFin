@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
-import { localizeChatReadOnlyAnswer } from '../../shared/i18n/backendText';
+import { containsCjk, localizeChatReadOnlyAnswer } from '../../shared/i18n/backendText';
 import { useI18n, type I18nContextValue } from '../../shared/i18n/I18nContext';
 import { deskRequest } from '../../shared/transport/desk';
 import { CloseIcon } from '../../shared/ui/Icons';
@@ -152,6 +152,23 @@ function refusalCopy(reason: string, msg: I18nContextValue['msg']): string {
     : msg(`請求未完成（${reason}）。`, `Request incomplete (${reason}).`);
 }
 
+const OVERLAY_LAYER_LABELS: Record<string, readonly [string, string]> = {
+  ma: ['均線', 'MA'],
+  zones: ['支撐阻力帶', 'Zones'],
+  patterns: ['VCP／RS 形態', 'Patterns'],
+  rr: ['盈虧比框', 'R:R Box'],
+  avwap: ['錨定 VWAP', 'AVWAP'],
+  vpfr: ['籌碼分佈', 'VPFR'],
+  flow: ['資金流代理', 'Order Flow'],
+  dtl: ['下降趨勢線', 'DTL'],
+};
+
+const RESEARCH_ROLE_LABELS: Record<string, readonly [string, string]> = {
+  technical: ['技術面', 'Technical'],
+  portfolio: ['組合風險', 'Portfolio'],
+  discovery: ['背景與來源', 'Discovery'],
+};
+
 function describeChartAction(
   action: ChatChartAction,
   msg: I18nContextValue['msg'],
@@ -164,7 +181,11 @@ function describeChartAction(
       );
     case 'toggle_overlays': {
       const items = Object.entries(action.layers)
-        .map(([key, enabled]) => `${key}=${enabled ? msg('開', 'ON') : msg('關', 'OFF')}`)
+        .map(([key, enabled]) => {
+          const lbl = OVERLAY_LAYER_LABELS[key];
+          const name = lbl ? msg(lbl[0], lbl[1]) : key;
+          return `${name}=${enabled ? msg('開', 'ON') : msg('關', 'OFF')}`;
+        })
         .join(', ');
       return msg(`調整系統圖層：${items}`, `Adjust chart layers: ${items}`);
     }
@@ -577,7 +598,7 @@ export default function ChatDrawer({
         </details>
         {failure && (
           <p role="alert" className="state-banner">
-            {failure}
+            {lang === 'en' && containsCjk(failure) ? 'Request failed; please try again.' : failure}
           </p>
         )}
         {refusal && (
@@ -724,7 +745,9 @@ export default function ChatDrawer({
                       : msg('手動發起', 'Manual')}
                   </span>{' '}
                   <code data-testid="chat-started-job-id">{job.job_id.slice(0, 8)}</code>
-                  {job.role ? ` · ${job.role}` : ''}
+                  {job.role
+                    ? ` · ${RESEARCH_ROLE_LABELS[job.role] ? msg(RESEARCH_ROLE_LABELS[job.role][0], RESEARCH_ROLE_LABELS[job.role][1]) : job.role}`
+                    : ''}
                 </li>
               ))}
             </ul>

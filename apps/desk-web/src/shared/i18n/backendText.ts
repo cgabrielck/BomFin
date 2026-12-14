@@ -422,6 +422,7 @@ const MACRO_SERIES_MAP: Record<string, readonly [string, string]> = {
   DFEDTARU: ['聯儲局目標利率區間上限', 'Federal Funds Target Range Upper Limit'],
   DFEDTARL: ['聯儲局目標利率區間下限', 'Federal Funds Target Range Lower Limit'],
   SOFR: ['擔保隔夜融資利率 (SOFR)', 'Secured Overnight Financing Rate (SOFR)'],
+  DTB3: ['美國 3 個月期國庫券利率', '3-Month Treasury Bill Secondary Market Rate'],
   RRPONTSYD: ['隔夜逆回購利率', 'Overnight Reverse Repo Rate'],
   CPIAUCSL: ['美國消費者物價指數 (CPI-U)', 'Consumer Price Index (CPI-U)'],
   PCEPILFE: ['核心 PCE 物價指數', 'Core PCE Price Index'],
@@ -555,6 +556,115 @@ export function localizeChatReadOnlyAnswer(answer: string, lang: Lang): string {
     return 'Chat is read-only: inspect account, resolve symbols, and read research reports. Start research in Research Archive; use Account & Orders for paper controls.';
   }
   return answer;
+}
+
+const CHART_LENS_LABELS: Record<string, readonly [string, string]> = {
+  jlaw_vcp: ['JLaw VCP', 'JLaw VCP'],
+  qullamaggie: ['Qullamaggie 旗形', 'Qullamaggie Flag'],
+  donchian_atr: ['唐奇安 ATR', 'Donchian ATR'],
+  rsi2_pullback: ['RSI(2) 回檔', 'RSI(2) Pullback'],
+  none: ['純淨 K 線', 'Candlesticks only'],
+};
+
+export function localizeChartLens(lens: string | null | undefined, lang: Lang): string {
+  const key = (lens ?? '').trim();
+  if (!key) return '';
+  const entry = CHART_LENS_LABELS[key];
+  if (entry) return lang === 'en' ? entry[1] : entry[0];
+  return key.replaceAll('_', ' ');
+}
+
+const SIGNAL_REASON_LABELS: Record<string, readonly [string, string]> = {
+  stage2_vcp_ready: ['第二階段與 VCP 結構就緒', 'Stage 2 & VCP setup ready'],
+  stage2_vcp_breakout: ['第二階段與 VCP 放量突破', 'Stage 2 & VCP breakout'],
+  qullamaggie_flag_breakout: ['旗形緊縮突破', 'Tight flag breakout'],
+  donchian_breakout: ['唐奇安通道突破', 'Donchian channel breakout'],
+  rsi2_oversold_pullback: ['RSI(2) 短線超賣拉回', 'RSI(2) oversold pullback'],
+  avwap_bear_trap_reclaim: ['錨定 VWAP 假跌破收復', 'AVWAP bear-trap reclaim'],
+  below_sma200: ['低於 200 日均線', 'Below 200-day SMA'],
+  insufficient_bars: ['日線歷史不足', 'Insufficient daily bars'],
+  no_setup: ['尚未形成標準買點結構', 'No qualifying setup yet'],
+};
+
+export function localizeSignalReason(reason: string | null | undefined, lang: Lang): string {
+  const raw = (reason ?? '').trim();
+  if (!raw) return '';
+  const key = raw.toLowerCase();
+  const entry = SIGNAL_REASON_LABELS[key];
+  if (entry) return lang === 'en' ? entry[1] : entry[0];
+  if (lang === 'en' && containsCjk(raw)) return 'Structure evaluated';
+  return raw.replaceAll('_', ' ');
+}
+
+const MACRO_UNITS_MAP: Record<string, readonly [string, string]> = {
+  percent: ['百分比', 'Percent'],
+  'percentage points': ['百分點', 'Percentage points'],
+  'basis points': ['基點', 'Basis points'],
+  index: ['指數', 'Index'],
+  'index 1982-1984=100': ['指數（1982–1984=100）', 'Index 1982-1984=100'],
+  'index 2015=100': ['指數（2015=100）', 'Index 2015=100'],
+  'index 2017=100': ['指數（2017=100）', 'Index 2017=100'],
+  ratio: ['比值', 'Ratio'],
+  'thousands of persons': ['千人', 'Thousands of persons'],
+  'billions of dollars': ['十億美元', 'Billions of dollars'],
+  'millions of dollars': ['百萬美元', 'Millions of dollars'],
+};
+
+export function localizeMacroUnits(units: string | null | undefined, lang: Lang): string {
+  const raw = (units ?? '').trim();
+  if (!raw) return '';
+  const key = raw.toLowerCase();
+  const entry = MACRO_UNITS_MAP[key];
+  if (entry) return lang === 'en' ? entry[1] : entry[0];
+  if (lang === 'en' && containsCjk(raw)) return 'Units';
+  return raw;
+}
+
+const SLEEVE_LABELS: Record<string, readonly [string, string]> = {
+  equity_swing: ['股票波段', 'Equity Swing'],
+  equity_orb: ['股票開盤區間', 'Equity ORB'],
+  spy_options_paper: ['SPY 期權模擬', 'SPY Options Paper'],
+  options_long_premium: ['期權買方', 'Options Long Premium'],
+};
+
+export function localizeSleeveLabel(sleeveId: string | null | undefined, lang: Lang): string {
+  const raw = (sleeveId ?? '').trim();
+  if (!raw) return '';
+  const entry = SLEEVE_LABELS[raw.toLowerCase()];
+  if (entry) return lang === 'en' ? entry[1] : entry[0];
+  return raw;
+}
+
+const ASSET_CLASS_LABELS: Record<string, readonly [string, string]> = {
+  equity: ['股票', 'Equity'],
+  equities: ['股票', 'Equities'],
+  options: ['期權', 'Options'],
+  option: ['期權', 'Option'],
+  etf: ['ETF', 'ETF'],
+  cash: ['現金', 'Cash'],
+};
+
+export function localizeAssetClass(assetClass: string | null | undefined, lang: Lang): string {
+  const raw = (assetClass ?? '').trim();
+  if (!raw) return '';
+  const entry = ASSET_CLASS_LABELS[raw.toLowerCase()];
+  if (entry) return lang === 'en' ? entry[1] : entry[0];
+  return raw;
+}
+
+const BASIS_SOURCE_LABELS: Record<string, readonly [string, string]> = {
+  broker: ['券商帳戶', 'Broker'],
+  broker_observation: ['券商唯讀觀察', 'Broker observation'],
+  risk_basis: ['本機風控基準', 'Risk basis'],
+  preview: ['預覽基準', 'Preview'],
+  fallback: ['備援基準', 'Fallback'],
+};
+
+export function localizeBasisSource(source: string | null | undefined, lang: Lang): string {
+  const key = (source ?? 'preview').trim().toLowerCase();
+  const entry = BASIS_SOURCE_LABELS[key];
+  if (entry) return lang === 'en' ? entry[1] : entry[0];
+  return source ?? (lang === 'en' ? 'Preview' : '預覽基準');
 }
 
 function collectProseFields(

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
-import { localizeMacroTitle } from '../../shared/i18n/backendText';
+import { localizeMacroTitle, localizeMacroUnits } from '../../shared/i18n/backendText';
 import { useI18n } from '../../shared/i18n/I18nContext';
 import { fetchMacro } from '../../shared/transport/analysis';
 import { useAnalysis } from '../analysis/useAnalysis';
@@ -100,7 +100,7 @@ export default function MacroPanel({ demo = false }: MacroPanelProps) {
           setAsOf(value);
         }}
       >
-        <label htmlFor="macro-as-of">{msg('截至日期 as_of', 'As-of date (as_of)')}</label>
+        <label htmlFor="macro-as-of">{msg('截至日期', 'As-of date')}</label>
         <input
           id="macro-as-of"
           className="input"
@@ -189,7 +189,7 @@ export default function MacroPanel({ demo = false }: MacroPanelProps) {
                     {/* The backend's own string, not a reformatted number. */}
                     <b>{point.value}</b>
                   </td>
-                  <td>{point.units === 'Percent' ? msg('百分比 (Percent)', 'Percent') : point.units}</td>
+                  <td>{localizeMacroUnits(point.units, lang)}</td>
                   <td>{localizeFrequency(point.frequency, msg)}</td>
                 </tr>
               ))}

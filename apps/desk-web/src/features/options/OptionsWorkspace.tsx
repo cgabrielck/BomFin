@@ -313,16 +313,16 @@ export default function OptionsWorkspace() {
           {v1Summary && v2Summary && (
             <div className="options-dual-track tiny tabular-nums" data-testid="options-dual-track-summary">
               <div>
-                <strong>v1_exact (0.5% / RV&lt;30)</strong>: {msg('交易數', 'trades')}=
+                <strong>{msg('v1 嚴格軌（0.5%／RV<30）', 'v1_exact (0.5% / RV<30)')}</strong>: {msg('交易數', 'trades')}=
                 {String(v1Summary.trades ?? 0)} · {msg('零張數拒絕', 'zero_qty')}=
                 {String(v1Summary.zero_qty_rejections ?? 0)} · {msg('通過門檻', 'passes')}=
-                {String(v1Summary.passes_gate)}
+                {v1Summary.passes_gate ? msg('是', 'Yes') : msg('否', 'No')}
               </div>
               <div>
-                <strong>v2_adaptive_research (1.0% / Call&lt;35 Put&lt;65)</strong>:{' '}
+                <strong>{msg('v2 彈性研究軌（1.0%／買權<35 賣權<65）', 'v2_adaptive_research (1.0% / Call<35 Put<65)')}</strong>:{' '}
                 {msg('交易數', 'trades')}={String(v2Summary.trades ?? 0)} ·{' '}
                 {msg('零張數拒絕', 'zero_qty')}={String(v2Summary.zero_qty_rejections ?? 0)} ·{' '}
-                {msg('通過門檻', 'passes')}={String(v2Summary.passes_gate)}
+                {msg('通過門檻', 'passes')}={v2Summary.passes_gate ? msg('是', 'Yes') : msg('否', 'No')}
               </div>
               <div className="muted-copy">
                 {msg('保留區截止日', 'holdout_cutoff')}={analytics.holdout_cutoff} ·{' '}
@@ -348,7 +348,7 @@ export default function OptionsWorkspace() {
 
         <div className="options-slider-grid tiny tabular-nums">
           <label>
-            {msg('權益 Equity', 'Equity')}: ${visEquity.toLocaleString()}
+            {msg('帳戶權益', 'Equity')}: ${visEquity.toLocaleString()}
             <input type="range" min={50000} max={250000} step={10000} value={visEquity} onChange={(e) => setVisEquity(Number(e.target.value))} />
           </label>
           <label>
@@ -356,22 +356,22 @@ export default function OptionsWorkspace() {
             <input type="range" min={0.25} max={2.0} step={0.25} value={visRiskPct} onChange={(e) => setVisRiskPct(Number(e.target.value))} />
           </label>
           <label>
-            {msg('SPY $675 ATM Mid', 'SPY $675 ATM Mid')}: ${visMid.toFixed(2)}
+            {msg('SPY $675 平價中價', 'SPY $675 ATM Mid')}: ${visMid.toFixed(2)}
             <input type="range" min={2} max={14} step={0.25} value={visMid} onChange={(e) => setVisMid(Number(e.target.value))} />
           </label>
           <label>
-            {msg('買賣價差 / Mid', 'Bid-Ask Spread %')}: {visSpreadPct.toFixed(1)}%
+            {msg('買賣價差比', 'Bid-Ask Spread %')}: {visSpreadPct.toFixed(1)}%
             <input type="range" min={1} max={14} step={0.5} value={visSpreadPct} onChange={(e) => setVisSpreadPct(Number(e.target.value))} />
           </label>
         </div>
 
         <div className="options-shield-grid tiny tabular-nums">
           <div className="options-kpi-card">
-            <div className="muted-copy">{msg('買入滑點價 (Mid+25%差)', 'Buy Fill Estimate')}</div>
+            <div className="muted-copy">{msg('買入滑點估算價', 'Buy Fill Estimate')}</div>
             <strong>${payoffGeometry.fillBuy.toFixed(2)}</strong>
           </div>
           <div className="options-kpi-card">
-            <div className="muted-copy">{msg('損益兩平 Breakeven', 'Breakeven')}</div>
+            <div className="muted-copy">{msg('損益兩平價', 'Breakeven')}</div>
             <strong>${payoffGeometry.be.toFixed(2)}</strong>
           </div>
           <div className="options-kpi-card">
@@ -472,7 +472,7 @@ export default function OptionsWorkspace() {
                       <th>{msg('合約', 'Contract')}</th>
                       <th>{msg('到期／履約價／乘數', 'Expiry / Strike / Mult')}</th>
                       <th>{msg('委買／委賣', 'Bid / Ask')}</th>
-                      <th>IV / Greeks</th>
+                      <th>{msg('隱含波動率／希臘值', 'IV / Greeks')}</th>
                       <th>{msg('來源／時間／品質', 'Source / Time / Quality')}</th>
                     </tr>
                   </thead>
@@ -600,10 +600,10 @@ export default function OptionsWorkspace() {
       </section>
 
       <section className="aside-panel">
-        <h2>{msg('European 模型假設與 Greeks', 'European Model Assumptions & Greeks')}</h2>
+        <h2>{msg('歐式期權模型假設與希臘值', 'European Model Assumptions & Greeks')}</h2>
         <p className="tiny muted-copy">
           {msg(
-            '沿用上方標的情境價、履約價與 right；以下數值為手動輸入假設，非即時市場參數。年化利率、股息與波動率以小數表示（0.2 代表 20%）。',
+            '沿用上方標的情境價、履約價與方向；以下數值為手動輸入假設，非即時市場參數。年化利率、股息與波動率以小數表示（0.2 代表 20%）。',
             'Reuses spot, strike, and right from above; inputs below are manual assumptions, not live market quotes. Express annual rate, dividend, and volatility as decimals (0.2 = 20%).',
           )}
         </p>
@@ -628,7 +628,7 @@ export default function OptionsWorkspace() {
             </label>
           ))}
           <button type="submit" className="btn btn-primary" disabled={!paired}>
-            {msg('計算 European 近似', 'Compute European Approx')}
+            {msg('計算歐式模型近似值', 'Compute European Approx')}
           </button>
         </form>
         {model && (

@@ -52,7 +52,11 @@ from gabfin.ops.swing_config import (
 )
 from gabfin.ops.trade_journal import read_journal_summary
 from gabfin.ops.weekly_postmortem import read_weekly_postmortem
-from gabfin.research.trade_gate import PreMarketAuditCache, run_premarket_trade_gate
+from gabfin.research.trade_gate import (
+    PreMarketAuditCache,
+    run_premarket_trade_gate,
+    translate_audit_summary_to_en,
+)
 from gabfin.swing.custom_strategies import CustomStrategyStore, compile_custom_yaml
 from gabfin.swing.portfolio_guard import (
     OpenPositionRisk,
@@ -96,6 +100,12 @@ class SwingScanInput(BaseModel):
     force_refresh: StrictBool = False
     use_llm: StrictBool = False
     mode: Literal['quant_only', 'full_premarket'] | None = None
+
+
+class ProposalTranslateInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    target_lang: Literal['en'] = 'en'
 
 
 class PanicFlattenInput(BaseModel):
@@ -175,6 +185,7 @@ def _proposal_payload(row: dict[str, Any]) -> dict[str, Any]:
         'detail_zh': row.get('status_detail_zh'),
         'size_reason': card.get('size_reason'),
         'size_subtitle_zh': card.get('size_subtitle_zh'),
+        'size_subtitle_en': card.get('size_subtitle_en'),
         'ai_cache_hit': card.get('ai_cache_hit', False),
     }
 
@@ -1013,6 +1024,68 @@ def swing_router(
         except ValueError as err:
             raise HTTPException(409, str(err)) from None
         return _SwingJSONResponse({'proposal': _proposal_payload(updated)}, headers={'cache-control': 'no-store'})
+
+    @router.post('/proposals/{proposal_id:path}/translate')
+    def post_proposal_translate(
+        proposal_id: str,
+        request: Request,
+        body: ProposalTranslateInput | None = None,
+    ):
+        guard(request, C.READ_ACCOUNT, write=True)
+        target_lang = body.target_lang if body is not None else 'en'
+        if proposal_db_path.is_symlink() or not proposal_db_path.is_file():
+            raise HTTPException(404, 'proposal_not_found')
+        try:
+            with closing(_readonly_db(proposal_db_path)) as db:
+                row = db.execute(
+                    'SELECT scorecard_json FROM swing_proposals WHERE proposal_id=?',
+                    (proposal_id,),
+                ).fetchone()
+        except sqlite3.Error:
+            raise HTTPException(503, 'proposal_storage_unavailable') from None
+        if row is None:
+            raise HTTPException(404, 'proposal_not_found')
+        card = json.loads(row['scorecard_json'] or '{}')
+        blocks = card.get('blocks') if isinstance(card, dict) else None
+        ai_block = next(
+            (b for b in (blocks or []) if isinstance(b, dict) and b.get('key') == 'ai_qualitative'),
+            None,
+        )
+        if ai_block is None:
+            return _SwingJSONResponse(
+                {'proposal_id': proposal_id, 'target_lang': target_lang, 'summary_en': '', 'cached': True},
+                headers={'cache-control': 'no-store'},
+            )
+        existing_en = str(ai_block.get('summary_en') or '').strip()
+        if existing_en and not re.search(r'[\u4e00-\u9fff]', existing_en):
+            return _SwingJSONResponse(
+                {'proposal_id': proposal_id, 'target_lang': target_lang, 'summary_en': existing_en, 'cached': True},
+                headers={'cache-control': 'no-store'},
+            )
+        source_zh = str(ai_block.get('summary_zh') or '').strip()
+        if not source_zh or not re.search(r'[\u4e00-\u9fff]', source_zh):
+            return _SwingJSONResponse(
+                {'proposal_id': proposal_id, 'target_lang': target_lang, 'summary_en': source_zh, 'cached': True},
+                headers={'cache-control': 'no-store'},
+            )
+        translator = tier1_llm_call or tier2_llm_call or llm_call
+        if translator is None:
+            raise HTTPException(503, 'translation_model_unavailable')
+        try:
+            summary_en = translate_audit_summary_to_en(source_zh, translator)
+        except Exception:
+            raise HTTPException(503, 'translation_failed') from None
+        try:
+            pstore = SwingProposalStore(proposal_db_path, clock=now_fn)
+            pstore.save_scorecard_block_translation(
+                proposal_id, block_key='ai_qualitative', summary_en=summary_en,
+            )
+        except (KeyError, sqlite3.Error):
+            pass  # Still return translated text if persistence fails transiently.
+        return _SwingJSONResponse(
+            {'proposal_id': proposal_id, 'target_lang': target_lang, 'summary_en': summary_en, 'cached': False},
+            headers={'cache-control': 'no-store'},
+        )
 
     def _execute_swing_scan(
         *,

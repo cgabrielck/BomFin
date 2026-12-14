@@ -359,3 +359,41 @@ test('paired console hides non-today proposals by default and marks them Histori
   await expect(page.getByTestId('proposal-row-COST')).toContainText('歷史／已過期');
   await expect(page.getByTestId('approve-COST')).toHaveCount(0);
 });
+
+test('Auto-Trading Console renders pure English in EN mode and localized Chinese sectors in ZH-HK mode', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto('/#swing');
+  await expect(page.getByTestId('auto-trade-desk')).toBeVisible();
+
+  // In default ZH-HK mode, sectors in KPI and Positions are Traditional Chinese
+  await expect(page.locator('.swing-desk')).toContainText('科技／半導體');
+  await page.getByTestId('swing-tab-positions').click();
+  await expect(page.locator('.swing-desk')).toContainText('醫療保健');
+  await expect(page.locator('.swing-desk')).toContainText('金融');
+
+  // Switch to EN mode -> ZERO CJK across Queue, Trade Evidence (NVDA, AMD, MU), Positions, and Journal
+  await page.getByTestId('lang-toggle').click();
+  await expect(page.getByRole('heading', { name: 'Auto-Trading Console' })).toBeVisible();
+  await page.getByTestId('swing-tab-queue').click();
+
+  const assertNoCjkInDesk = async (label: string) => {
+    const cjk = await page.evaluate(() => {
+      const text = document.body.innerText || '';
+      return (text.match(/[^\n]*[\u4e00-\u9fff][^\n]*/g) ?? []).slice(0, 8);
+    });
+    expect(cjk, `Found CJK in EN mode at ${label}`).toEqual([]);
+  };
+
+  await assertNoCjkInDesk('Queue EN');
+  for (const sym of ['NVDA', 'AMD', 'MU']) {
+    await page.getByTestId(`proposal-row-${sym}`).getByRole('button', { name: sym, exact: true }).click();
+    await expect(page.getByTestId('scorecard-moment')).toBeVisible();
+    await assertNoCjkInDesk(`Trade Evidence ${sym} EN`);
+    await page.keyboard.press('x');
+    await expect(page.getByTestId('scorecard-moment')).toBeHidden();
+  }
+  await page.getByTestId('swing-tab-positions').click();
+  await assertNoCjkInDesk('Positions EN');
+  await page.getByTestId('swing-tab-journal').click();
+  await assertNoCjkInDesk('Journal EN');
+});

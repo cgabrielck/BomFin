@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../shared/i18n/I18nContext';
+import { localizeCustomStrategyName } from '../../shared/i18n/swingText';
 import { fetchCustomStrategies, type CustomStrategyRecord } from '../../shared/transport/swing';
 import { ExpandIcon } from '../../shared/ui/Icons';
-import { formatCostProfile, formatRatio, formatSignedPct, isQuickPreviewJob } from './backtestReportI18n';
+import {
+  formatCostProfile,
+  formatRatio,
+  formatSignedPct,
+  isQuickPreviewJob,
+  localizeBacktestStageLabel,
+} from './backtestReportI18n';
 import { BacktestReportModal } from './BacktestReportModal';
 import {
   fetchIndicators, validateDsl, type BacktestAuditDepth, type BacktestCostProfile, type BacktestJob,
@@ -47,7 +54,7 @@ function IndicatorPicker({ catalog, selected, used, toggle }: {
 }
 
 function LegacyDrafts({ paired, onImport }: { paired: boolean; onImport: (source: string) => void }) {
-  const { msg } = useI18n();
+  const { lang, msg } = useI18n();
   const [rows, setRows] = useState<CustomStrategyRecord[]>([]);
   const [invalid, setInvalid] = useState(false);
 
@@ -73,7 +80,7 @@ function LegacyDrafts({ paired, onImport }: { paired: boolean; onImport: (source
           const source = importLegacyDraft(row.yaml_text);
           setInvalid(!source);
           if (source) onImport(source);
-        }}>{row.name}</button>
+        }}>{localizeCustomStrategyName(row.strategy_id, row.name, lang)}</button>
       </li>)}
     </ul>
     {invalid && <p role="alert">{msg('這份舊版草稿需要手動轉換。', 'This legacy draft requires manual conversion.')}</p>}
@@ -118,8 +125,13 @@ export function StrategyStudio({ paired, source, cloneLabel, onChange, onInspect
   const reportMetrics = job?.report?.extended_metrics;
   const actionError = useBacktestError(runs.actionError);
   const active = Boolean(job && isActiveJob(job));
-  const stageLabel = active && job?.stage_label?.trim() && !(job.cancel_requested && job.stage_label.trim() === '取消中')
-    ? job.stage_label.trim()
+  const rawStageLabel = active && job?.stage_label?.trim() ? job.stage_label.trim() : '';
+  const skipDuplicateStage =
+    (job?.cancel_requested && (rawStageLabel === '取消中' || rawStageLabel.toLowerCase() === 'canceling')) ||
+    (job?.status === 'queued' && (rawStageLabel === '等候回測' || rawStageLabel.toLowerCase() === 'queued')) ||
+    (job?.status === 'running' && rawStageLabel.toLowerCase() === 'running');
+  const stageLabel = rawStageLabel && !skipDuplicateStage
+    ? localizeBacktestStageLabel(rawStageLabel, msg)
     : '';
   const sameDraft = job?.source === source;
   const observed = sameDraft ? job?.audit?.trade_gate.filter_attribution : undefined;

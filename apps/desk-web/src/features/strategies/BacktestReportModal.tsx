@@ -42,8 +42,8 @@ function AuditHint({ label, passed, skipped, msg, onClick }: {
     : passed === undefined
       ? msg('無資料', 'N/A')
       : passed
-        ? 'PASS'
-        : 'FAIL';
+        ? msg('通過', 'PASS')
+        : msg('未通過', 'FAIL');
   const badgeClass = skipped || passed === undefined ? '' : passed ? 'studio-pass' : 'studio-fail';
   return <button type="button" className="studio-button studio-report-hint" onClick={onClick}>
     {label} <span className={`studio-badge ${badgeClass}`.trim()}>

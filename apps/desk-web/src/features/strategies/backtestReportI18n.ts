@@ -338,3 +338,51 @@ export function formatRejectReason(reason: string, msg: MsgFn): string {
   const entry = REJECT_REASON_LABELS[reason];
   return entry ? msg(entry[0], entry[1]) : reason || EMPTY_VALUE;
 }
+
+const STAGE_LABEL_EXACT: Record<string, readonly [string, string]> = {
+  等候回測: ['等候回測', 'Queued'],
+  準備回測: ['準備回測', 'Preparing backtest'],
+  載入歷史資料: ['載入歷史資料', 'Loading historical data'],
+  執行回測與稽核: ['執行回測與稽核', 'Running backtest & audit'],
+  執行快速視覺回測: ['執行快速視覺回測', 'Running quick visual backtest'],
+  計算統計與視覺報告: ['計算統計與視覺報告', 'Computing analytics & charts'],
+  整理回測結果: ['整理回測結果', 'Finalizing backtest results'],
+  執行基準回測: ['執行基準回測', 'Running baseline backtest'],
+  指標暖機驗證: ['指標暖機驗證', 'Verifying indicator warmup'],
+  核對成交與極端標的: ['核對成交與極端標的', 'Checking trades & outlier concentration'],
+  逐段檢查前視偏差: ['逐段檢查前視偏差', 'Checking lookahead invariance'],
+  核對暖機期: ['核對暖機期', 'Checking indicator warmup'],
+  取消中: ['取消中', 'Canceling'],
+  已取消: ['已取消', 'Canceled'],
+  回測完成: ['回測完成', 'Completed'],
+  回測失敗: ['回測失敗', 'Failed'],
+  回測中斷: ['回測中斷', 'Interrupted'],
+  queued: ['已排隊', 'Queued'],
+  running: ['回測中', 'Running'],
+  completed: ['回測完成', 'Completed'],
+  failed: ['回測失敗', 'Failed'],
+  canceled: ['已取消', 'Canceled'],
+};
+
+const CJK_RE = /[\u4e00-\u9fff]/;
+
+export function localizeBacktestStageLabel(raw: string | null | undefined, msg: MsgFn): string {
+  const s = (raw ?? '').trim();
+  if (!s) return '';
+  const exact = STAGE_LABEL_EXACT[s] ?? STAGE_LABEL_EXACT[s.toLowerCase()];
+  if (exact) return msg(exact[0], exact[1]);
+
+  const mOutlier = s.match(/^極端標的壓測\s*\((\d+\/\d+)\)$/);
+  if (mOutlier) return msg(s, `Outlier stress test (${mOutlier[1]})`);
+
+  const mPlateau = s.match(/^參數高原壓測\s*\((\d+\/\d+)\)$/);
+  if (mPlateau) return msg(s, `Parameter plateau stress (${mPlateau[1]})`);
+
+  const mPrefix = s.match(/^20 切點前視驗證\s*\((\d+\/\d+)\)$/);
+  if (mPrefix) return msg(s, `20-cutpoint lookahead check (${mPrefix[1]})`);
+
+  if (CJK_RE.test(s)) {
+    return msg(s, 'Processing backtest');
+  }
+  return s;
+}

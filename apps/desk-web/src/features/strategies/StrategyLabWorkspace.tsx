@@ -125,7 +125,7 @@ const STRATEGY_SHORT_NAMES: Record<string, readonly [string, string]> = {
 const PRESET_LABELS: Record<string, readonly [string, string]> = {
   standard: ['標準', 'Standard'],
   jlaw_vcp: ['JLaw 波段組', 'JLaw Swing Pack'],
-  qullamaggie: ['JLaw 波段組', 'Qullamaggie Swing Pack'],
+  qullamaggie: ['Qullamaggie 波段組', 'Qullamaggie Swing Pack'],
   classic_trend: ['經典趨勢組', 'Classic Trend Pack'],
   mean_reversion: ['均值回歸組', 'Mean Reversion Pack'],
 };
@@ -1327,9 +1327,9 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
                 <thead>
                   <tr>
                     <th>{msg('代號／收盤', 'Symbol / Close')}</th>
-                    <th>Stage 2</th>
+                    <th>{msg('第二階段', 'Stage 2')}</th>
                     <th>{msg('VCP 狀態', 'VCP Status')}</th>
-                    <th>RS vs SPY</th>
+                    <th>{msg('相對強弱 (RS)', 'RS vs SPY')}</th>
                     <th>{msg('符合策略', 'Matched Strategies')}</th>
                     <th>{msg('建議止損價', 'Suggested Stop')}</th>
                     <th>{msg('1% 風險估算股數', '1% Risk Shares')}</th>

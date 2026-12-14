@@ -2,8 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState, type JSX, type Keybo
 import { useServerSession } from '../../app/ServerSession';
 import { useTimezone } from '../../app/TimezoneContext';
 import { formatTimestamp } from '../../shared/time/formatters';
+import { getSessionCacheEpoch, subscribeSessionCacheClear } from '../../shared/cache/deskCache';
 import { localizeOrderStatus, localizeStrategyName } from '../../shared/i18n/backendText';
 import { useI18n } from '../../shared/i18n/I18nContext';
+import {
+  localizeCustomStrategyName,
+  localizeSector,
+  localizeSwingBlockLabel,
+  localizeSwingBlockSummary,
+  localizeSwingError,
+  localizeSwingJournalNote,
+  localizeSwingLifecycleEvent,
+  localizeSwingVetoReason,
+} from '../../shared/i18n/swingText';
 import {
   decideSwingProposal,
   fetchCustomStrategies,
@@ -12,6 +23,7 @@ import {
   fetchSwingPositions,
   fetchSwingProposals,
   fetchSwingStatus,
+  translateSwingProposal,
   triggerPanicFlatten,
   triggerPanicUnlock,
   triggerSwingScan,
@@ -40,6 +52,37 @@ import {
 } from './demo-data';
 
 type DeskSubTab = 'queue' | 'positions' | 'journal';
+
+const blockEEnCache = new Map<string, string>();
+const blockEInflight = new Map<string, Promise<string>>();
+const blockEFailed = new Set<string>();
+
+subscribeSessionCacheClear(() => {
+  blockEEnCache.clear();
+  blockEInflight.clear();
+  blockEFailed.clear();
+});
+
+function requestProposalSummaryEn(proposalId: string): Promise<string> {
+  const existing = blockEInflight.get(proposalId);
+  if (existing) return existing;
+  const startEpoch = getSessionCacheEpoch();
+  const req = translateSwingProposal(proposalId)
+    .then((res) => {
+      const text = (res.summary_en ?? '').trim();
+      if (text && getSessionCacheEpoch() === startEpoch) {
+        blockEEnCache.set(proposalId, text);
+      }
+      return text;
+    })
+    .finally(() => {
+      if (blockEInflight.get(proposalId) === req) {
+        blockEInflight.delete(proposalId);
+      }
+    });
+  blockEInflight.set(proposalId, req);
+  return req;
+}
 
 interface AutoTradeDeskProps {
   onInspectSymbol?: (symbol: string) => void;
@@ -196,6 +239,9 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
   const [showHistorical, setShowHistorical] = useState<boolean>(false);
+  const [evidenceOpen, setEvidenceOpen] = useState<boolean>(false);
+  const [translatedBlockE, setTranslatedBlockE] = useState<Record<string, string>>({});
+  const [translatingPid, setTranslatingPid] = useState<string>('');
 
   // Panic / Flat All 2-step modal state
   const [panicOpen, setPanicOpen] = useState<boolean>(false);
@@ -360,8 +406,16 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
     REDUCE: msg('買入 · 半倉', 'Buy · Half Size'),
     VETO: msg('不買入', 'No Trade'),
   })[proposal.verdict_code];
+  useEffect(() => {
+    return subscribeSessionCacheClear(() => {
+      setTranslatedBlockE({});
+      setTranslatingPid('');
+    });
+  }, []);
+
   function openEvidence(proposalId: string, trigger: HTMLButtonElement | null) {
     setSelectedPid(proposalId);
+    setEvidenceOpen(true);
     if (!evidence.current || evidence.current.open) return;
     evidenceTrigger.current = trigger;
     evidence.current.showModal();
@@ -389,6 +443,51 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       row?.parentElement?.querySelectorAll<HTMLButtonElement>('[data-evidence-trigger]')[next]?.focus();
     }
   }
+  const selectedAiBlock = selectedProposal?.scorecard.blocks?.find((b) => b.key === 'ai_qualitative');
+  const selectedProposalId = selectedProposal?.proposal_id ?? '';
+  const cachedRemoteSummaryEn = selectedProposalId
+    ? (translatedBlockE[selectedProposalId] ?? blockEEnCache.get(selectedProposalId))
+    : undefined;
+  const needsBlockETranslate = Boolean(
+    isLive &&
+      evidenceOpen &&
+      lang === 'en' &&
+      selectedProposalId &&
+      selectedAiBlock &&
+      !cachedRemoteSummaryEn &&
+      !blockEFailed.has(selectedProposalId) &&
+      localizeSwingBlockSummary(selectedAiBlock, 'en').needsRemoteTranslation,
+  );
+
+  useEffect(() => {
+    if (!needsBlockETranslate || !selectedProposalId) return;
+    let cancelled = false;
+    const startEpoch = getSessionCacheEpoch();
+    setTranslatingPid(selectedProposalId);
+    void requestProposalSummaryEn(selectedProposalId)
+      .then((text) => {
+        if (cancelled || getSessionCacheEpoch() !== startEpoch) return;
+        if (text) {
+          setTranslatedBlockE((prev) => ({ ...prev, [selectedProposalId]: text }));
+        } else {
+          blockEFailed.add(selectedProposalId);
+        }
+      })
+      .catch(() => {
+        if (!cancelled && getSessionCacheEpoch() === startEpoch) {
+          blockEFailed.add(selectedProposalId);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setTranslatingPid((cur) => (cur === selectedProposalId ? '' : cur));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsBlockETranslate, selectedProposalId]);
+
   const strategyLabel = (key: string, fallback: string) => localizeStrategyName(key, fallback, lang);
 
   const handleModeChange = async (nextMode: SwingExecutionMode) => {
@@ -424,7 +523,12 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       setConfigData(updated);
       await loadAll();
     } catch (err) {
-      setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Mode update failed' });
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error
+          ? localizeSwingError(err.message, lang)
+          : msg('執行模式更新失敗', 'Mode update failed'),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -458,7 +562,12 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       setConfigData(updated);
       await loadAll();
     } catch (err) {
-      setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Profile update failed' });
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error
+          ? localizeSwingError(err.message, lang)
+          : msg('AI 風格更新失敗', 'Profile update failed'),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -486,7 +595,12 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       setConfigData(updated);
       if (custom) setCustomList(updated.custom_strategies);
     } catch (err) {
-      setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Toggle failed' });
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error
+          ? localizeSwingError(err.message, lang)
+          : msg('策略狀態切換失敗', 'Toggle failed'),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -519,7 +633,12 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
         proposals: prev.proposals.map((p) => (p.proposal_id === proposalId ? { ...p, ...res.proposal } : p)),
       }));
     } catch (err) {
-      setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Decision failed' });
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error
+          ? localizeSwingError(err.message, lang)
+          : msg('方案核准／略過失敗', 'Decision failed'),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -546,7 +665,12 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       });
       await loadAll();
     } catch (err) {
-      setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Scan failed' });
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error
+          ? localizeSwingError(err.message, lang)
+          : msg('盤前掃描失敗', 'Scan failed'),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -584,7 +708,12 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       });
       await loadAll();
     } catch (err) {
-      setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Control command failed' });
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error
+          ? localizeSwingError(err.message, lang)
+          : msg('控制指令送出失敗', 'Control command failed'),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -613,7 +742,12 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       setNotice({ tone: 'info', text: msg('已觸發緊急全平並鎖定系統（DISARMED）。', 'Panic flatten executed and system locked DISARMED.') });
       await loadAll();
     } catch (err) {
-      setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Panic flatten failed' });
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error
+          ? localizeSwingError(err.message, lang)
+          : msg('緊急全平送出失敗', 'Panic flatten failed'),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -639,7 +773,12 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       setUnlockToken('');
       await loadAll();
     } catch (err) {
-      setNotice({ tone: 'error', text: err instanceof Error ? err.message : 'Unlock failed' });
+      setNotice({
+        tone: 'error',
+        text: err instanceof Error
+          ? localizeSwingError(err.message, lang)
+          : msg('解除緊急鎖定失敗', 'Unlock failed'),
+      });
     } finally {
       setBusyAction(null);
     }
@@ -665,7 +804,10 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       mode: row.mode ?? configData.config.strategy_states?.[row.id] ?? (row.enabled ? 'armed' : 'off'),
     })),
     ...customList.map((row) => ({
-      id: row.strategy_id, label: row.name, custom: true, canArm: row.gate_passed,
+      id: row.strategy_id,
+      label: localizeCustomStrategyName(row.strategy_id, row.name, lang),
+      custom: true,
+      canArm: row.gate_passed,
       mode: row.mode ?? configData.config.custom_strategy_states?.[row.strategy_id] ?? (row.enabled_for_auto_trade ? 'armed' : 'off'),
     })),
   ];
@@ -687,7 +829,7 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
               <span className="pill gray">{msg('示範預覽', 'Demo Preview')}</span>
             )}
             {statusData.hard_locked && (
-              <span className="pill down">{msg('已緊急鎖定 DISARMED', 'LOCKED DISARMED')}</span>
+              <span className="pill down">{msg('已緊急鎖定（停機）', 'LOCKED DISARMED')}</span>
             )}
           </div>
           <p>
@@ -827,7 +969,7 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
             {riskPercentAvailable && gap?.gap_through_extra_loss_pct != null && <small> / {gap.gap_through_extra_loss_pct}%</small>}
           </div>
           <div className="foot">
-            {gap && <span>{gap.sector} {gap.gap_shock_pct}% · {msg('推算總損失', 'Projected loss')} {fmtUsd(gap.projected_total_gap_loss_usd)}<br /></span>}
+            {gap && <span>{localizeSector(gap.sector, lang)} {gap.gap_shock_pct}% · {msg('推算總損失', 'Projected loss')} {fmtUsd(gap.projected_total_gap_loss_usd)}<br /></span>}
             {msg('純風險顯示不擋單', 'Risk display only')}
           </div>
         </div>
@@ -1125,7 +1267,10 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
               data-testid="scorecard-moment"
               aria-labelledby="swing-evidence-title"
               onKeyDown={(event) => navigateEvidence(event, true)}
-              onClose={() => evidenceTrigger.current?.focus()}
+              onClose={() => {
+                setEvidenceOpen(false);
+                evidenceTrigger.current?.focus();
+              }}
             >
               <div className="swing-evidence-top">
                 <h2 id="swing-evidence-title">{msg('交易證據', 'Trade Evidence')} · {selectedProposal.symbol}</h2>
@@ -1157,11 +1302,11 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
                         `建議投入 ${fmtUsd(selectedProposal.notional_usd)}（${selectedProposal.suggested_shares} 股）· 觸及 ${fmtPrice(selectedProposal.stop_price)} 停損最多虧 ${fmtUsd(selectedProposal.max_loss_usd)}`,
                         `Size ${fmtUsd(selectedProposal.notional_usd)} (${selectedProposal.suggested_shares} sh) · Max risk ${fmtUsd(selectedProposal.max_loss_usd)} at ${fmtPrice(selectedProposal.stop_price)}`,
                       )
-                    : (lang === 'zh-TW' && selectedProposal.scorecard.veto_reason_zh)
-                      || executionStatusLabel(selectedProposal.execution_status, msg)}
+                    : (localizeSwingVetoReason(selectedProposal.scorecard, lang)
+                      || executionStatusLabel(selectedProposal.execution_status, msg))}
                 </span>
                 <span className="muted swing-num">
-                  {selectedProposal.sector} · {msg('追價上限', 'Max Chase')} {fmtPrice(selectedProposal.max_chase_price)}
+                  {localizeSector(selectedProposal.sector, lang)} · {msg('追價上限', 'Max Chase')} {fmtPrice(selectedProposal.max_chase_price)}
                   {' · '}{msg('2R 目標', '2R Target')} {fmtPrice(selectedProposal.target_2r_price)}
                   {' · '}{msg('客觀', 'Objective')} {selectedProposal.objective_score_7}/7
                   {selectedProposal.ai_score_3 !== null && ` · AI ${selectedProposal.ai_score_3}/3`}
@@ -1184,10 +1329,19 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
                           : blk.tone === 'muted'
                             ? 'muted-bar'
                             : '';
+                    const isTranslatingThisBlock =
+                      lang === 'en' &&
+                      blk.key === 'ai_qualitative' &&
+                      translatingPid === selectedProposal.proposal_id;
+                    const localizedSummary = localizeSwingBlockSummary(
+                      blk,
+                      lang,
+                      blk.key === 'ai_qualitative' ? cachedRemoteSummaryEn : undefined,
+                    );
                     return (
                       <div key={blk.key} className="swing-factor">
                         <div className="swing-factor-head">
-                          <span className="swing-factor-name">{blk.label_zh}</span>
+                          <span className="swing-factor-name">{localizeSwingBlockLabel(blk, lang)}</span>
                           <span className="swing-factor-score swing-num">
                             {blk.score} / {blk.max_score}
                           </span>
@@ -1196,7 +1350,9 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
                           <div className={`swing-meter-fill ${barTone}`} style={{ width: `${pct}%` }} />
                         </div>
                         <div className="swing-factor-note">
-                          {blk.summary_zh}
+                          {isTranslatingThisBlock
+                            ? 'Translating AI audit summary…'
+                            : localizedSummary.text}
                           {blk.evidence_ids.length > 0 && (
                             <span className="swing-code-id"> [{blk.evidence_ids.join(', ')}]</span>
                           )}
@@ -1212,14 +1368,17 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
                     {msg('執行生命週期軌道（非阻塞審計）', 'Execution Lifecycle Rail (Non-Blocking)')}
                   </div>
                   <div className="swing-rail">
-                    {selectedProposal.lifecycle_events.map((ev, idx) => (
-                      <div key={`${ev.stage}-${idx}`} className="swing-rail-step">
-                        <span className={`swing-rail-dot ${ev.state}`} />
-                        <div className="swing-rail-time swing-num">{formatTimestamp(ev.at, zone)}</div>
-                        <div className="swing-rail-label">{ev.label_zh}</div>
-                        <div className="swing-rail-detail">{ev.detail_zh}</div>
-                      </div>
-                    ))}
+                    {selectedProposal.lifecycle_events.map((ev, idx) => {
+                      const localizedEv = localizeSwingLifecycleEvent(ev, lang);
+                      return (
+                        <div key={`${ev.stage}-${idx}`} className="swing-rail-step">
+                          <span className={`swing-rail-dot ${ev.state}`} />
+                          <div className="swing-rail-time swing-num">{formatTimestamp(ev.at, zone)}</div>
+                          <div className="swing-rail-label">{localizedEv.label}</div>
+                          <div className="swing-rail-detail">{localizedEv.detail}</div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -1274,7 +1433,7 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
                       <tr key={pos.entry_id}>
                         <td><strong>{pos.symbol}</strong></td>
                         <td>{strategyLabel(pos.strategy, pos.strategy_label_zh)}</td>
-                        <td>{pos.sector}</td>
+                        <td>{localizeSector(pos.sector, lang)}</td>
                         <td className="r swing-num">{pos.qty}</td>
                         <td className="r swing-num">{fmtPrice(pos.entry_price)}</td>
                         <td className="r swing-num">{fmtPrice(pos.current_price)}</td>
@@ -1333,7 +1492,7 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
                             <strong>{ext.symbol}</strong>{' '}
                             <span className="pill gray">{msg('外部手動', 'External')}</span>
                           </td>
-                          <td>{ext.sector}</td>
+                          <td>{localizeSector(ext.sector, lang)}</td>
                           <td className="r swing-num">{ext.qty}</td>
                           <td className="r swing-num">
                             {fmtPrice(ext.avg_entry_price)} / {fmtPrice(ext.current_price)}
@@ -1436,7 +1595,7 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
                         <td className="r swing-num">
                           {row.trades_opened} / {row.trades_closed} / {row.ai_vetoed}
                         </td>
-                        <td>{row.notes}</td>
+                        <td>{localizeSwingJournalNote(row.notes, lang)}</td>
                       </tr>
                     );
                   })
@@ -1451,10 +1610,10 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       {panicOpen && (
         <div className="swing-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="panic-modal-title">
           <div className="swing-modal">
-            <h2 id="panic-modal-title">{msg('確認執行緊急全平（Panic / Flat All）', 'Confirm Panic / Flat All')}</h2>
+            <h2 id="panic-modal-title">{msg('確認執行緊急全平', 'Confirm Panic / Flat All')}</h2>
             <p className="muted">
               {msg(
-                '此操作將立即暫停所有新單、撤銷掛單並送出系統持倉平倉指令，並將自動交易鎖定為 DISARMED 直到你手動解鎖。請輸入 FLAT 確認：',
+                '此操作將立即暫停所有新單、撤銷掛單並送出系統持倉平倉指令，並將自動交易鎖定停機直到你手動解鎖。請輸入 FLAT 確認：',
                 'This will immediately pause new entries, dispatch close orders for system lots, and lock the engine DISARMED. Type FLAT to confirm:',
               )}
             </p>
@@ -1496,7 +1655,7 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       {unlockOpen && (
         <div className="swing-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="unlock-modal-title">
           <div className="swing-modal">
-            <h2 id="unlock-modal-title">{msg('解除緊急鎖定（DISARMED）', 'Unlock DISARMED Lock')}</h2>
+            <h2 id="unlock-modal-title">{msg('解除緊急鎖定', 'Unlock DISARMED Lock')}</h2>
             <p className="muted">
               {msg(
                 '解鎖後系統仍維持暫停新單狀態，須另按「恢復新單」才會開始進場。請輸入 UNLOCK 確認：',

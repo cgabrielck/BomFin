@@ -84,6 +84,7 @@ class FineSignalCandidate:
     layer0_blocked: bool = False
     layer0_reason_code: str | None = None
     layer0_reason_zh: str | None = None
+    layer0_reason_en: str | None = None
     days_to_earnings: int | None = None
     adv20_usd: Decimal = Decimal('0')
 
@@ -110,6 +111,7 @@ class FineSignalCandidate:
             'layer0_blocked': self.layer0_blocked,
             'layer0_reason_code': self.layer0_reason_code,
             'layer0_reason_zh': self.layer0_reason_zh,
+            'layer0_reason_en': self.layer0_reason_en,
             'days_to_earnings': self.days_to_earnings,
             'adv20_usd': str(_r2(self.adv20_usd)),
         }
@@ -504,6 +506,7 @@ def run_four_stage_scan(
                     'layer0_blocked': True,
                     'layer0_reason_code': 'dedup_cross_strategy_same_day',
                     'layer0_reason_zh': '同標的已由評分更高策略選中，不重複買入',
+                    'layer0_reason_en': 'Symbol already selected by a higher-scoring strategy; duplicate entry skipped.',
                 }
             )
         )
@@ -518,6 +521,7 @@ def run_four_stage_scan(
                         'layer0_blocked': True,
                         'layer0_reason_code': 'already_held',
                         'layer0_reason_zh': '帳戶已持有同一檔標的，不重複買入',
+                        'layer0_reason_en': 'Symbol is already held or pending in account; duplicate entry skipped.',
                     }
                 )
             )
@@ -538,6 +542,7 @@ def run_four_stage_scan(
                                 'layer0_blocked': True,
                                 'layer0_reason_code': f'earnings_blackout_{days_to_earn}d',
                                 'layer0_reason_zh': f'{days_to_earn} 個交易日後公布業績，為避開跳空缺口暫避',
+                                'layer0_reason_en': f'Earnings in {days_to_earn} trading days; skipped to avoid gap risk.',
                             }
                         )
                     )
@@ -553,6 +558,7 @@ def run_four_stage_scan(
                         'layer0_blocked': True,
                         'layer0_reason_code': 'macro_event_shield_day',
                         'layer0_reason_zh': f"今日為重大總經事件日（{nxt.get('label', 'CPI/FOMC')}），暫停開新倉",
+                        'layer0_reason_en': f"Major macro event day ({nxt.get('label', 'CPI/FOMC')}); new entries paused.",
                     }
                 )
             )

@@ -100,19 +100,19 @@ function formatPlateauOverallBadge(
   }
   if (code === 'PASS') {
     return {
-      text: `${msg('高原穩健', 'Plateau stable')} · PASS`,
+      text: msg('高原穩健 · 通過', 'Plateau stable · PASS'),
       className: 'studio-badge studio-pass',
     };
   }
   if (code === 'OVERFIT_CLIFF') {
     return {
-      text: `${msg('鄰域懸崖過擬合', 'Overfit cliff')} · OVERFIT_CLIFF`,
+      text: msg('鄰域懸崖過擬合 · 未通過', 'Overfit cliff · OVERFIT_CLIFF'),
       className: 'studio-badge studio-fail',
     };
   }
   if (code === 'NO_PERTURBABLE_PARAMETERS') {
     return {
-      text: `${msg('無可擾動數值參數', 'No perturbable parameters')} · NO_PERTURBABLE_PARAMETERS`,
+      text: msg('無可擾動數值參數', 'No perturbable parameters'),
       className: 'studio-badge',
     };
   }
@@ -184,7 +184,7 @@ function orderedPlateauPoints(param: BacktestParameterPlateau): BacktestPlateauP
 }
 
 function formatDeltaLabel(deltaPct: number, msg: MsgFn): string {
-  if (deltaPct === 0) return msg('Baseline 0%', 'Baseline 0%');
+  if (deltaPct === 0) return msg('基準 0%', 'Baseline 0%');
   if (deltaPct > 0) return `+${deltaPct}%`;
   return `${deltaPct}%`;
 }
@@ -230,7 +230,7 @@ export function BacktestAuditDetailTab({
   const outlierScenarios = [
     {
       id: 'baseline',
-      title: msg('全樣本 Baseline', 'Full-sample Baseline'),
+      title: msg('全樣本基準', 'Full-sample Baseline'),
       netReturn: baselineNetRet,
       profitFactor: baselinePf,
       sharpe: baselineSharpe,

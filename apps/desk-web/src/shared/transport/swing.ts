@@ -202,21 +202,29 @@ export interface SwingStatusResponse {
 export interface ScorecardBlock {
   key: string;
   label_zh: string;
+  label_en?: string;
   score: string;
   max_score: string;
   kind: 'objective' | 'ai_qualitative' | 'hard_veto';
   tone: 'normal' | 'muted' | 'warn' | 'down';
   summary_zh: string;
+  summary_en?: string;
   evidence_ids: string[];
 }
+
+export type SwingProposalBlock = ScorecardBlock;
 
 export interface ProposalLifecycleEvent {
   at: string;
   stage: string;
   label_zh: string;
+  label_en?: string;
   detail_zh: string;
+  detail_en?: string;
   state: 'done' | 'wait' | 'blocked';
 }
+
+export type SwingLifecycleEvent = ProposalLifecycleEvent;
 
 export interface SwingProposalRecord {
   proposal_id: string;
@@ -257,8 +265,12 @@ export interface SwingProposalRecord {
     ai_score_3?: string | null;
     verdict_code?: string;
     verdict_label_zh?: string;
+    verdict_label_en?: string;
+    veto_reason_code?: string | null;
     veto_reason_zh?: string | null;
+    veto_reason_en?: string | null;
     size_subtitle_zh?: string | null;
+    size_subtitle_en?: string | null;
     blocks?: ScorecardBlock[];
   };
   lifecycle_events: ProposalLifecycleEvent[];
@@ -454,6 +466,12 @@ export const decideSwingProposal = (proposalId: string, decision: 'approve' | 'r
   requestJson<{ proposal: SwingProposalRecord }>(
     `/v1/swing/proposals/${encodeURIComponent(proposalId)}/decision`,
     { method: 'POST', body: { decision } },
+  );
+
+export const translateSwingProposal = (proposalId: string, signal?: AbortSignal) =>
+  requestJson<{ proposal_id: string; target_lang: string; summary_en: string; cached: boolean }>(
+    `/v1/swing/proposals/${encodeURIComponent(proposalId)}/translate`,
+    { method: 'POST', body: { target_lang: 'en' }, signal },
   );
 
 export const triggerSwingScan = (payload: { force_refresh?: boolean; use_llm?: boolean; mode?: SwingScanMode } = {}) =>

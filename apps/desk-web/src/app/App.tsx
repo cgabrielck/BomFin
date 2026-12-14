@@ -256,7 +256,14 @@ function AppShell() {
   }, []);
 
   const handleAskAi = useCallback((targetSymbol: string, playbookLens: ChatPlaybookLens) => {
-    const lensLabel = playbookLens === 'jlaw_vcp' ? 'JLaw VCP' : playbookLens;
+    const lensLabel =
+      playbookLens === 'jlaw_vcp'
+        ? 'JLaw VCP'
+        : playbookLens === 'qullamaggie'
+          ? msg('Qullamaggie 動能', 'Qullamaggie Momentum')
+          : playbookLens === 'defensive'
+            ? msg('穩健防禦', 'Defensive Risk')
+            : msg('標準綜合', 'Standard Overview');
     setChatContext({
       nonce: Date.now(),
       lens: playbookLens,
@@ -355,7 +362,7 @@ function AppShell() {
           <div className="sidebar-scroll">
             <div className="brand">
               BomFin<i>.</i>
-              <small>EQUITY DESK</small>
+              <small>{msg('美股工作台', 'EQUITY DESK')}</small>
             </div>
             <nav className="nav-group">
               <button

@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
 import {
   containsCjk,
+  localizeAssetClass,
   localizeBackupStatus,
+  localizeBasisSource,
   localizeMarketQuality,
   localizeMismatchCode,
   localizeOrderStatus,
+  localizeSleeveLabel,
   localizeStrategyName,
 } from '../../shared/i18n/backendText';
 import { useI18n } from '../../shared/i18n/I18nContext';
@@ -341,7 +344,7 @@ export default function AccountWorkspace() {
                     {' · '}
                     {observation.complete
                       ? msg('本次讀取完整', 'Complete read')
-                      : observation.reasons.join(msg('、', ', '))}
+                      : observation.reasons.map((r) => localizeMismatchCode(r, lang)).join(msg('、', ', '))}
                   </div>
                 </article>
               </div>
@@ -695,7 +698,7 @@ export default function AccountWorkspace() {
                 <div className="muted-copy">{msg('總曝險已用 / 上限', 'Gross Exposure')}</div>
                 <strong>${ops.portfolio_budget.total_used_exposure_usd} / ${ops.portfolio_budget.account_gross_cap_usd}</strong>
                 <div>
-                  {msg('來源', 'Basis')}: {ops.portfolio_budget.basis_source ?? 'preview'}
+                  {msg('來源', 'Basis')}: {localizeBasisSource(ops.portfolio_budget.basis_source, lang)}
                   {ops.portfolio_budget.basis_available === false && ` · ${msg('基準未驗', 'unverified')}`}
                 </div>
               </div>
@@ -722,7 +725,8 @@ export default function AccountWorkspace() {
               {ops.portfolio_budget.sleeves.map((s) => (
                 <div key={s.sleeve_id} className="sleeve-row">
                   <span>
-                    <strong>{s.sleeve_id}</strong> ({s.asset_class}) ·{' '}
+                    <strong>{localizeSleeveLabel(s.sleeve_id, lang)}</strong>{' '}
+                    <span className="muted-copy">({s.sleeve_id} · {localizeAssetClass(s.asset_class, lang)})</span> ·{' '}
                     <span className={`pill ${s.enabled ? 'up' : 'gray'}`}>
                       {s.enabled ? msg('已啟用規格', 'Enabled') : msg('預設停用', 'Disabled')}
                     </span>

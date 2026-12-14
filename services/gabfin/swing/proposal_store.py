@@ -20,6 +20,7 @@ from typing import Any
 from gabfin.storage.database import open_database
 
 EXPIRED_DETAIL_ZH = '歷史／已過期（非當日方案，不執行買入）'
+EXPIRED_DETAIL_EN = 'Historical / expired (prior trading day; no entry will be executed).'
 
 EXECUTION_STATUS_LABELS_ZH: dict[str, str] = {
     'waiting_trigger': '等待觸價買入',
@@ -79,7 +80,9 @@ class SwingProposalStore:
                     stage TEXT NOT NULL,
                     label_zh TEXT NOT NULL,
                     detail_zh TEXT NOT NULL,
-                    state TEXT NOT NULL
+                    state TEXT NOT NULL,
+                    label_en TEXT,
+                    detail_en TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_swing_events_pid ON swing_proposal_events(proposal_id, seq);
                 CREATE TABLE IF NOT EXISTS swing_scan_runs (
@@ -89,6 +92,12 @@ class SwingProposalStore:
                     created_at TEXT NOT NULL
                 );
             ''')
+            existing_event_cols = {
+                row[1] for row in db.execute('PRAGMA table_info(swing_proposal_events)').fetchall()
+            }
+            for col_name in ('label_en', 'detail_en'):
+                if col_name not in existing_event_cols:
+                    db.execute(f'ALTER TABLE swing_proposal_events ADD COLUMN {col_name} TEXT')
 
     @contextmanager
     def db(self):
@@ -136,8 +145,8 @@ class SwingProposalStore:
                     (EXPIRED_DETAIL_ZH, now_s, pid),
                 )
                 db.execute(
-                    'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state) VALUES(?,?,?,?,?,?)',
-                    (pid, now_s, 'day_expired', '歷史／已過期', EXPIRED_DETAIL_ZH, 'blocked'),
+                    'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state, label_en, detail_en) VALUES(?,?,?,?,?,?,?,?)',
+                    (pid, now_s, 'day_expired', '歷史／已過期', EXPIRED_DETAIL_ZH, 'blocked', 'Historical / Expired', EXPIRED_DETAIL_EN),
                 )
             return len(stale)
 
@@ -205,7 +214,7 @@ class SwingProposalStore:
                 db.execute('DELETE FROM swing_proposal_events WHERE proposal_id=?', (pid,))
                 for ev in initial_events:
                     db.execute(
-                        'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state) VALUES(?,?,?,?,?,?)',
+                        'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state, label_en, detail_en) VALUES(?,?,?,?,?,?,?,?)',
                         (
                             pid,
                             str(ev.get('at') or now_s),
@@ -213,18 +222,56 @@ class SwingProposalStore:
                             str(ev.get('label_zh') or ''),
                             str(ev.get('detail_zh') or ''),
                             str(ev.get('state') or 'done'),
+                            str(ev['label_en']) if ev.get('label_en') else None,
+                            str(ev['detail_en']) if ev.get('detail_en') else None,
                         ),
                     )
             row = db.execute('SELECT * FROM swing_proposals WHERE proposal_id=?', (pid,)).fetchone()
             return self._inflate(db, row)
 
-    def append_event(self, proposal_id: str, *, stage: str, label_zh: str, detail_zh: str, state: str = 'done') -> None:
+    def append_event(
+        self,
+        proposal_id: str,
+        *,
+        stage: str,
+        label_zh: str,
+        detail_zh: str,
+        state: str = 'done',
+        label_en: str | None = None,
+        detail_en: str | None = None,
+    ) -> None:
         now_s = self.clock().astimezone(timezone.utc).isoformat()
         with self.db() as db:
             db.execute(
-                'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state) VALUES(?,?,?,?,?,?)',
-                (str(proposal_id), now_s, stage, label_zh, detail_zh, state),
+                'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state, label_en, detail_en) VALUES(?,?,?,?,?,?,?,?)',
+                (str(proposal_id), now_s, stage, label_zh, detail_zh, state, label_en, detail_en),
             )
+
+    def save_scorecard_block_translation(
+        self,
+        proposal_id: str,
+        *,
+        block_key: str,
+        summary_en: str,
+    ) -> dict[str, Any]:
+        """Persist a translated English summary into a proposal's scorecard block."""
+        now_s = self.clock().astimezone(timezone.utc).isoformat()
+        with self.db() as db:
+            row = db.execute('SELECT * FROM swing_proposals WHERE proposal_id=?', (str(proposal_id),)).fetchone()
+            if row is None:
+                raise KeyError(f'proposal_not_found:{proposal_id}')
+            card = json.loads(row['scorecard_json'] or '{}')
+            blocks = card.get('blocks')
+            if isinstance(blocks, list):
+                for blk in blocks:
+                    if isinstance(blk, dict) and blk.get('key') == block_key:
+                        blk['summary_en'] = summary_en
+            db.execute(
+                'UPDATE swing_proposals SET scorecard_json=?, updated_at=? WHERE proposal_id=?',
+                (json.dumps(card, ensure_ascii=False), now_s, str(proposal_id)),
+            )
+            updated = db.execute('SELECT * FROM swing_proposals WHERE proposal_id=?', (str(proposal_id),)).fetchone()
+            return self._inflate(db, updated)
 
     def decide_proposal(self, proposal_id: str, *, decision: str, actor: str = 'owner') -> dict[str, Any]:
         """Approve or reject a pending proposal in `semi_auto` (半人工操作) mode."""
@@ -249,8 +296,12 @@ class SwingProposalStore:
                     (now_s, str(proposal_id)),
                 )
                 db.execute(
-                    'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state) VALUES(?,?,?,?,?,?)',
-                    (str(proposal_id), now_s, 'manual_approved', '已人工確認核准', f'操作者 {actor} 核准送入盤中觸價執行', 'done'),
+                    'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state, label_en, detail_en) VALUES(?,?,?,?,?,?,?,?)',
+                    (
+                        str(proposal_id), now_s, 'manual_approved',
+                        '已人工確認核准', f'操作者 {actor} 核准送入盤中觸價執行', 'done',
+                        'Manually Approved', f'Operator {actor} approved this plan for intraday trigger execution.',
+                    ),
                 )
             else:
                 db.execute(
@@ -261,8 +312,12 @@ class SwingProposalStore:
                     (now_s, str(proposal_id)),
                 )
                 db.execute(
-                    'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state) VALUES(?,?,?,?,?,?)',
-                    (str(proposal_id), now_s, 'manual_rejected', '已人工拒絕', f'操作者 {actor} 取消此筆候選單', 'blocked'),
+                    'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state, label_en, detail_en) VALUES(?,?,?,?,?,?,?,?)',
+                    (
+                        str(proposal_id), now_s, 'manual_rejected',
+                        '已人工拒絕', f'操作者 {actor} 取消此筆候選單', 'blocked',
+                        'Manually Rejected', f'Operator {actor} skipped this candidate proposal.',
+                    ),
                 )
             updated = db.execute('SELECT * FROM swing_proposals WHERE proposal_id=?', (str(proposal_id),)).fetchone()
             return self._inflate(db, updated)
@@ -273,10 +328,25 @@ class SwingProposalStore:
         d['manual_approved'] = bool(d.get('manual_approved'))
         d['scorecard'] = json.loads(d.pop('scorecard_json', '{}') or '{}')
         events = conn.execute(
-            'SELECT at, stage, label_zh, detail_zh, state FROM swing_proposal_events WHERE proposal_id=? ORDER BY seq ASC',
+            'SELECT * FROM swing_proposal_events WHERE proposal_id=? ORDER BY seq ASC',
             (d['proposal_id'],),
         ).fetchall()
-        d['lifecycle_events'] = [dict(e) for e in events]
+        inflated_events: list[dict[str, Any]] = []
+        for e in events:
+            raw = dict(e)
+            ev_out: dict[str, Any] = {
+                'at': raw['at'],
+                'stage': raw['stage'],
+                'label_zh': raw['label_zh'],
+                'detail_zh': raw['detail_zh'],
+                'state': raw['state'],
+            }
+            if raw.get('label_en'):
+                ev_out['label_en'] = raw['label_en']
+            if raw.get('detail_en'):
+                ev_out['detail_en'] = raw['detail_en']
+            inflated_events.append(ev_out)
+        d['lifecycle_events'] = inflated_events
         return d
 
 

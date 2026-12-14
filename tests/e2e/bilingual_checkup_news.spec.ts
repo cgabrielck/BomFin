@@ -262,6 +262,7 @@ function buildIntradayAnnotations(symbol: string, timeframe: string) {
 
 async function mockAllRoutes(page: Page) {
   const reportTranslations: Array<{ jobId: string; targetLang: string }> = [];
+  const swingTranslations: string[] = [];
   const chatPosts: Array<Record<string, unknown>> = [];
 
   const zhJob = {
@@ -622,6 +623,28 @@ async function mockAllRoutes(page: Page) {
   await page.route('**/v1/strategies/preferences', (route) =>
     route.fulfill({ json: { preferences: {} } }),
   );
+  await page.route('**/v1/strategies/scan**', (route) =>
+    route.fulfill({
+      json: {
+        as_of: '2026-12-09',
+        cards: [],
+        missing_symbols: [],
+        account_equity: '150000',
+        risk_per_trade_pct: '1.0',
+        mode: 'semi_auto_copilot',
+        execution_authority: 'none',
+      },
+    }),
+  );
+  await page.route('**/v1/strategies/playbooks**', (route) =>
+    route.fulfill({
+      json: {
+        playbooks_available: true,
+        results: [],
+        execution_authority: 'none',
+      },
+    }),
+  );
   await page.route('**/v1/strategies/pinescript**', (route) =>
     route.fulfill({ json: { execution_authority: 'none', lens: 'jlaw_vcp', version: 5, script: '//@version=5', caveat: 'Ref only' } }),
   );
@@ -778,7 +801,269 @@ async function mockAllRoutes(page: Page) {
     });
   });
 
-  return { reportTranslations, chatPosts };
+  await page.route('**/v1/swing/**', async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path.endsWith('/translate')) {
+      swingTranslations.push(path);
+      return route.fulfill({
+        json: {
+          proposal_id: '2026-12-14:AAPL:rsi2_trend_pullback',
+          target_lang: 'en',
+          summary_en: 'iPhone product cycle offers a potential catalyst; no hard-veto risk detected.',
+          cached: false,
+        },
+      });
+    }
+    if (path.endsWith('/status')) {
+      return route.fulfill({
+        json: {
+          as_of: '2026-12-14T14:42:00Z',
+          trading_day: '2026-12-14',
+          execution_mode: 'full_auto',
+          ai_profile: 'balanced',
+          preset: {
+            key: 'balanced', label_zh: '均衡成長', min_ai_score: 72, min_score_10: '7.2',
+            reduce_floor_10: '6.0', use_ai_gate: true, per_trade_risk: '0.0075', daily_loss: '0.03',
+            runtime_drawdown: '0.10', max_total_open_risk: '0.045', max_single_position: '0.20',
+            max_positions: 6, gross_leverage: '1.0', weak_market_action: 'half_size',
+          },
+          controls_connected: true,
+          paused: false,
+          hard_locked: false,
+          panic_lock: { locked: false, locked_at: null, reason: null, actor: null },
+          equity: '100840.00',
+          equity_usd: '100840.00',
+          buying_power: '52640.00',
+          buying_power_usd: '52640.00',
+          equity_source: 'broker_observation',
+          equity_quality: 'fresh',
+          day_pnl_usd: '840.00',
+          day_pnl_pct: '0.84',
+          drawdown_pct: '1.20',
+          portfolio_risk: {
+            equity_usd: '100840.00', open_positions_count: 1, max_positions: 6,
+            gross_exposure_usd: '17366.00', gross_exposure_pct: '17.22',
+            total_open_risk_usd: '836.00', total_open_risk_pct: '0.83',
+            total_principal_risk_usd: '209.00', total_mtm_risk_usd: '836.00',
+            overnight_gap_stress: {
+              sector: 'Tech/Semi', gap_shock_pct: '-8.00',
+              projected_total_gap_loss_usd: '1389.28', projected_total_gap_loss_pct: '1.38',
+              gap_through_extra_loss_usd: '553.28', gap_through_extra_loss_pct: '0.55',
+            },
+            max_total_open_risk_pct: '4.50', remaining_open_risk_pct: '3.67',
+            top_sector: null, sector_breakdown: [], sector_hard_cap_enabled: false,
+          },
+          system_positions_count: 1,
+          external_positions_count: 1,
+          armed_proposals_count: 1,
+          waiting_manual_count: 0,
+          latest_scan: {
+            as_of: '2026-12-14', stage1_scanned_count: 30, stage2_raw_hits_count: 5,
+            stage2_blocked_count: 0, stage2_passed_count: 5, stage3_ai_quota_k: 6,
+            regime: 'neutral', breadth_above_sma50_pct: '55.00',
+            macro_event_shield: { status: 'clear', days_to_next_event: 5, next_event: { day: '2026-12-19', kind: 'FOMC', label: 'FOMC' }, block_entries: false },
+          },
+          macro_event_shield: { status: 'clear', days_to_next_event: 5, next_event: { day: '2026-12-19', kind: 'FOMC', label: 'FOMC' }, block_entries: false },
+          health: { api: { state: 'healthy' }, market: { state: 'healthy' } },
+          sector_hard_cap_enabled: false,
+        },
+      });
+    }
+    if (path.endsWith('/config')) {
+      return route.fulfill({
+        json: {
+          config: {
+            schema_version: '1.0', execution_mode: 'full_auto', ai_profile: 'balanced',
+            enabled_strategies: { rsi2_trend_pullback: true }, enabled_custom_strategies: {},
+            strategy_states: { rsi2_trend_pullback: 'armed' }, custom_strategy_states: {},
+            universe_top_n: 200, updated_at: '2026-12-14T13:15:00Z', updated_by: 'owner',
+          },
+          preset: {
+            key: 'balanced', label_zh: '均衡成長', min_ai_score: 72, min_score_10: '7.2',
+            reduce_floor_10: '6.0', use_ai_gate: true, per_trade_risk: '0.0075', daily_loss: '0.03',
+            runtime_drawdown: '0.10', max_total_open_risk: '0.045', max_single_position: '0.20',
+            max_positions: 6, gross_leverage: '1.0', weak_market_action: 'half_size',
+          },
+          presets: {},
+          built_in_strategies: [
+            { id: 'rsi2_trend_pullback', label_zh: 'RSI(2) 趨勢回檔', enabled: true, default_enabled: true, mode: 'armed' },
+          ],
+          custom_strategies: [],
+          hard_policy_ceilings: { per_trade_risk: '0.01', daily_loss: '0.04', runtime_drawdown: '0.15', gross_leverage: '1.0' },
+          sector_hard_cap_enabled: false,
+        },
+      });
+    }
+    if (path.endsWith('/proposals')) {
+      return route.fulfill({
+        json: {
+          status: 'ok',
+          execution_mode: 'full_auto',
+          ai_profile: 'balanced',
+          latest_scan: null,
+          proposals: [
+            {
+              proposal_id: '2026-12-14:AAPL:rsi2_trend_pullback',
+              trading_day: '2026-12-14',
+              symbol: 'AAPL',
+              strategy: 'rsi2_trend_pullback',
+              strategy_label_zh: 'RSI(2) 趨勢回檔',
+              sector: 'Tech/Semi',
+              sic_code: '3571',
+              side: 'long',
+              entry_price: '212.25',
+              live_price: '213.10',
+              max_chase_price: '215.43',
+              stop_price: '200.75',
+              target_2r_price: '235.25',
+              verdict_code: 'APPROVE',
+              verdict_label_zh: '買入 · 標準倉',
+              execution_status: 'waiting_trigger',
+              status_detail_zh: '全自動模式：等待正常盤觸價買入',
+              total_score_10: '7.6',
+              objective_score_7: '5.5',
+              ai_score_3: '2.1',
+              size_multiplier: '1.0',
+              suggested_shares: 80,
+              notional_usd: '16980.00',
+              max_loss_usd: '920.00',
+              manual_approved: false,
+              scorecard: {
+                total_score_10: '7.6', objective_score_7: '5.5', ai_score_3: '2.1',
+                verdict_code: 'APPROVE', verdict_label_zh: '買入 · 標準倉',
+                blocks: [
+                  { key: 'trend_volume', label_zh: 'A. 趨勢結構與量價品質', score: '1.9', max_score: '2.5', kind: 'objective', tone: 'normal', summary_zh: '中期均線結構過渡，相對強度百分位 86，量能為基準的 1.37 倍。', evidence_ids: [] },
+                  { key: 'rr_strategy_proof', label_zh: 'B. 風報比幾何與策略實證', score: '1.7', max_score: '2.0', kind: 'objective', tone: 'normal', summary_zh: '硬停損距離為 ATR 的 2.5 倍，原始風報比 2.0R，策略基準 PF 1.30。', evidence_ids: [] },
+                  { key: 'regime_sector', label_zh: 'C. 大盤環境與板塊強度', score: '1.0', max_score: '1.5', kind: 'objective', tone: 'normal', summary_zh: '大盤震盪中性，所屬 Tech/Semi 相對動能評估完成，近期無 CPI/FOMC 衝擊。', evidence_ids: [] },
+                  { key: 'portfolio_fit', label_zh: 'D. 組合適配與風險餘裕', score: '0.9', max_score: '1.0', kind: 'objective', tone: 'normal', summary_zh: '同板塊目前 0 檔，組合總止損風險 0.20% / 6.00%。', evidence_ids: [] },
+                  { key: 'ai_qualitative', label_zh: 'E. AI 質性排雷與催化審查', score: '2.1', max_score: '3.0', kind: 'ai_qualitative', tone: 'normal', summary_zh: 'iPhone 20 週年新品布局提供潛在催化，未觸發硬否決。', evidence_ids: ['ev#1'] },
+                ],
+              },
+              lifecycle_events: [
+                { at: '2026-12-14T13:05:00Z', stage: 'stage1_scan', label_zh: '盤前全市場掃描命中', detail_zh: '全掃流動性前 30 檔，RSI(2) 趨勢回檔 條件達標', state: 'done' },
+                { at: '2026-12-14T13:05:01Z', stage: 'layer0_passed', label_zh: '確定性規則初篩通過', detail_zh: '非已持有重複標的、無 5 日內財報黑窗、流動性正常', state: 'done' },
+                { at: '2026-12-14T13:05:02Z', stage: 'scorecard', label_zh: '綜合評分 7.6 / 10（買入 · 標準倉）', detail_zh: '預計買入 80 股（$16980.00），觸及止損最多虧 $920.00', state: 'done' },
+                { at: '2026-12-14T13:05:03Z', stage: 'armed', label_zh: '等待正常盤 WS 觸價', detail_zh: '觸及 $212.25 且不高於追價上限 $215.43 時於 150ms 內送單並掛 GTC 停損', state: 'wait' },
+              ],
+              created_at: '2026-12-14T13:05:00Z',
+              updated_at: '2026-12-14T13:05:03Z',
+            },
+          ],
+        },
+      });
+    }
+    if (path.endsWith('/positions')) {
+      return route.fulfill({
+        json: {
+          equity_usd: '100840.00',
+          portfolio_risk: null,
+          system_positions: [
+            {
+              entry_id: 'lot-1', symbol: 'LLY', instrument: 'eq:LLY', side: 'buy',
+              strategy: 'rsi2_trend_pullback', strategy_label_zh: 'RSI(2) 趨勢回檔',
+              sector: 'Healthcare', qty: '2', entry_price: '1375.14', current_price: '1390.00',
+              initial_stop: '1270.42', active_stop: '1270.42', highest_price: '1395.00',
+              stage: 'initial', broker_stop_id: 'gtc-1', broker_stop_status: 'active',
+              market_value_usd: '2780.00', open_risk_usd: '209.44',
+              principal_risk_usd: '209.44', mtm_risk_usd: '239.16',
+              unrealized_pnl_usd: '29.72', r_multiple: '0.14', opened_at: '2026-12-11T14:35:00Z',
+            },
+          ],
+          external_positions: [],
+        },
+      });
+    }
+    if (path.endsWith('/journal')) {
+      return route.fulfill({
+        json: {
+          status: 'ok', open_count: 1, closed_count: 2, wins: 1, losses: 1,
+          win_rate_pct: '50.00', total_pnl: '420.00', avg_r: '0.45', profit_factor: '1.60',
+          ai_vetoed_count: 1, veto_avoidance_rate_pct: '100.00', ai_net_r_saved: '1.50',
+          daily_rows: [
+            {
+              trading_day: '2026-12-14', equity_start: '100000.00', equity_end: '100420.00',
+              day_pnl: '420.00', day_return_pct: '0.42', spy_return_pct: '0.15', drawdown_pct: '0.00',
+              trades_opened: 1, trades_closed: 1, ai_approved: 1, ai_vetoed: 1,
+              notes: 'AVGO 移動止損上移保護利潤；MU 臨近財報自動暫避',
+            },
+          ],
+          recent_trades: [],
+          counterfactuals: [],
+        },
+      });
+    }
+    if (path.endsWith('/custom-strategies')) {
+      return route.fulfill({
+        json: {
+          strategies: [
+            {
+              strategy_id: 'my_ema21_pullback', name: '自訂 EMA21 縮量回測', yaml_text: '',
+              status: 'gate_passed', gate_passed: true, gate_report: null,
+              enabled_for_auto_trade: false, mode: 'off',
+              created_at: '2026-12-10T00:00:00Z', updated_at: '2026-12-10T00:00:00Z',
+            },
+          ],
+        },
+      });
+    }
+    return route.fulfill({ json: {} });
+  });
+
+  await page.route('**/v1/backtests**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/indicators')) {
+      return route.fulfill({
+        json: {
+          categories: [{ id: 'trend', label: '趨勢與均線', indicators: [{ id: 'ema21', label: '21 日加權均線' }] }],
+          oscillator_group: { indicator_ids: ['rsi14'], warn_above: 2, warning: '同時選用三個以上震盪指標，可能重複衡量同一段漲跌。' },
+          holdout_cutoff: '2025-11-18',
+        },
+      });
+    }
+    if (path.endsWith('/audited-strategies')) {
+      return route.fulfill({ json: { strategies: [] } });
+    }
+    if (path.endsWith('/validate-dsl')) {
+      return route.fulfill({
+        json: { valid: true, ast: { rules: {} }, translation_lines: [], filter_attribution: [] },
+      });
+    }
+    if (path.endsWith('/jobs') && route.request().method() === 'GET') {
+      return route.fulfill({
+        json: {
+          jobs: [
+            {
+              job_id: 'bt-running-1',
+              strategy_version_id: 'ver-001',
+              status: 'running',
+              progress_pct: 68,
+              stage_label: '20 切點前視驗證 (5/20)',
+              cancel_requested: false,
+              audit_passed: false,
+              error_code: null,
+              config: { eval_start: '2022-01-03', eval_end: '2025-11-18', audit_depth: 'full' },
+            },
+          ],
+        },
+      });
+    }
+    return route.fulfill({
+      json: {
+        job_id: 'bt-running-1',
+        strategy_version_id: 'ver-001',
+        status: 'running',
+        progress_pct: 68,
+        stage_label: '20 切點前視驗證 (5/20)',
+        cancel_requested: false,
+        audit_passed: false,
+        error_code: null,
+        config: { eval_start: '2022-01-03', eval_end: '2025-11-18', audit_depth: 'full' },
+      },
+    });
+  });
+
+  return { reportTranslations, swingTranslations, chatPosts };
 }
 
 async function login(
@@ -811,7 +1096,7 @@ test('EN mode renders ZERO CJK characters across all workspaces, tables, news, i
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
-  const { reportTranslations, chatPosts } = await mockAllRoutes(page);
+  const { reportTranslations, swingTranslations, chatPosts } = await mockAllRoutes(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await login(page, market, '#overview');
   page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });
@@ -873,7 +1158,28 @@ test('EN mode renders ZERO CJK characters across all workspaces, tables, news, i
   await assertZeroCjk(page, 'Research Archive EN');
 
   await page.getByTestId('nav-strategies').click();
-  await assertZeroCjk(page, 'Strategy Lab EN');
+  await page.getByRole('list', { name: 'Job history' }).getByRole('button').first().click();
+  await expect(page.getByTestId('studio-job-progress')).toContainText('20-cutpoint lookahead check (5/20)');
+  await assertZeroCjk(page, 'Strategy Lab & Backtest Studio EN');
+
+  // Auto-Trading Console + Trade Evidence drawer (including legacy Chinese-only Block E remote translation)
+  await page.getByTestId('nav-swing').click();
+  await expect(page.getByTestId('auto-trade-desk')).toBeVisible();
+  await assertZeroCjk(page, 'Auto-Trading Queue EN');
+  await page.getByTestId('proposal-row-AAPL').getByRole('button', { name: 'AAPL', exact: true }).click();
+  const evidenceDrawer = page.getByTestId('scorecard-moment');
+  await expect(evidenceDrawer).toBeVisible();
+  await expect(evidenceDrawer).toContainText('A. Trend Structure & Volume Quality');
+  await expect(evidenceDrawer).toContainText('iPhone product cycle offers a potential catalyst');
+  await expect(evidenceDrawer).toContainText('Pre-market universe scan hit');
+  expect(swingTranslations.length).toBe(1);
+  await assertZeroCjk(page, 'Auto-Trading Trade Evidence Drawer EN');
+  await page.keyboard.press('x');
+  await expect(evidenceDrawer).toBeHidden();
+  await page.getByTestId('swing-tab-positions').click();
+  await assertZeroCjk(page, 'Auto-Trading Positions EN');
+  await page.getByTestId('swing-tab-journal').click();
+  await assertZeroCjk(page, 'Auto-Trading Journal EN');
 
   await page.getByRole('button', { name: 'Account & Orders' }).click();
   await expect(page.getByTestId('portfolio-risk-budget')).toBeVisible();

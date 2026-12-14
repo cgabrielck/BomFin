@@ -1255,3 +1255,137 @@ def test_oms_lot_without_position_state_resolves_uuid_to_ticker_and_sector(tmp_p
         assert sys_pos['sector'] == 'Healthcare'
         assert sys_pos['current_price'] == '1390.00'
         assert [p['symbol'] for p in pos['external_positions']] == ['MA']
+
+
+def test_scorecard_and_trade_gate_emit_bilingual_fields():
+    import re
+    from gabfin.ops.swing_config import AI_PROFILE_PRESETS
+    from gabfin.research.trade_gate import parse_ai_audit_json
+    from gabfin.swing.scorecard import QualitativeAuditInput, compute_composite_scorecard
+    from gabfin.swing.universe_engine import FineSignalCandidate
+
+    cjk = re.compile(r'[\u4e00-\u9fff]')
+    audit = parse_ai_audit_json(
+        '{"catalyst_score": 1.1, "risk_score": 1.3, "hard_veto": false, '
+        '"veto_reason_code": null, "summary_zh": "需求指引穩健，建議 1.0x 買入。", '
+        '"summary_en": "Demand guidance is solid; use 1.0x size without Plan B tokens.", '
+        '"evidence_ids": ["ev#1"]}'
+    )
+    assert audit.summary_en == 'Demand guidance is solid; use full size size without audit details audit details.'
+    assert not cjk.search(audit.summary_en)
+
+    cand = FineSignalCandidate(
+        symbol='NVDA', strategy='rsi2_trend_pullback', strategy_label_zh='RSI(2) 趨勢回檔',
+        side='long', signal_day=date(2026, 12, 14), entry_price=D('140.00'),
+        max_chase_price=D('142.10'), stop_price=D('134.00'), target_2r_price=D('152.00'),
+        atr_14=D('3.00'), rs_vs_spy=D('0.18'), rs_percentile=D('88'),
+        volume_ratio_50=D('1.15'), above_ma_stack=True, sector='Tech/Semi',
+        sic_code='3674', sic_description='SEMICONDUCTORS', entry_reason='rsi2_pullback',
+    )
+    card = compute_composite_scorecard(
+        cand, preset=AI_PROFILE_PRESETS['balanced'], equity_usd=D('100000'),
+        regime='risk_on', breadth_pct=D('65.0'), days_to_macro_event=5,
+        ai_audit=QualitativeAuditInput(
+            catalyst_score=D('1.1'), risk_score=D('1.2'),
+            summary_zh='需求穩健，無重大利空。',
+            summary_en='Demand remains solid with no material adverse headlines.',
+            evidence_ids=('ev#1',),
+        ),
+    )
+    payload = card.to_dict()
+    assert payload['verdict_label_en'] == 'Buy · Full Size'
+    assert len(payload['blocks']) == 5
+    for blk in payload['blocks']:
+        assert blk['label_en'] and not cjk.search(blk['label_en'])
+        assert blk['summary_en'] and not cjk.search(blk['summary_en'])
+
+
+def test_proposal_translate_endpoint_caches_and_handles_legacy_schema(tmp_path):
+    owner_id = uuid4()
+    proposal_db = tmp_path / 'swing-proposals.sqlite'
+    pid = '2026-12-14:AAPL:rsi2_trend_pullback'
+    # Build a legacy SQLite DB without label_en / detail_en columns or summary_en in scorecard_json
+    with sqlite3.connect(proposal_db) as conn:
+        conn.executescript('''
+            CREATE TABLE swing_proposals (
+                proposal_id TEXT PRIMARY KEY, trading_day TEXT NOT NULL, symbol TEXT NOT NULL,
+                strategy TEXT NOT NULL, strategy_label_zh TEXT NOT NULL, sector TEXT NOT NULL,
+                sic_code TEXT, side TEXT NOT NULL, entry_price TEXT NOT NULL, max_chase_price TEXT NOT NULL,
+                stop_price TEXT NOT NULL, target_2r_price TEXT NOT NULL, verdict_code TEXT NOT NULL,
+                verdict_label_zh TEXT NOT NULL, execution_status TEXT NOT NULL, status_detail_zh TEXT NOT NULL,
+                total_score_10 TEXT, objective_score_7 TEXT NOT NULL, ai_score_3 TEXT,
+                size_multiplier TEXT NOT NULL, suggested_shares INTEGER NOT NULL, notional_usd TEXT NOT NULL,
+                max_loss_usd TEXT NOT NULL, manual_approved INTEGER NOT NULL DEFAULT 0,
+                scorecard_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE swing_proposal_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, proposal_id TEXT NOT NULL,
+                at TEXT NOT NULL, stage TEXT NOT NULL, label_zh TEXT NOT NULL,
+                detail_zh TEXT NOT NULL, state TEXT NOT NULL
+            );
+        ''')
+        card_json = json.dumps({
+            'total_score_10': '7.6', 'objective_score_7': '5.5', 'ai_score_3': '2.1',
+            'verdict_code': 'APPROVE', 'verdict_label_zh': '買入 · 標準倉',
+            'blocks': [
+                {'key': 'ai_qualitative', 'label_zh': 'E. AI 質性排雷與催化審查',
+                 'score': '2.1', 'max_score': '3.0', 'kind': 'ai_qualitative', 'tone': 'normal',
+                 'summary_zh': '新品發布帶來潛在催化，無重大利空。', 'evidence_ids': ['ev#9']},
+            ],
+        }, ensure_ascii=False)
+        conn.execute(
+            '''INSERT INTO swing_proposals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (pid, '2026-12-14', 'AAPL', 'rsi2_trend_pullback', 'RSI(2) 趨勢回檔', 'Tech/Semi', '3571', 'long',
+             '210.00', '213.15', '200.00', '230.00', 'APPROVE', '買入 · 標準倉', 'waiting_trigger',
+             '全自動模式：等待正常盤觸價買入', '7.6', '5.5', '2.1', '1.0', 50, '10500.00', '500.00', 0,
+             card_json, NOW.isoformat(), NOW.isoformat()),
+        )
+        conn.execute(
+            'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state) VALUES(?,?,?,?,?,?)',
+            (pid, NOW.isoformat(), 'stage1_scan', '盤前全市場掃描命中', '全掃流動性前 30 檔，RSI(2) 趨勢回檔 條件達標', 'done'),
+        )
+
+    calls: list[str] = []
+
+    def fake_translator(system: str, user: str) -> str:
+        calls.append(user)
+        return '{"summary_en": "Upcoming product launch offers a potential catalyst with no material adverse risk."}'
+
+    store = SessionStore(tmp_path / 'auth.sqlite', owner_id=owner_id, session_seconds=600, pairing_seconds=60, max_failures=5)
+    token, csrf = store.issue_session(store.create_pairing())
+    hdrs = {'origin': ORIGIN, 'x-csrf-token': csrf}
+
+    # 1) Offline / no translator -> 503
+    offline_app = FastAPI()
+    offline_app.include_router(swing_router(store, allowed_origin=ORIGIN, runtime_dir=tmp_path, clock=lambda: NOW))
+    with TestClient(offline_app, base_url=ORIGIN) as client:
+        client.cookies.set('gabfin_session', token)
+        assert client.get('/v1/swing/proposals').status_code == 200
+        assert client.post(f'/v1/swing/proposals/{pid}/translate', json={'target_lang': 'en'}, headers=hdrs).status_code == 503
+
+    # 2) Online translator -> translates once, persists to scorecard_json, 2nd call hits cache
+    app = FastAPI()
+    app.include_router(
+        swing_router(store, allowed_origin=ORIGIN, runtime_dir=tmp_path, tier1_llm_call=fake_translator, clock=lambda: NOW)
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        client.cookies.set('gabfin_session', token)
+        # Missing CSRF rejected with 401
+        assert client.post(f'/v1/swing/proposals/{pid}/translate', json={'target_lang': 'en'}, headers={'origin': ORIGIN}).status_code == 401
+        first = client.post(f'/v1/swing/proposals/{pid}/translate', json={'target_lang': 'en'}, headers=hdrs)
+        assert first.status_code == 200
+        assert first.headers['cache-control'] == 'no-store'
+        assert first.json()['cached'] is False
+        assert 'catalyst' in first.json()['summary_en']
+        assert len(calls) == 1
+
+        second = client.post(f'/v1/swing/proposals/{pid}/translate', json={'target_lang': 'en'}, headers=hdrs)
+        assert second.status_code == 200
+        assert second.json()['cached'] is True
+        assert second.json()['summary_en'] == first.json()['summary_en']
+        assert len(calls) == 1
+
+        # Subsequent GET /proposals returns persisted summary_en directly
+        listed = client.get('/v1/swing/proposals').json()['proposals']
+        ai_blk = next(b for b in listed[0]['scorecard']['blocks'] if b['key'] == 'ai_qualitative')
+        assert ai_blk['summary_en'] == first.json()['summary_en']

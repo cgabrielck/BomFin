@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { localizeChartLens, localizeSignalReason } from '../../shared/i18n/backendText';
 import { useI18n } from '../../shared/i18n/I18nContext';
 import type { ChatPlaybookLens } from '../../shared/transport/chat';
 import type { DeskView } from '../../shared/transport/desk';
@@ -308,7 +309,7 @@ export default function ChartInspector({
               <dd data-testid="weekly-sma30w-slope">{fmtPct(slope, 2)}</dd>
             </div>
             <div>
-              <dt>3 Weeks Tight</dt>
+              <dt>{msg('三週緊縮', '3 Weeks Tight')}</dt>
               <dd data-testid="weekly-3wt">
                 {weekly?.three_weeks_tight === true
                   ? msg('達標', 'Met')
@@ -401,7 +402,10 @@ export default function ChartInspector({
                 ? msg('符合觀察條件', 'Qualifies')
                 : msg('尚未觸發', 'Not triggered')}
               {active.signal.reason
-                ? msg(`（${active.signal.reason}）`, ` (${active.signal.reason})`)
+                ? msg(
+                    `（${localizeSignalReason(active.signal.reason, lang)}）`,
+                    ` (${localizeSignalReason(active.signal.reason, lang)})`,
+                  )
                 : ''}
             </p>
           )}
@@ -413,7 +417,7 @@ export default function ChartInspector({
       <section className="inspector-card" data-testid="inspector-stage-card">
         <div className="inspector-card-head">
           <h3>{msg('趨勢結構檢核', 'Trend Structure Check')}</h3>
-          <span className="pill gray">{lens}</span>
+          <span className="pill gray">{localizeChartLens(lens, lang)}</span>
         </div>
         <p className="tiny muted-copy">
           {lens === 'none'
@@ -426,7 +430,7 @@ export default function ChartInspector({
                   active.signal.qualifies
                     ? msg('符合觀察條件', 'Qualifies')
                     : msg('尚未觸發', 'Not triggered')
-                }${active.signal.reason ? msg(`（${active.signal.reason}）`, ` (${active.signal.reason})`) : ''}`
+                }${active.signal.reason ? msg(`（${localizeSignalReason(active.signal.reason, lang)}）`, ` (${localizeSignalReason(active.signal.reason, lang)})`) : ''}`
               : msg('尚無可用結構資料。', 'No structure data available.')}
         </p>
       </section>
@@ -447,15 +451,15 @@ export default function ChartInspector({
           </div>
           <dl className="inspector-kv-grid">
             <div>
-              <dt>U/D Vol Ratio</dt>
+              <dt>{msg('漲跌量比 (U/D)', 'U/D Vol Ratio')}</dt>
               <dd data-testid="flow-ud-ratio">{ud !== null ? `${ud.toFixed(2)}×` : '—'}</dd>
             </div>
             <div>
-              <dt>CLV %</dt>
+              <dt>{msg('收盤位置 (CLV %)', 'CLV %')}</dt>
               <dd data-testid="flow-clv">{clv !== null ? `${(clv * 100).toFixed(1)}%` : '—'}</dd>
             </div>
             <div>
-              <dt>Pocket Pivot</dt>
+              <dt>{msg('口袋支點 (PP)', 'Pocket Pivot')}</dt>
               <dd
                 data-testid="flow-pp"
                 className={jlaw.order_flow.pocket_pivot ? 'tone-up' : ''}

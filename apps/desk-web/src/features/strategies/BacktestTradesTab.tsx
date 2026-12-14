@@ -330,7 +330,7 @@ export function BacktestTradesTab({
     return [
       {
         id: 'gross',
-        label: msg('毛利 Gross', 'Gross profit'),
+        label: msg('毛利', 'Gross profit'),
         valueText: formatUsd(gross, true),
         widthPct: gross !== null ? Math.min(100, (Math.abs(gross) / maxAbs) * 100) : 0,
         barColor: (gross ?? 0) >= 0 ? 'var(--up)' : 'var(--down)',
@@ -338,7 +338,7 @@ export function BacktestTradesTab({
       },
       {
         id: 'commission',
-        label: msg('手續費 Commission', 'Commission'),
+        label: msg('手續費', 'Commission'),
         valueText:
           commission !== null && commission > 0
             ? `-${formatUsd(commission)}`
@@ -349,7 +349,7 @@ export function BacktestTradesTab({
       },
       {
         id: 'slippage',
-        label: msg('估計滑點 Slippage', 'Estimated slippage'),
+        label: msg('估計滑點', 'Estimated slippage'),
         valueText:
           slippage !== null && slippage > 0 ? `-${formatUsd(slippage)}` : formatUsd(slippage),
         widthPct: slippage !== null ? Math.min(100, (Math.abs(slippage) / maxAbs) * 100) : 0,
@@ -358,7 +358,7 @@ export function BacktestTradesTab({
       },
       {
         id: 'net',
-        label: msg('淨利 Net', 'Net profit'),
+        label: msg('淨利', 'Net profit'),
         valueText: formatUsd(net, true),
         widthPct: net !== null ? Math.min(100, (Math.abs(net) / maxAbs) * 100) : 0,
         barColor: (net ?? 0) >= 0 ? 'var(--up)' : 'var(--down)',
