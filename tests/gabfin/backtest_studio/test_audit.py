@@ -8,16 +8,22 @@ from types import MappingProxyType
 
 import pytest
 
+import gabfin.backtest_studio.audit as audit_module
+import gabfin.backtest_studio.engine as engine_module
 from gabfin.backtest_studio.audit import (
     count_independent_closed_trades,
     read_holdout_ledger,
     record_holdout_view,
     run_anti_overfitting_audit,
+    run_anti_overfitting_audit_with_baseline,
     sharpe_significance,
     validate_ai_diagnostic_proposal,
 )
 from gabfin.backtest_studio.engine import DualTrackBacktestEngine
-from gabfin.backtest_studio.models import BacktestConfigV2, CostProfile, OrderRequest, RawBar
+from gabfin.backtest_studio.indicators_cache import compute_causal_liquidity_maps
+from gabfin.backtest_studio.models import (
+    REALISTIC_RETAIL_PROFILE, BacktestConfigV2, CostProfile, OrderRequest, RawBar,
+)
 
 
 START = date(2024, 1, 2)
@@ -55,6 +61,66 @@ def audit(path, **kwargs):
         kwargs.setdefault('strategy_factory', cycle)
         kwargs.setdefault('core_parameters', {'entry_threshold': D(20)})
     return run_anti_overfitting_audit(ledger_path=path, cfg=kwargs.pop('cfg', CONFIG), securities={}, **kwargs)
+
+
+def test_reusing_liquidity_preserves_costed_engine_run_and_full_audit(tmp_path, monkeypatch):
+    bars = market(symbols=3)
+    cfg = replace(CONFIG, eval_start=START + timedelta(days=10), cost_profile=REALISTIC_RETAIL_PROFILE)
+    inputs = dict(bars=bars, securities={}, corporate_actions=())
+    engine = DualTrackBacktestEngine(cfg)
+    baseline = engine.run(strategy_fn=cycle(bars, {}), **inputs)
+    liquidity = compute_causal_liquidity_maps(bars, lookback=20)
+    cached_baseline = engine.run(strategy_fn=cycle(bars, {}), precomputed_liquidity=liquidity, **inputs)
+    assert repr(cached_baseline) == repr(baseline)
+
+    audit_inputs = dict(
+        ledger_path=tmp_path / 'holdout.sqlite', cfg=cfg, strategy_factory=cycle,
+        core_parameters={'entry_threshold': D(20)}, **inputs,
+    )
+    original_run = engine_module.DualTrackBacktestEngine.run
+
+    def uncached_run(self, **kwargs):
+        kwargs.pop('precomputed_liquidity', None)
+        return original_run(self, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine_module.DualTrackBacktestEngine, 'run', uncached_run)
+        expected = run_anti_overfitting_audit_with_baseline(**audit_inputs)
+
+    def unexpected_recomputation(*args, **kwargs):
+        pytest.fail('An audit replay recomputed the liquidity maps')
+
+    computations = []
+
+    def record_computation(bars, *, lookback):
+        computations.append(lookback)
+        return compute_causal_liquidity_maps(bars, lookback=lookback)
+
+    monkeypatch.setattr(engine_module, 'compute_causal_liquidity_maps', unexpected_recomputation)
+    monkeypatch.setattr(audit_module, 'compute_causal_liquidity_maps', record_computation)
+    assert repr(run_anti_overfitting_audit_with_baseline(**audit_inputs)) == repr(expected)
+    assert computations == [20]
+    assert expected[1] == baseline
+    assert expected[0].prefix.passed
+
+
+def test_full_audit_reports_progress_through_each_replay_stage(tmp_path):
+    updates = []
+    result = audit(
+        tmp_path / 'holdout.sqlite', bars=market(symbols=3),
+        cfg=replace(CONFIG, eval_start=START + timedelta(days=10)),
+        progress=lambda percent, label: updates.append((percent, label)),
+    )
+    percentages = [percent for percent, _ in updates]
+    assert percentages == sorted(percentages)
+    assert updates[0] == (22, '執行基準回測')
+    assert updates[-1] == (90, '指標暖機驗證')
+    assert (30, '極端標的壓測 (1/2)') in updates
+    assert (36, '極端標的壓測 (2/2)') in updates
+    assert (40, '參數高原壓測 (1/2)') in updates
+    assert (62, '參數高原壓測 (2/2)') in updates
+    assert (88, '20 切點前視驗證 (20/20)') in updates
+    assert sum('切點前視驗證' in label and '(0/' not in label for _, label in updates) == result.prefix.checked_cutpoints == 20
 
 
 def test_holdout_audit_uses_read_only_ledger_and_warns_after_three_explicit_views(tmp_path):

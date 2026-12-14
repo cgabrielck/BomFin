@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   cancelBacktest, fetchBacktest, listAuditedStrategies, listBacktests, submitBacktest,
-  type BacktestJob,
+  type BacktestJob, type SubmitBacktestInput,
 } from './backtestsClient';
 
 export const isActiveJob = (job: BacktestJob) => job.status === 'queued' || job.status === 'running';
@@ -106,7 +106,7 @@ export function useBacktestJobs(online: boolean) {
     selected: jobs.find((job) => job.job_id === selectedId) ?? audited.find((job) => job.job_id === selectedId),
     select: (id: string) => { setSelectedId(id); setPollError(false); setActionError(null); },
     retryLists: () => setRefresh((current) => current + 1),
-    submit: (config: { source: string; eval_start: string; eval_end: string }) =>
+    submit: (config: SubmitBacktestInput) =>
       runAction('submit', (signal) => submitBacktest(config, signal)),
     cancel: (id: string) => runAction('cancel', (signal) => cancelBacktest(id, signal)),
   };

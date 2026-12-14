@@ -1,5 +1,16 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useServerSession } from '../../app/ServerSession';
+import { useTimezone } from '../../app/TimezoneContext';
+import {
+  getCachedStrategyCatalog,
+  getCachedStrategyReports,
+  getCachedStrategyScan,
+  getSessionCacheEpoch,
+  runStrategyScanCached,
+  setCachedStrategyCatalog,
+  setCachedStrategyReport,
+  subscribeSessionCacheClear,
+} from '../../shared/cache/deskCache';
 import {
   containsCjk,
   localizeExecutionAuthority,
@@ -381,6 +392,7 @@ function safeErrorText(raw: string, lang: Lang, fallbackEn: string): string {
 
 export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWorkspaceProps) {
   const session = useServerSession();
+  const { zone } = useTimezone();
   const { lang, msg } = useI18n();
   const demo = session.mode === 'demo';
   const paired = session.mode === 'server' && session.status === 'paired';
@@ -390,20 +402,29 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
   const [studioSource, setStudioSource] = useState(initialSource);
   const [cloneLabel, setCloneLabel] = useState('');
 
-  // Section A: Catalog, preferences & expanded report
-  const [catalog, setCatalog] = useState<StrategyCatalogResponse | null>(null);
+  // Section A: Catalog, preferences & expanded report (synchronously hydrated from session cache)
+  const [catalog, setCatalog] = useState<StrategyCatalogResponse | null>(() =>
+    paired ? (getCachedStrategyCatalog() ?? null) : null,
+  );
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [reports, setReports] = useState<Record<string, StrategyReportResponse>>({});
+  const [reports, setReports] = useState<Record<string, StrategyReportResponse>>(() =>
+    paired ? getCachedStrategyReports() : {},
+  );
   const [reportLoadingId, setReportLoadingId] = useState<string | null>(null);
   const [reportError, setReportError] = useState('');
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [prefsNoticeState, setPrefsNoticeState] = useState<{ zh: string; en: string } | null>(null);
   const [prefsError, setPrefsError] = useState('');
 
-  // Section B: Daily swing scan
-  const [scan, setScan] = useState<StrategyScanResponse | null>(null);
+  // Section B: Daily swing scan (session-cached; only scans when empty, manually rescanned, or strategy toggled)
+  const [scan, setScan] = useState<StrategyScanResponse | null>(() =>
+    paired ? (getCachedStrategyScan()?.data ?? null) : null,
+  );
+  const [scanCachedAt, setScanCachedAt] = useState<number | null>(() =>
+    paired ? (getCachedStrategyScan()?.cachedAt ?? null) : null,
+  );
   const [scanLoading, setScanLoading] = useState(false);
   const [scanError, setScanError] = useState('');
 
@@ -420,36 +441,94 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
 
   const scanGen = useRef(0);
   const playbookGen = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    return subscribeSessionCacheClear(() => {
+      scanGen.current += 1;
+      playbookGen.current += 1;
+      setCatalog(null);
+      setScan(null);
+      setScanCachedAt(null);
+      setScanLoading(false);
+      setScanError('');
+      setPlaybooks([]);
+      setPlaybooksAvailable(null);
+      setPlaybooksLoaded(false);
+      setReports({});
+      setExpandedId(null);
+      setCatalogError('');
+      setPlaybooksError('');
+      setReportError('');
+      setPrefsNoticeState(null);
+      setPrefsError('');
+    });
+  }, []);
 
   const loadCatalog = useCallback(async (signal?: AbortSignal) => {
+    const startEpoch = getSessionCacheEpoch();
     setCatalogLoading(true);
     setCatalogError('');
     try {
       const data = await fetchStrategiesCatalog(signal);
-      setCatalog(data);
+      setCachedStrategyCatalog(data, startEpoch);
+      if (mountedRef.current && !signal?.aborted && getSessionCacheEpoch() === startEpoch) {
+        setCatalog(data);
+      }
     } catch (error) {
       if (signal?.aborted) return;
-      setCatalogError(
-        error instanceof Error
-          ? error.message
-          : tMsg('無法載入策略目錄', 'Unable to load strategy catalog'),
-      );
+      if (mountedRef.current && getSessionCacheEpoch() === startEpoch) {
+        setCatalogError(
+          error instanceof Error
+            ? error.message
+            : tMsg('無法載入策略目錄', 'Unable to load strategy catalog'),
+        );
+      }
     } finally {
-      if (!signal?.aborted) setCatalogLoading(false);
+      if (mountedRef.current && !signal?.aborted && getSessionCacheEpoch() === startEpoch) {
+        setCatalogLoading(false);
+      }
     }
   }, []);
 
-  const loadScan = useCallback(async (signal?: AbortSignal) => {
+  const loadScan = useCallback(async (force = false) => {
     const current = ++scanGen.current;
+    const startEpoch = getSessionCacheEpoch();
+    if (!force) {
+      const cached = getCachedStrategyScan();
+      if (cached) {
+        setScan(cached.data);
+        setScanCachedAt(cached.cachedAt);
+        setScanError('');
+        setScanLoading(false);
+        return;
+      }
+    }
     setScanLoading(true);
     setScanError('');
     try {
-      const data = await fetchStrategyScan(undefined, undefined, signal);
-      if (current === scanGen.current && !signal?.aborted) {
-        setScan(data);
+      const entry = await runStrategyScanCached(() => fetchStrategyScan(), { force });
+      if (
+        mountedRef.current &&
+        current === scanGen.current &&
+        getSessionCacheEpoch() === startEpoch
+      ) {
+        setScan(entry.data);
+        setScanCachedAt(entry.cachedAt);
       }
     } catch (error) {
-      if (current === scanGen.current && !signal?.aborted) {
+      if (
+        mountedRef.current &&
+        current === scanGen.current &&
+        getSessionCacheEpoch() === startEpoch
+      ) {
         setScanError(
           error instanceof Error
             ? error.message
@@ -457,7 +536,11 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
         );
       }
     } finally {
-      if (current === scanGen.current && !signal?.aborted) {
+      if (
+        mountedRef.current &&
+        current === scanGen.current &&
+        getSessionCacheEpoch() === startEpoch
+      ) {
         setScanLoading(false);
       }
     }
@@ -499,6 +582,7 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
     if (!paired) {
       setCatalog(null);
       setScan(null);
+      setScanCachedAt(null);
       setPlaybooks([]);
       setPlaybooksAvailable(null);
       setPlaybooksLoaded(false);
@@ -513,8 +597,23 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
       return;
     }
     const controller = new AbortController();
-    void loadCatalog(controller.signal);
-    void loadScan(controller.signal);
+    const cachedCatalog = getCachedStrategyCatalog();
+    if (cachedCatalog) {
+      setCatalog(cachedCatalog);
+    } else {
+      void loadCatalog(controller.signal);
+    }
+    const cachedReports = getCachedStrategyReports();
+    if (Object.keys(cachedReports).length > 0) {
+      setReports(cachedReports);
+    }
+    const cachedScan = getCachedStrategyScan();
+    if (cachedScan) {
+      setScan(cachedScan.data);
+      setScanCachedAt(cachedScan.cachedAt);
+    } else {
+      void loadScan(false);
+    }
     return () => controller.abort();
   }, [paired, loadCatalog, loadScan]);
 
@@ -556,9 +655,13 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
       setExpandedId(strategyId);
       if (!paired || reports[strategyId]) return;
       setReportLoadingId(strategyId);
+      const startEpoch = getSessionCacheEpoch();
       try {
         const detail = await fetchStrategyReport(strategyId);
-        setReports((prev) => ({ ...prev, [strategyId]: detail }));
+        setCachedStrategyReport(strategyId, detail, startEpoch);
+        if (mountedRef.current && getSessionCacheEpoch() === startEpoch) {
+          setReports((prev) => ({ ...prev, [strategyId]: detail }));
+        }
       } catch (error) {
         setReportError(
           error instanceof Error
@@ -592,6 +695,7 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
       }
       const nextIds = Array.from(enabledSet);
       setSavingPrefs(true);
+      const startEpoch = getSessionCacheEpoch();
       try {
         const saved = await saveStrategyPreferences(
           {
@@ -602,23 +706,21 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
           },
           readStrategyCsrfToken(),
         );
-        setCatalog((prev) =>
-          prev
-            ? {
-                ...prev,
-                preferences: saved,
-                strategies: prev.strategies.map((item) => ({
-                  ...item,
-                  enabled_for_scan: saved.enabled_strategy_ids.includes(item.strategy_id),
-                })),
-              }
-            : prev,
-        );
+        const nextCatalog: StrategyCatalogResponse = {
+          ...catalog,
+          preferences: saved,
+          strategies: catalog.strategies.map((item) => ({
+            ...item,
+            enabled_for_scan: saved.enabled_strategy_ids.includes(item.strategy_id),
+          })),
+        };
+        setCachedStrategyCatalog(nextCatalog, startEpoch);
+        setCatalog(nextCatalog);
         setPrefsNoticeState({
           zh: `已儲存副駕駛掃描偏好（已啟用 ${saved.enabled_strategy_ids.length} 項策略 · 僅供每日掃描，不會自動下單）。`,
           en: `Saved copilot scan preferences (${saved.enabled_strategy_ids.length} enabled · daily scan only, no auto-orders).`,
         });
-        void loadScan();
+        void loadScan(true);
       } catch (error) {
         setPrefsError(
           error instanceof Error
@@ -703,7 +805,7 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
       )}
 
       <StrategyStudio key={String(paired)} paired={paired} source={studioSource} cloneLabel={cloneLabel}
-        onChange={(source) => { setStudioSource(source); setCloneLabel(''); }} />
+        onChange={(source) => { setStudioSource(source); setCloneLabel(''); }} onInspectSymbol={onInspectSymbol} />
 
       <div
         className="filters strategy-section-tabs"
@@ -1145,14 +1247,30 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
               <h2>{msg('B. 今日波段副駕駛掃描（Daily Scan）', 'B. Daily Swing Copilot Scan')}</h2>
               <small>
                 {scan
-                  ? msg(
-                      `資料日期：${scan.as_of ?? '—'} · 試算淨值 USD ${Number(
-                        scan.account_equity,
-                      ).toLocaleString('en-US')} · 單筆風險 ${scan.risk_per_trade_pct}%`,
-                      `As of: ${scan.as_of ?? '—'} · Sizing equity USD ${Number(
-                        scan.account_equity,
-                      ).toLocaleString('en-US')} · Risk/trade ${scan.risk_per_trade_pct}%`,
-                    )
+                  ? (() => {
+                      const cachedTime = scanCachedAt
+                        ? new Intl.DateTimeFormat(lang === 'en' ? 'en-US' : 'zh-HK', {
+                            timeZone: zone,
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                            hour12: false,
+                          }).format(new Date(scanCachedAt))
+                        : null;
+                      const tzLabel = zone === 'Asia/Hong_Kong' ? 'HKT' : 'ET';
+                      return msg(
+                        `資料日期：${scan.as_of ?? '—'} · 試算淨值 USD ${Number(
+                          scan.account_equity,
+                        ).toLocaleString('en-US')} · 單筆風險 ${scan.risk_per_trade_pct}%${
+                          cachedTime ? ` · 已快取 ${cachedTime} ${tzLabel}` : ''
+                        }`,
+                        `As of: ${scan.as_of ?? '—'} · Sizing equity USD ${Number(
+                          scan.account_equity,
+                        ).toLocaleString('en-US')} · Risk/trade ${scan.risk_per_trade_pct}%${
+                          cachedTime ? ` · Cached ${cachedTime} ${tzLabel}` : ''
+                        }`,
+                      );
+                    })()
                   : msg(
                       '依已啟用策略對本機美股日線觀察清單執行掃描與 1% 風險部位試算。',
                       'Scans the local US daily watchlist using enabled strategies with 1% risk share sizing.',
@@ -1165,7 +1283,7 @@ export default function StrategyLabWorkspace({ onInspectSymbol }: StrategyLabWor
                 className="btn btn-secondary btn-sm"
                 disabled={scanLoading}
                 data-testid="strategy-scan-refresh"
-                onClick={() => void loadScan()}
+                onClick={() => void loadScan(true)}
               >
                 <RefreshIcon />
                 <span>{scanLoading ? msg('掃描中…', 'Scanning…') : msg('重新掃描', 'Rescan')}</span>

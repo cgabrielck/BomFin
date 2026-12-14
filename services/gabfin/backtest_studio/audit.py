@@ -33,7 +33,7 @@ from gabfin.backtest_studio.engine import (
     _check_holdout,
     verify_prefix_invariance,
 )
-from gabfin.backtest_studio.indicators_cache import INDICATOR_NAMES
+from gabfin.backtest_studio.indicators_cache import INDICATOR_NAMES, compute_causal_liquidity_maps
 from gabfin.backtest_studio.models import (
     ACCOUNTING_CONTEXT,
     ONE,
@@ -147,19 +147,20 @@ def sharpe_significance(daily_returns: Sequence[D], *, trial_sharpes: Sequence[D
     if not all(_finite_decimal(value) for value in (*daily_returns, *trial_sharpes)):
         raise ValueError('Sharpe inputs must be finite Decimals')
     observations = len(daily_returns)
-    trials = max(1, len(trial_sharpes))
+    measured = tuple(trial_sharpes)
+    trials = max(1, len(measured))
     with localcontext(ACCOUNTING_CONTEXT):
         moments = _return_moments(daily_returns)
         if moments is None:
-            return SharpeSignificance(observations, trials, None, None, None)
+            return SharpeSignificance(observations, trials, None, None, None, measured)
         sharpe, skewness, kurtosis = moments
         variance = ONE - skewness * sharpe + (kurtosis - ONE) * sharpe**2 / D(4)
         if variance <= ZERO:
-            return SharpeSignificance(observations, trials, sharpe, None, None)
+            return SharpeSignificance(observations, trials, sharpe, None, None, measured or (sharpe,))
         benchmark = ZERO
         if trials > 1:
-            trial_mean = sum(trial_sharpes, ZERO) / D(trials)
-            trial_variance = sum(((value - trial_mean)**2 for value in trial_sharpes), ZERO) / D(trials - 1)
+            trial_mean = sum(measured, ZERO) / D(trials)
+            trial_variance = sum(((value - trial_mean)**2 for value in measured), ZERO) / D(trials - 1)
             normal = NormalDist()
             upper = D(str(normal.inv_cdf(1 - 1 / trials)))
             extreme = D(str(normal.inv_cdf(1 - 1 / (trials * float(ONE.exp())))))
@@ -169,7 +170,9 @@ def sharpe_significance(daily_returns: Sequence[D], *, trial_sharpes: Sequence[D
             z = (sharpe - reference) * (D(observations - 1) / variance).sqrt()
             return D(str((1 + erf(float(z) / sqrt(2))) / 2))
 
-        return SharpeSignificance(observations, trials, sharpe, confidence(ZERO), confidence(benchmark))
+        return SharpeSignificance(
+            observations, trials, sharpe, confidence(ZERO), confidence(benchmark), measured or (sharpe,),
+        )
 
 
 def _numeric_literals(expression: str, tree: ast.Expression) -> list[tuple[ast.Constant, D]]:
@@ -429,8 +432,7 @@ def _trade_profits(result: BacktestRunResult) -> dict[str, D]:
     return dict(profits)
 
 
-def _outlier_audit(baseline: BacktestRunResult, strategy: StrategyFactory,
-                   parameters: Mapping[str, D], replay: _Replay, bars: Sequence[RawBar], capital: D) -> OutlierAudit:
+def _outlier_concentration(baseline: BacktestRunResult) -> tuple[OutlierAudit, list[str]]:
     profits = _trade_profits(baseline)
     ranked = sorted(profits, key=lambda pid: (-profits[pid], pid))
     total = sum(profits.values(), ZERO)
@@ -440,8 +442,17 @@ def _outlier_audit(baseline: BacktestRunResult, strategy: StrategyFactory,
         code = 'NONPOSITIVE_NET_PROFIT'
     else:
         code = 'SYMBOL_CONCENTRATION' if share > D('0.50') else 'PASS'
+    return OutlierAudit(total, top, share, code, ()), ranked
+
+
+def _outlier_audit(baseline: BacktestRunResult, strategy: StrategyFactory,
+                   parameters: Mapping[str, D], replay: _Replay, bars: Sequence[RawBar], capital: D,
+                   *, progress: Callable[[int, str], None] | None = None) -> OutlierAudit:
+    concentration, ranked = _outlier_concentration(baseline)
     stresses = []
-    for pct in (10, 20):
+    for index, (pct, progress_pct) in enumerate(((10, 30), (20, 36)), start=1):
+        if progress is not None:
+            progress(progress_pct, f'極端標的壓測 ({index}/2)')
         count = (len(ranked) * pct + 99) // 100
         removed = tuple(ranked[:count])
         result = replay(strategy(bars, parameters), excluded=frozenset(removed)) if removed else baseline
@@ -452,7 +463,7 @@ def _outlier_audit(baseline: BacktestRunResult, strategy: StrategyFactory,
             pct, removed, net, D(factor) if factor is not None else None, D(sharpe) if sharpe is not None else None,
             remaining, net > ZERO and remaining > ZERO,
         ))
-    return OutlierAudit(total, top, share, code, tuple(stresses))
+    return replace(concentration, stresses=tuple(stresses))
 
 
 def _warmup_audit(replay: _Replay, cfg: BacktestConfigV2, days: Sequence[date]) -> WarmupAudit:
@@ -511,6 +522,8 @@ def _plateau_audit(
     minimum_trades: int,
     minimum_retention: D,
     minimum_pass_ratio: D,
+    *,
+    progress: Callable[[int, str], None] | None = None,
 ) -> tuple[PlateauAudit, tuple[D, ...]]:
     baseline_return = _net_return(baseline, capital)
     baseline_count = count_independent_closed_trades(baseline.trades)
@@ -524,9 +537,13 @@ def _plateau_audit(
             trial_sharpes.append(moments[0])
 
     record_trial(baseline)
-    for parameter in parameters:
+    total = 2 * len(parameters)
+    for parameter_index, parameter in enumerate(parameters):
         points = [PlateauPoint(0, parameter.value, baseline_return, baseline_count, 'BASELINE')]
-        for pct in (-15, 15):
+        for variant_index, pct in enumerate((-15, 15)):
+            index = 2 * parameter_index + variant_index
+            if progress is not None:
+                progress(40 + 22 * index // (total - 1), f'參數高原壓測 ({index + 1}/{total})')
             value = parameter.value * (ONE + D(pct) / D(100))
             if parameter.integer:
                 value = value.to_integral_value()
@@ -567,7 +584,7 @@ def _dsl_document(source: str | Mapping) -> Mapping:
     return source
 
 
-def run_anti_overfitting_audit(
+def run_anti_overfitting_audit_with_baseline(
     *,
     ledger_path: Path | str,
     bars: Sequence[RawBar],
@@ -584,17 +601,9 @@ def run_anti_overfitting_audit(
     minimum_return_retention: D = D('0.50'),
     minimum_plateau_pass_ratio: D = ONE,
     ai_proposal: Mapping[str, object] | None = None,
-) -> AntiOverfittingAudit:
-    """Run all rules over the supplied Dev window with fresh state on every replay.
-
-    Supply a validated Mode 1 DSL document or a trusted local strategy factory.
-    DSL numeric nodes have path names, with ``#N`` for inline literals. Select
-    core nodes with ``parameter_names`` or evaluate all discovered nodes. A
-    factory receives explicit numeric parameters and the exact bars under test.
-    The return floor and pass ratio apply to one-at-a-time neighboring variants.
-    Deletions remove securities from the tradeable universe while retaining market
-    dates and benchmark data. Rankings use realized net P&L by PIT security ID.
-    """
+    progress: Callable[[int, str], None] | None = None,
+) -> tuple[AntiOverfittingAudit, BacktestRunResult]:
+    """Run all rules over the supplied Dev window and return both audit and baseline run."""
     if cfg.allow_holdout:
         raise ValueError('The anti-overfitting audit cannot open the holdout')
     bars = tuple(bars)
@@ -606,6 +615,10 @@ def run_anti_overfitting_audit(
     for value in (minimum_return_retention, minimum_plateau_pass_ratio):
         if not _finite_decimal(value) or not ZERO < value <= ONE:
             raise ValueError('Plateau requirements must be Decimals in (0, 1]')
+
+    def report_progress(pct: int, label: str) -> None:
+        if progress is not None:
+            progress(pct, label)
 
     attribution = None
     base_parameters: Mapping[str, D] = MappingProxyType({})
@@ -653,6 +666,9 @@ def run_anti_overfitting_audit(
     for bar in bars:
         members_by_day[bar.day].add(bar.perm_id)
 
+    report_progress(22, '執行基準回測')
+    liquidity_maps = compute_causal_liquidity_maps(bars, lookback=20)
+
     def replay(strategy: StrategyFn, *, excluded: frozenset[str] = frozenset(), config: BacktestConfigV2 = cfg):
         eligible = membership
         if excluded:
@@ -668,8 +684,11 @@ def run_anti_overfitting_audit(
 
         return DualTrackBacktestEngine(config).run(
             bars=bars, securities=securities, corporate_actions=actions, strategy_fn=strategy,
-            universe_membership=eligible, risk_free_rates=rates,
+            universe_membership=eligible, risk_free_rates=rates, precomputed_liquidity=liquidity_maps,
         )
+
+    def report_cutpoint(completed: int, total: int) -> None:
+        report_progress(64 + 24 * completed // total, f'20 切點前視驗證 ({completed}/{total})')
 
     with localcontext(ACCOUNTING_CONTEXT):
         baseline_strategy = attribution if attribution is not None else factory(bars, base_parameters)
@@ -680,18 +699,23 @@ def run_anti_overfitting_audit(
             attribution.entry_intents if attribution is not None else None,
             attribution.snapshot() if attribution is not None else (),
         )
-        outliers = _outlier_audit(baseline, factory, base_parameters, replay, bars, cfg.initial_capital)
+        outliers = _outlier_audit(
+            baseline, factory, base_parameters, replay, bars, cfg.initial_capital, progress=report_progress,
+        )
         plateau, trials = _plateau_audit(
             baseline, parameters, variant, replay, cfg.initial_capital, minimum_trades,
-            minimum_return_retention, minimum_plateau_pass_ratio,
+            minimum_return_retention, minimum_plateau_pass_ratio, progress=report_progress,
         )
+        report_progress(64, '20 切點前視驗證 (0/20)')
         prefix = verify_prefix_invariance(
             cfg=cfg, bars=bars, securities=securities, corporate_actions=actions,
             strategy_factory=lambda visible: factory(tuple(visible), base_parameters),
             universe_membership=membership, risk_free_rates=rates, cutpoints=20,
+            precomputed_liquidity=liquidity_maps, on_cutpoint=report_cutpoint,
         )
         if prefix.passed and prefix.checked_cutpoints < 20:
             prefix = replace(prefix, passed=False, code='INSUFFICIENT_SESSIONS')
+        report_progress(90, '指標暖機驗證')
         warmup = _warmup_audit(replay, cfg, sorted(members_by_day))
         significance = sharpe_significance(_daily_returns(baseline, cfg.initial_capital), trial_sharpes=trials)
         ai = validate_ai_diagnostic_proposal(ai_proposal) if ai_proposal is not None else AIDiagnosticValidation(
@@ -711,5 +735,57 @@ def run_anti_overfitting_audit(
         (significance.psr is not None, 'INSUFFICIENT_SHARPE_SAMPLE'),
         (ai.status != 'rejected', ai.code),
     ) if not passed)
-    return AntiOverfittingAudit(holdout, trade_gate, outliers, plateau, prefix, warmup, significance, ai,
-                              baseline.metrics, failures)
+    audit = AntiOverfittingAudit(
+        holdout, trade_gate, outliers, plateau, prefix, warmup, significance, ai,
+        baseline.metrics, failures,
+    )
+    return audit, baseline
+
+
+def run_anti_overfitting_audit(
+    *,
+    ledger_path: Path | str,
+    bars: Sequence[RawBar],
+    securities: Mapping[str, SecurityRecord],
+    cfg: BacktestConfigV2 = BacktestConfigV2(),
+    corporate_actions: Sequence[CorporateAction] = (),
+    universe_membership: Mapping[date, frozenset[str]] | None = None,
+    risk_free_rates: Mapping[date, D] | None = None,
+    dsl: str | Mapping | None = None,
+    strategy_factory: StrategyFactory | None = None,
+    core_parameters: Mapping[str, D | int] | None = None,
+    parameter_names: Sequence[str] | None = None,
+    minimum_trades: int = 40,
+    minimum_return_retention: D = D('0.50'),
+    minimum_plateau_pass_ratio: D = ONE,
+    ai_proposal: Mapping[str, object] | None = None,
+    progress: Callable[[int, str], None] | None = None,
+) -> AntiOverfittingAudit:
+    """Run all rules over the supplied Dev window with fresh state on every replay.
+
+    Supply a validated Mode 1 DSL document or a trusted local strategy factory.
+    DSL numeric nodes have path names, with ``#N`` for inline literals. Select
+    core nodes with ``parameter_names`` or evaluate all discovered nodes. A
+    factory receives explicit numeric parameters and the exact bars under test.
+    The return floor and pass ratio apply to one-at-a-time neighboring variants.
+    Deletions remove securities from the tradeable universe while retaining market
+    dates and benchmark data. Rankings use realized net P&L by PIT security ID.
+    """
+    return run_anti_overfitting_audit_with_baseline(
+        ledger_path=ledger_path,
+        bars=bars,
+        securities=securities,
+        cfg=cfg,
+        corporate_actions=corporate_actions,
+        universe_membership=universe_membership,
+        risk_free_rates=risk_free_rates,
+        dsl=dsl,
+        strategy_factory=strategy_factory,
+        core_parameters=core_parameters,
+        parameter_names=parameter_names,
+        minimum_trades=minimum_trades,
+        minimum_return_retention=minimum_return_retention,
+        minimum_plateau_pass_ratio=minimum_plateau_pass_ratio,
+        ai_proposal=ai_proposal,
+        progress=progress,
+    )[0]

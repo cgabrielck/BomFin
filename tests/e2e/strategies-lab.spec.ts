@@ -1,4 +1,7 @@
 import type { Page } from '@playwright/test';
+import type {
+  BacktestAudit, BacktestJob, BacktestReportV1, SubmitBacktestInput,
+} from '../../apps/desk-web/src/features/strategies/backtestsClient';
 import { test, expect } from './fixtures/secure-market';
 
 test.use({ barsEnabled: true, ignoreHTTPSErrors: true, trace: 'off' });
@@ -936,4 +939,426 @@ test('Strategy Lab meets 1440x900 (Dark & Light) and 390x844 layout, >=12px font
   await checkLayoutInvariants('390x844 light');
   await page.getByRole('button', { name: '切換淺色／深色主題' }).click();
   await checkLayoutInvariants('390x844 dark');
+});
+
+test('Strategy Lab Part B caches scan across page switches and only rescans on empty, manual Rescan, or strategy toggle', async ({
+  page,
+  market,
+}) => {
+  let catalogCount = 0;
+  let scanCount = 0;
+
+  await page.route('**/v1/strategies/catalog', (route) => {
+    catalogCount += 1;
+    return route.fulfill({ json: mockCatalogPayload() });
+  });
+  await page.route('**/v1/strategies/preferences', (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    return route.fulfill({
+      json: {
+        ...body,
+        execution_authority: 'none',
+        mode: 'semi_auto_copilot',
+      },
+    });
+  });
+  await page.route('**/v1/strategies/scan**', (route) => {
+    scanCount += 1;
+    const payload = mockScanPayload();
+    payload.cards[0].close = scanCount === 1 ? '248.10' : scanCount === 2 ? '251.25' : '253.80';
+    return route.fulfill({ json: payload });
+  });
+
+  await login(page, market);
+  await page.getByTestId('nav-strategies').click();
+  await expect(page).toHaveURL(/#strategies$/);
+  await expect(page.getByTestId('scan-row-AAPL')).toContainText('$248.10');
+  await expect(page.getByTestId('strategy-scan-section')).toContainText('已快取');
+  expect(scanCount).toBe(1);
+  expect(catalogCount).toBe(1);
+
+  // Navigate away to stock detail and overview, then return to Strategy Lab:
+  // Part B must hydrate immediately from session memory cache with ZERO extra scan calls.
+  await page.getByTestId('scan-inspect-AAPL').click();
+  await expect(page).toHaveURL(/#stock\/AAPL$/);
+  await page.getByTestId('nav-overview').click();
+  await expect(page).toHaveURL(/#home$/);
+  await page.getByTestId('nav-strategies').click();
+  await expect(page).toHaveURL(/#strategies$/);
+  await expect(page.getByTestId('scan-row-AAPL')).toContainText('$248.10');
+  expect(scanCount).toBe(1);
+  expect(catalogCount).toBe(1);
+
+  // Manual Rescan explicitly triggers a fresh scan and updates the cache.
+  await page.getByTestId('strategy-scan-refresh').click();
+  await expect(page.getByTestId('scan-row-AAPL')).toContainText('$251.25');
+  expect(scanCount).toBe(2);
+
+  // Navigating away and back again still uses the updated cache (no extra scan).
+  await page.getByTestId('nav-overview').click();
+  await expect(page).toHaveURL(/#home$/);
+  await page.getByTestId('nav-strategies').click();
+  await expect(page.getByTestId('scan-row-AAPL')).toContainText('$251.25');
+  expect(scanCount).toBe(2);
+
+  // Changing enabled strategies in Part A explicitly rescans Part B.
+  await page.getByTestId('strategy-toggle-rsi2_trend_pullback').click();
+  await expect(page.getByTestId('scan-row-AAPL')).toContainText('$253.80');
+  expect(scanCount).toBe(3);
+
+  // Security redline: ZERO scan or auth data persisted to Web Storage.
+  const storageDump = await page.evaluate(() => ({
+    local: Object.entries(window.localStorage),
+    session: Object.entries(window.sessionStorage),
+  }));
+  const serialized = JSON.stringify(storageDump);
+  expect(serialized).not.toContain('253.80');
+  expect(serialized).not.toContain('stage2_vcp_breakout');
+  expect(storageDump.session).toEqual([]);
+});
+
+const primaryReportId = '33333333-3333-4333-8333-333333333333';
+const comparisonReportId = '44444444-4444-4444-8444-444444444444';
+const legacyReportId = '55555555-5555-4555-8555-555555555555';
+
+function visualReportJob(jobId: string, version: string, finalExitPrice: number): BacktestJob {
+  const initialCapital = 100_000;
+  const decimal = (value: number) => value.toFixed(6);
+  const periodReturn = (ending: number, starting: number) => ending / starting - 1;
+  const fills = [
+    { symbol: 'AAPL', entry: '2023-12-27', exit: '2023-12-29', entryPrice: 100, exitPrice: 110.01, reason: 'signal' },
+    { symbol: 'MSFT', entry: '2024-05-29', exit: '2024-05-31', entryPrice: 100, exitPrice: 95.01, reason: 'hard_stop' },
+    { symbol: 'NVDA', entry: '2024-12-27', exit: '2024-12-31', entryPrice: 100, exitPrice: finalExitPrice, reason: 'max_holding' },
+  ];
+  const shares = 1000;
+  const commission = 10;
+  const pnls = fills.map(({ entryPrice, exitPrice }) => Math.round((exitPrice - entryPrice) * shares - commission));
+  const trades = fills.map(({ symbol, entry, exit, entryPrice, exitPrice, reason }, index) => ({
+    symbol, entry_day: entry, exit_day: exit, entry_price: entryPrice.toFixed(2), exit_price: exitPrice.toFixed(2),
+    shares, commission: commission.toFixed(2), net_pnl: pnls[index].toFixed(2),
+    return_pct: decimal(pnls[index] / (entryPrice * shares)), holding_days: 2, reason, delisted_exit: false,
+  }));
+  const firstYearClose = initialCapital + pnls[0];
+  const mayClose = firstYearClose + pnls[1];
+  const endingEquity = mayClose + pnls[2];
+  // Sample period endpoints for the charts and seed the statistical audit separately.
+  const equity = [initialCapital, firstYearClose, mayClose, endingEquity];
+  const spy = [100, 103, 101, 112];
+  const days = [fills[0].entry, ...fills.map(({ exit }) => exit)];
+  const equitySeries = days.map((day, index) => ({
+    day, equity: equity[index].toFixed(2), ret: decimal(periodReturn(equity[index], initialCapital)),
+    dd: decimal(periodReturn(equity[index], Math.max(...equity.slice(0, index + 1)))),
+    spy_ret: decimal(periodReturn(spy[index], spy[0])), exposure: '0.0000', open_positions: 0,
+  }));
+  const monthlyReturns = fills.map(({ entry, exit }, index) => ({
+    year: Number(exit.slice(0, 4)), month: Number(exit.slice(5, 7)), start_day: entry, end_day: exit,
+    strat_ret: decimal(periodReturn(equity[index + 1], equity[index])),
+    spy_ret: decimal(periodReturn(spy[index + 1], spy[index])),
+    cum_strat_ret: equitySeries[index + 1].ret, cum_spy_ret: equitySeries[index + 1].spy_ret,
+  }));
+  const netProfit = endingEquity - initialCapital;
+  const grossProfit = netProfit + fills.length * commission + 120;
+  const drawdown = -Number(equitySeries[2].dd);
+  const elapsedDays = (Date.parse(days[3]) - Date.parse(days[0])) / 86_400_000;
+  const cagr = (1 + netProfit / initialCapital) ** (365 / elapsedDays) - 1;
+  const spyCagr = (spy[3] / spy[0]) ** (365 / elapsedDays) - 1;
+  const profitFactor = (pnls[0] + pnls[2]) / -pnls[1];
+  const report: BacktestReportV1 = {
+    schema_version: 1, initial_capital: String(initialCapital), cost_profile: 'realistic_retail',
+    eval_start: days[0], eval_end: days[3], benchmark_symbol: 'SPY',
+    verdict: {
+      grade: 'C', headline_code: 'POSITIVE_BUT_AUDIT_FAILED', strength_codes: ['ZERO_LOOKAHEAD', 'OUTPERFORMED_BENCHMARK'],
+      improvement_codes: ['INSUFFICIENT_TRADE_SAMPLE', 'HIGH_SYMBOL_CONCENTRATION', 'PARAMETER_OVERFIT_CLIFF'],
+    },
+    extended_metrics: {
+      net_return: equitySeries[3].ret, cagr: decimal(cagr), spy_net_return: equitySeries[3].spy_ret,
+      spy_cagr: decimal(spyCagr), excess_cagr: decimal(cagr - spyCagr), alpha_annualized: null, beta: null,
+      max_drawdown: decimal(drawdown), max_drawdown_trough_day: days[2],
+      max_recovery_days: 2, drawdown_unrecovered: false, sharpe_sample: null, sortino: null,
+      calmar: decimal(cagr / drawdown), sqn: null, payoff_ratio: decimal(profitFactor / 2),
+      expectancy_usd: (netProfit / trades.length).toFixed(2), avg_holding_days: '2.000000',
+      max_consecutive_wins: 1, max_consecutive_losses: 1, avg_gross_exposure: '0.000000', time_in_market: '0.000000',
+      psr: '0.999900', dsr_job: '0.970000', dsr_cumulative: '0.930000', cumulative_trial_count: 8,
+      sharpe_ci95_low: null, sharpe_ci95_high: null,
+      total_commission_usd: (trades.length * commission).toFixed(2), estimated_slippage_usd: '120.00',
+      gross_profit_usd: grossProfit.toFixed(2), net_profit_usd: netProfit.toFixed(2),
+      cost_drag_pct: decimal((grossProfit - netProfit) / grossProfit),
+      adv_capped_fills: 0, delisted_trades_count: 0, delisted_pnl_impact_usd: '0.00',
+    },
+    equity_series: equitySeries,
+    yearly_summary: [
+      { year: 2023, regime_label: 'chop', start_day: days[0], end_day: days[1],
+        strat_ret: monthlyReturns[0].strat_ret, spy_ret: monthlyReturns[0].spy_ret },
+      { year: 2024, regime_label: 'chop', start_day: fills[1].entry, end_day: days[3],
+        strat_ret: decimal(periodReturn(endingEquity, firstYearClose)), spy_ret: decimal(periodReturn(spy[3], spy[1])) },
+    ],
+    monthly_returns: monthlyReturns,
+    regime_breakdown: [
+      { regime: 'bull', days: 2, strat_ret: monthlyReturns[2].strat_ret, spy_ret: monthlyReturns[2].spy_ret,
+        max_dd: '0', trades: 1, win_rate: '1' },
+      { regime: 'bear', days: 1, strat_ret: monthlyReturns[1].strat_ret, spy_ret: monthlyReturns[1].spy_ret,
+        max_dd: decimal(drawdown), trades: 1, win_rate: '0' },
+      { regime: 'chop', days: 1, strat_ret: monthlyReturns[0].strat_ret, spy_ret: monthlyReturns[0].spy_ret,
+        max_dd: '0', trades: 1, win_rate: '1' },
+    ],
+    trade_analytics: {
+      return_histogram: [
+        { bucket_low: '-0.10', bucket_high: '0.00', count: 1 },
+        { bucket_low: '0.00', bucket_high: '0.10', count: 0 },
+        { bucket_low: '0.10', bucket_high: '0.20', count: 2 },
+      ],
+      exit_reasons: trades.map(({ reason, net_pnl }) => ({ reason, count: 1, net_pnl })),
+      rejected_by_reason: { max_positions: 2 },
+      symbol_pnl_top: [trades[2], trades[0], trades[1]].map(({ symbol, net_pnl }) => ({ symbol, trades: 1, net_pnl })),
+    },
+    trades,
+    trades_truncated: false,
+  };
+  const summary = {
+    net_return: report.extended_metrics.net_return, cagr: report.extended_metrics.cagr,
+    max_drawdown: report.extended_metrics.max_drawdown,
+    starting_equity: initialCapital.toFixed(2), ending_equity: endingEquity.toFixed(2),
+    trade_count: trades.length, win_rate: decimal(2 / 3), profit_factor: decimal(profitFactor),
+  };
+  const audit: BacktestAudit = {
+    passed: false, failure_codes: ['INSUFFICIENT_TRADES', 'SYMBOL_CONCENTRATION', 'OVERFIT_CLIFF'],
+    holdout: { view_count: 0, holdout_overused: false, start: '2025-11-19', end: '2026-11-18' },
+    trade_gate: {
+      independent_closed_trades: trades.length, minimum_trades: 40, passed: false,
+      candidate_signals: 12, entry_intents: 5,
+      filter_attribution: [{ rule_path: 'entry[0]', evaluated_candidates: 12, failed_candidates: 7 }],
+    },
+    plateau: {
+      code: 'OVERFIT_CLIFF', pass_ratio: '0.00', minimum_pass_ratio: '0.70', minimum_return_retention: '0.50',
+      parameters: [{ name: 'atr_multiple', points: [-15, 0, 15].map((delta) => ({
+        delta_pct: delta, value: (2 * (1 + delta / 100)).toFixed(2),
+        net_return: decimal(netProfit / initialCapital * (1 - Math.abs(delta) / 100)),
+        independent_closed_trades: trades.length, code: 'OVERFIT_CLIFF',
+      })) }],
+    },
+    outliers: {
+      total_net_profit: netProfit.toFixed(2), top_perm_id: 'NVDA', top_profit_share: decimal(pnls[2] / netProfit),
+      concentration_code: 'SYMBOL_CONCENTRATION',
+      stresses: [10, 20].map((removal_pct) => ({
+        removal_pct, passed: true, removed_perm_ids: ['NVDA'], remaining_net_profit: (netProfit - pnls[2]).toFixed(2),
+        net_return: decimal((netProfit - pnls[2]) / initialCapital), profit_factor: decimal(pnls[0] / -pnls[1]),
+      })),
+    },
+    prefix: { passed: true, checked_cutpoints: 20, code: 'PASS', mismatches: [] },
+    warmup: { passed: true, code: 'PASS', warmup_sessions: 200, first_eval_session: report.eval_start },
+    sharpe: { observations: 250, trial_count: 3, daily_sharpe: null, psr: '0.999900', dsr: '0.970000' },
+    baseline_metrics: summary, holdout_cutoff: '2025-11-18', holdout_consumed: false,
+    execution_authority: 'none', g7_status: 'G7_not_passed',
+  };
+  return {
+    job_id: jobId, strategy_version_id: version, status: 'completed', progress_pct: 100,
+    stage_label: 'completed', cancel_requested: false, audit_passed: audit.passed, error_code: null,
+    config: { eval_start: report.eval_start, eval_end: report.eval_end, mode: 'dsl',
+      initial_capital: report.initial_capital, cost_profile: report.cost_profile },
+    summary, audit, report,
+  };
+}
+
+async function mockVisualBacktests(page: Page) {
+  const primary = visualReportJob(primaryReportId, 'visual-v1', 120.01);
+  const compare = visualReportJob(comparisonReportId, 'compare-v1', 117.01);
+  const legacy: BacktestJob = { ...primary, job_id: legacyReportId, strategy_version_id: 'legacy-v1', report: null };
+  const jobs = [primary, compare, legacy];
+  const history = jobs.map(({ report: _report, audit: _audit, ...row }) => row);
+  const requests = { comparisonFetches: 0, submissions: [] as SubmitBacktestInput[] };
+  let queued: BacktestJob | undefined;
+
+  await page.route('**/v1/backtests/**', (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    switch (path) {
+      case '/v1/backtests/indicators':
+        return route.continue();
+      case '/v1/backtests/validate-dsl':
+        return route.fulfill({ json: { valid: true, ast: { rules: {} }, translation_lines: [], filter_attribution: [] } });
+      case '/v1/backtests/audited-strategies':
+        return route.fulfill({ json: { strategies: [] } });
+      case '/v1/backtests/jobs':
+        if (request.method() === 'POST') {
+          const submission: SubmitBacktestInput = request.postDataJSON();
+          requests.submissions.push(submission);
+          queued = {
+            job_id: '66666666-6666-4666-8666-666666666666', strategy_version_id: 'submitted-v1',
+            status: 'queued', progress_pct: 0, stage_label: 'queued', audit_passed: false, cancel_requested: false,
+            error_code: null, config: { ...submission, mode: 'dsl' },
+          };
+          return route.fulfill({ status: 202, json: queued });
+        }
+        return route.fulfill({ json: { jobs: history } });
+      default: {
+        if (queued && path === `/v1/backtests/jobs/${queued.job_id}`) return route.fulfill({ json: queued });
+        const job = jobs.find((row) => path === `/v1/backtests/jobs/${row.job_id}`);
+        if (!job) return route.fulfill({ status: 404, json: { detail: 'Unexpected backtest endpoint' } });
+        if (job.job_id === comparisonReportId) requests.comparisonFetches += 1;
+        return route.fulfill({ json: job });
+      }
+    }
+  });
+  return requests;
+}
+
+async function openVisualReport(page: Page, version: string) {
+  const studio = page.getByTestId('strategy-studio');
+  await studio.getByRole('button', { name: new RegExp(`^${version} ·`) }).click();
+  await studio.getByTestId('studio-expand-report').click();
+  const modal = page.getByTestId('backtest-report-modal');
+  await expect(modal).toBeVisible();
+  await expect(modal).toContainText(version);
+  return modal;
+}
+
+test('Strategy Studio visual report links overview, comparison, trades, and audit in both languages and themes', async ({ page, market }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  const requests = await mockVisualBacktests(page);
+  await login(page, market, '#strategies');
+  await expect(page.getByTestId('strategy-studio').locator('[data-studio-module]')).toHaveCount(7);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  const initialOverflow = await page.evaluate(() => document.body.style.overflow);
+  const modal = await openVisualReport(page, 'visual-v1');
+  await expect(modal.getByRole('heading', { name: '回測詳細報告' })).toBeVisible();
+  await expect(modal.getByTestId('report-tab-overview')).toHaveAttribute('aria-selected', 'true');
+  await expect(modal.getByTestId('report-kpi-grid').locator('dt')).toHaveCount(5);
+  await expect(modal.getByText(/PSR >99\.9%/)).toBeVisible();
+  await expect(modal.getByText(/PSR 100\.0%/)).toHaveCount(0);
+  const equityPane = modal.getByTestId('backtest-equity-pane');
+  await expect(equityPane.locator('canvas').first()).toBeVisible();
+  await expect(equityPane.getByTestId('bomfin-chart-badge')).toBeVisible();
+  await expect(modal.getByTestId('backtest-drawdown-pane').locator('canvas').first()).toBeVisible();
+  await expect(modal.getByTestId('backtest-year-strip')).toContainText(/2023.*2024/);
+
+  const dollars = modal.getByTestId('backtest-unit-usd');
+  const percent = modal.getByTestId('backtest-unit-pct');
+  const log = modal.getByTestId('backtest-scale-log');
+  await dollars.click();
+  await expect(dollars).toHaveAttribute('aria-pressed', 'true');
+  await log.click();
+  await expect(log).toHaveAttribute('aria-pressed', 'true');
+  await percent.click();
+  await expect(percent).toHaveAttribute('aria-pressed', 'true');
+  await log.click();
+  await expect(log).toHaveAttribute('aria-pressed', 'false');
+
+  const heatmap = modal.getByTestId('backtest-monthly-heatmap');
+  await heatmap.getByTestId('heatmap-cell-2024-05').click();
+  const activeMonth = heatmap.getByTestId('heatmap-active-month');
+  const tooltip = equityPane.getByTestId('backtest-chart-tooltip');
+  await expect(activeMonth).toHaveText(/^2024-05\b/);
+  await expect(tooltip).toContainText('2024 年 5 月');
+  await heatmap.getByTestId('heatmap-clear-selection').click();
+  await expect(activeMonth).toHaveCount(0);
+  await expect(tooltip).toHaveCount(0);
+
+  const select = modal.getByTestId('backtest-compare-select');
+  const comparisonLegend = modal.locator('.studio-report-chart-legend').getByText(/compare-v1/);
+  await expect(select.locator(`option[value="${comparisonReportId}"]`)).toContainText('compare-v1');
+  expect(requests.comparisonFetches).toBe(0);
+  await select.selectOption(comparisonReportId);
+  await expect(comparisonLegend).toBeVisible();
+  expect(requests.comparisonFetches).toBe(1);
+  await select.selectOption('');
+  await expect(comparisonLegend).toHaveCount(0);
+  await select.selectOption(comparisonReportId);
+  await expect(comparisonLegend).toBeVisible();
+  await expect(select).toHaveAttribute('aria-busy', 'false');
+  expect(requests.comparisonFetches).toBe(1);
+  const backtestStorageKeys = await page.evaluate((markers) => {
+    const find = (storage: Storage) => Object.keys(storage).filter((key) =>
+      /backtest/i.test(key) || markers.some((marker) => storage.getItem(key)?.includes(marker)));
+    return { local: find(localStorage), session: find(sessionStorage) };
+  }, [primaryReportId, comparisonReportId, 'visual-v1', 'compare-v1']);
+  expect(backtestStorageKeys).toEqual({ local: [], session: [] });
+
+  await modal.getByTestId('report-tab-trades').click();
+  await expect(modal.getByTestId('backtest-trades-tab')).toBeVisible();
+  const trades = modal.getByTestId('backtest-trades-table');
+  await expect(trades).toBeVisible();
+  await trades.getByTestId('trade-inspect-NVDA').click();
+  await expect(modal).toBeHidden();
+  await expect(page).toHaveURL(/#stock\/NVDA$/);
+  await expect(page.getByTestId('cockpit-verdict-bar')).toBeVisible();
+
+  await page.getByTestId('nav-strategies').click();
+  await openVisualReport(page, 'visual-v1');
+  await modal.getByTestId('report-tab-audit').click();
+  for (const id of [
+    'audit-plateau-chart', 'audit-outlier-stress', 'audit-regime-table', 'audit-filter-funnel', 'audit-statistical-rigor',
+  ]) await expect(modal.getByTestId(id)).toBeVisible();
+  await expect(modal.getByTestId('audit-plateau-chart')).toContainText('atr_multiple');
+  await expect(modal.getByTestId('audit-statistical-rigor')).toContainText(/20\s*\/\s*20/);
+  await modal.getByTestId('report-modal-close').click();
+
+  await page.getByRole('button', { name: /切換介面語言/ }).click();
+  await page.getByRole('button', { name: 'Toggle Light / Dark Theme' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await openVisualReport(page, 'visual-v1');
+  await expect(modal.getByRole('heading', { name: 'Backtest report' })).toBeVisible();
+  await expect(modal.getByTestId('report-tab-overview')).toHaveText('Overview & curves');
+  await expect(equityPane.locator('canvas').first()).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe('hidden');
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+  expect(initialOverflow).not.toBe('hidden');
+  await expect.poll(() => page.evaluate(() => document.body.style.overflow)).toBe(initialOverflow);
+  expect(pageErrors).toEqual([]);
+});
+
+test('Strategy Studio submits collapsed execution assumptions and shows legacy audit evidence', async ({ page, market }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  const requests = await mockVisualBacktests(page);
+  await login(page, market, '#strategies');
+  const studio = page.getByTestId('strategy-studio');
+  const assumptions = studio.getByText('執行假設', { exact: true });
+  const profile = studio.getByLabel('成本模型');
+  const capital = studio.getByLabel('初始資金（美元）');
+  await expect(profile).toBeHidden();
+  await expect(capital).toBeHidden();
+  await assumptions.click();
+  await profile.selectOption('conservative_institutional');
+  await capital.fill('250000');
+  await assumptions.click();
+  await expect(profile).toBeHidden();
+  await expect(capital).toBeHidden();
+  await studio.getByRole('button', { name: '執行回測', exact: true }).click();
+  await expect.poll(() => requests.submissions).toEqual([expect.objectContaining({
+    cost_profile: 'conservative_institutional', initial_capital: 250000,
+  })]);
+  await expect(studio.getByRole('button', { name: /^submitted-v1 ·/ })).toHaveAttribute('aria-pressed', 'true');
+
+  const modal = await openVisualReport(page, 'legacy-v1');
+  await expect(modal.getByTestId('report-legacy-fallback')).toBeVisible();
+  await expect(modal.getByTestId('backtest-equity-pane')).toHaveCount(0);
+  await modal.getByTestId('report-tab-audit').click();
+  await expect(modal.getByTestId('report-tab-audit')).toHaveAttribute('aria-selected', 'true');
+  await expect(modal.getByTestId('audit-plateau-chart')).toContainText('atr_multiple');
+  expect(pageErrors).toEqual([]);
+});
+
+test('Strategy Studio full report fits a 390px viewport in dark and light themes', async ({ page, market }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockVisualBacktests(page);
+  await login(page, market, '#strategies');
+
+  for (const theme of ['dark', 'light']) {
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    const modal = await openVisualReport(page, 'visual-v1');
+    await expect(modal.getByTestId('backtest-equity-pane').locator('canvas').first()).toBeVisible();
+    for (const tab of ['overview', 'trades', 'audit']) {
+      const tabButton = modal.getByTestId(`report-tab-${tab}`);
+      await tabButton.click();
+      await expect(tabButton).toHaveAttribute('aria-selected', 'true');
+      await expect.poll(() => page.evaluate(() =>
+        document.documentElement.scrollWidth - window.innerWidth), { message: `${theme} ${tab} horizontal overflow` })
+        .toBeLessThanOrEqual(0);
+    }
+    await modal.getByTestId('report-modal-close').click();
+    if (theme === 'dark') await page.getByRole('button', { name: '切換淺色／深色主題' }).click();
+  }
 });

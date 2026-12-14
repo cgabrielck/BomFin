@@ -477,6 +477,7 @@ class SharpeSignificance:
     daily_sharpe: D | None
     psr: D | None
     dsr: D | None
+    trial_sharpes: tuple[D, ...] = ()
 
 
 @dataclass(frozen=True)

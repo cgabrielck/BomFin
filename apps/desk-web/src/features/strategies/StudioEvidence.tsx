@@ -44,21 +44,52 @@ export function JobStatusText({ job }: { job: BacktestJob }) {
   }
 }
 
-function CheckStatus({ passed }: { passed?: boolean }) {
+function CheckStatus({ passed, skipped }: { passed?: boolean; skipped?: boolean }) {
   const { msg } = useI18n();
+  if (skipped) {
+    return <span className="studio-badge">{msg('快速模式略過', 'Skipped in quick mode')}</span>;
+  }
   return <span className={'studio-badge ' + (passed === undefined ? '' : passed ? 'studio-pass' : 'studio-fail')}>
     {passed === undefined ? msg('待驗', 'Pending') : passed ? msg('通過', 'Passed') : msg('未通過', 'Failed')}
   </span>;
 }
 
-export function StudioAudit({ audit, cutoff, lifecycle }: { audit?: BacktestAudit | null; cutoff: string; lifecycle: 'draft' | 'audited' }) {
+export function StudioAudit({
+  audit, cutoff, lifecycle, quickPreview,
+}: {
+  audit?: BacktestAudit | null;
+  cutoff: string;
+  lifecycle: 'draft' | 'audited';
+  quickPreview?: boolean;
+}) {
   const { msg } = useI18n();
   const holdout = audit?.holdout;
   const trade = audit?.trade_gate;
   const outliers = audit?.outliers;
   const stress = (pct: number) => outliers?.stresses.find((row) => row.removal_pct === pct)?.passed;
+  const isQuick = Boolean(quickPreview || audit?.failure_codes?.includes('QUICK_PREVIEW_ONLY'));
+  const plateauSkipped = Boolean(
+    audit && (audit.plateau.code === 'SKIPPED_QUICK_PREVIEW' ||
+      (isQuick && audit.plateau.code !== 'PASS' && audit.plateau.code !== 'OVERFIT_CLIFF')),
+  );
+  const prefixSkipped = Boolean(
+    audit && (audit.prefix.code === 'SKIPPED_QUICK_PREVIEW' ||
+      (isQuick && !audit.prefix.passed && !audit.prefix.code)),
+  );
+  const warmupSkipped = Boolean(
+    audit && (audit.warmup.code === 'SKIPPED_QUICK_PREVIEW' ||
+      (isQuick && !audit.warmup.passed && !audit.warmup.code)),
+  );
   const plateauPassed = audit ? audit.plateau.code === 'PASS' : undefined;
   const concentrationPassed = outliers ? outliers.concentration_code === 'PASS' : undefined;
+  const outlierChecksPassed = Boolean(concentrationPassed && stress(10) && stress(20));
+  const robustSkipped = Boolean(audit && plateauSkipped && outlierChecksPassed);
+  const causalSkipped = Boolean(
+    audit &&
+    (prefixSkipped || warmupSkipped) &&
+    (prefixSkipped || audit.prefix.passed) &&
+    (warmupSkipped || audit.warmup.passed),
+  );
   const causalPassed = audit ? audit.prefix.passed && audit.warmup.passed : undefined;
   const robustPassed = audit ?
     Boolean(concentrationPassed && stress(10) && stress(20) && plateauPassed) : undefined;
@@ -81,20 +112,20 @@ export function StudioAudit({ audit, cutoff, lifecycle }: { audit?: BacktestAudi
         <p>{trade ? trade.independent_closed_trades + ' / ' + trade.minimum_trades : msg('至少 40 筆', 'At least 40 trades')}</p>
       </li>
       <li>
-        <div><strong>{msg('集中度與參數穩健度', 'Concentration & robustness')}</strong><CheckStatus passed={robustPassed} /></div>
+        <div><strong>{msg('集中度與參數穩健度', 'Concentration & robustness')}</strong><CheckStatus passed={robustPassed} skipped={robustSkipped} /></div>
         <p>{msg('單一標的淨利占比 ≤ 50%', 'Single-symbol net profit share ≤ 50%')}{' '}
           {outliers?.top_profit_share != null && '(' + new Intl.NumberFormat(undefined, {
             style: 'percent', maximumFractionDigits: 1,
           }).format(Number(outliers.top_profit_share)) + ')'}{' '}<CheckStatus passed={concentrationPassed} /></p>
         <p>{msg('剔除表現最佳的 10%／20% 標的', 'Remove top 10% / 20% of symbols')}{' '}
           <CheckStatus passed={stress(10)} />{' / '}<CheckStatus passed={stress(20)} /></p>
-        <p>{msg('參數 ±15% 高原', '±15% parameter plateau')}{' '}<CheckStatus passed={plateauPassed} /></p>
+        <p>{msg('參數 ±15% 高原', '±15% parameter plateau')}{' '}<CheckStatus passed={plateauPassed} skipped={plateauSkipped} /></p>
       </li>
       <li>
-        <div><strong>{msg('前綴一致性與暖機', 'Prefix-invariance & warmup')}</strong><CheckStatus passed={causalPassed} /></div>
+        <div><strong>{msg('前綴一致性與暖機', 'Prefix-invariance & warmup')}</strong><CheckStatus passed={causalPassed} skipped={causalSkipped} /></div>
         <p>{msg('前綴切點', 'Prefix cutpoints')} {audit?.prefix.checked_cutpoints ?? '—'} / 20{' '}
-          <CheckStatus passed={audit?.prefix.passed} /></p>
-        <p>{msg('指標暖機', 'Indicator warmup')}{' '}<CheckStatus passed={audit?.warmup.passed} /></p>
+          <CheckStatus passed={audit?.prefix.passed} skipped={prefixSkipped} /></p>
+        <p>{msg('指標暖機', 'Indicator warmup')}{' '}<CheckStatus passed={audit?.warmup.passed} skipped={warmupSkipped} /></p>
       </li>
     </ul>
     <h4>{msg('Canary 生命週期', 'Canary lifecycle')}</h4>

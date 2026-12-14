@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../shared/i18n/I18nContext';
 import { fetchCustomStrategies, type CustomStrategyRecord } from '../../shared/transport/swing';
-import { fetchIndicators, validateDsl, type BacktestJob, type DslValidation, type IndicatorCatalog } from './backtestsClient';
+import { ExpandIcon } from '../../shared/ui/Icons';
+import { formatCostProfile, formatRatio, formatSignedPct, isQuickPreviewJob } from './backtestReportI18n';
+import { BacktestReportModal } from './BacktestReportModal';
+import {
+  fetchIndicators, validateDsl, type BacktestAuditDepth, type BacktestCostProfile, type BacktestJob,
+  type DslValidation, type IndicatorCatalog,
+} from './backtestsClient';
 import { StudioEditor } from './StudioEditor';
 import { FilterCounts, JobStatusText, StudioAudit, useBacktestError } from './StudioEvidence';
 import {
@@ -12,6 +18,9 @@ import { isActiveJob, useBacktestJobs } from './useBacktestJobs';
 import './strategyStudio.css';
 
 type Validation = { source: string; result: DslValidation } | { source: string; error: unknown };
+
+const COST_PROFILES: BacktestCostProfile[] = ['realistic_retail', 'conservative_institutional', 'zero_cost_theoretical'];
+const DEFAULT_CAPITAL = 100_000;
 
 function IndicatorPicker({ catalog, selected, used, toggle }: {
   catalog: IndicatorCatalog; selected: string[]; used: ReadonlySet<string>; toggle: (id: string) => void;
@@ -80,9 +89,10 @@ interface Props {
   source: string;
   cloneLabel: string;
   onChange: (source: string) => void;
+  onInspectSymbol?: (symbol: string) => void;
 }
 
-export function StrategyStudio({ paired, source, cloneLabel, onChange }: Props) {
+export function StrategyStudio({ paired, source, cloneLabel, onChange, onInspectSymbol }: Props) {
   const { lang, msg } = useI18n();
   const [tab, setTab] = useState<'visual' | 'yaml'>('visual');
   const [guideDismissed, setGuideDismissed] = useState(false);
@@ -92,6 +102,8 @@ export function StrategyStudio({ paired, source, cloneLabel, onChange }: Props) 
   const [validation, setValidation] = useState<Validation>();
   const [start, setStart] = useState('2022-01-03');
   const [endOverride, setEnd] = useState<string>();
+  const [auditDepth, setAuditDepth] = useState<BacktestAuditDepth>('quick');
+  const [reportJobId, setReportJobId] = useState<string | null>(null);
   const end = endOverride ?? catalog.holdout_cutoff;
 
   const draft = useMemo(() => parseDraft(source), [source]);
@@ -103,8 +115,12 @@ export function StrategyStudio({ paired, source, cloneLabel, onChange }: Props) 
 
   const runs = useBacktestJobs(paired);
   const job = runs.selected;
+  const reportMetrics = job?.report?.extended_metrics;
   const actionError = useBacktestError(runs.actionError);
   const active = Boolean(job && isActiveJob(job));
+  const stageLabel = active && job?.stage_label?.trim() && !(job.cancel_requested && job.stage_label.trim() === '取消中')
+    ? job.stage_label.trim()
+    : '';
   const sameDraft = job?.source === source;
   const observed = sameDraft ? job?.audit?.trade_gate.filter_attribution : undefined;
   const filters = useMemo(() => {
@@ -202,7 +218,15 @@ export function StrategyStudio({ paired, source, cloneLabel, onChange }: Props) 
           <h3>{msg('回測工作', 'Backtest jobs')}</h3>
           <form onSubmit={(event) => {
             event.preventDefault();
-            if (paired && validated && !active && !runs.action) void runs.submit({ source, eval_start: start, eval_end: end });
+            if (!paired || !validated || active || runs.action) return;
+            const data = new FormData(event.currentTarget);
+            const costProfile = COST_PROFILES.find((profile) => profile === data.get('cost_profile'));
+            const initialCapital = Number(data.get('initial_capital'));
+            void runs.submit({
+              source, eval_start: start, eval_end: end, audit_depth: auditDepth,
+              ...(costProfile && costProfile !== COST_PROFILES[0] ? { cost_profile: costProfile } : {}),
+              ...(initialCapital !== DEFAULT_CAPITAL ? { initial_capital: initialCapital } : {}),
+            });
           }}>
             <div className="studio-fields">
               <label className="studio-field">
@@ -215,6 +239,43 @@ export function StrategyStudio({ paired, source, cloneLabel, onChange }: Props) 
                   onChange={(event) => setEnd(event.currentTarget.value)} />
               </label>
             </div>
+            <label className="studio-field">
+              <span>{msg('回測深度', 'Backtest depth')}</span>
+              <select
+                name="audit_depth"
+                data-testid="studio-audit-depth"
+                value={auditDepth}
+                onChange={(event) => setAuditDepth(event.currentTarget.value === 'full' ? 'full' : 'quick')}
+              >
+                <option value="quick">
+                  {msg('快速視覺回測（約 1 分鐘出圖表，僅研究）', 'Quick visual backtest (~1 min charts, research only)')}
+                </option>
+                <option value="full">
+                  {msg('完整四軌審計（過審專用，含 20 切點與高原壓測）', 'Full 4-track audit (certification, 20 cutpoints & plateau)')}
+                </option>
+              </select>
+            </label>
+            <details className="studio-exec-assumptions">
+              <summary>{msg('執行假設', 'Execution assumptions')}</summary>
+              <div className="studio-fields">
+                <label className="studio-field">
+                  <span>{msg('成本模型', 'Cost model')}</span>
+                  <select name="cost_profile" defaultValue={COST_PROFILES[0]}>
+                    {COST_PROFILES.map((profile) => <option key={profile} value={profile}>
+                      {formatCostProfile(profile, msg)}
+                    </option>)}
+                  </select>
+                </label>
+                <label className="studio-field">
+                  <span>{msg('初始資金（美元）', 'Initial capital (USD)')}</span>
+                  <input name="initial_capital" type="number" required min={10_000} max={10_000_000} step={1}
+                    defaultValue={DEFAULT_CAPITAL} onInvalid={(event) => {
+                      const details = event.currentTarget.closest('details');
+                      if (details) details.open = true;
+                    }} />
+                </label>
+              </div>
+            </details>
             <button type="submit" className="studio-button studio-primary"
               disabled={!paired || !validated || !canValidate || !start || !end || end > catalog.holdout_cutoff ||
                 start > end || active || Boolean(runs.action)}>
@@ -224,7 +285,7 @@ export function StrategyStudio({ paired, source, cloneLabel, onChange }: Props) 
           {runs.actionError != null && <p className="studio-notice" role="alert">{actionError}</p>}
           {job && <div className="studio-progress" data-testid="studio-job-progress">
             <label className="studio-field">
-              <span><JobStatusText job={job} /> · {job.progress_pct}%</span>
+              <span><JobStatusText job={job} />{stageLabel ? ` · ${stageLabel}` : ''} · {job.progress_pct}%</span>
               <progress max={100} value={job.progress_pct} />
             </label>
             {job.error_code && <p className="studio-meta">{job.error_code === 'research_data_unavailable'
@@ -233,6 +294,17 @@ export function StrategyStudio({ paired, source, cloneLabel, onChange }: Props) 
             {runs.pollError && <p className="studio-meta">{msg('暫時無法取得進度，正在重試。', 'Progress is temporarily unavailable. Retrying.')}</p>}
             {active && <button type="button" className="studio-button" disabled={Boolean(runs.action) || job.cancel_requested}
               onClick={() => void runs.cancel(job.job_id)}>{msg('取消回測', 'Cancel backtest')}</button>}
+            {job.status === 'completed' && <div className="studio-report-entry">
+              <button type="button" className="studio-button studio-report-expand" aria-haspopup="dialog"
+                data-testid="studio-expand-report" onClick={() => setReportJobId(job.job_id)}>
+                <ExpandIcon width={14} height={14} /> {msg('展開詳細圖表', 'Expand visual report')}
+              </button>
+              {reportMetrics && <p className="studio-meta">
+                {msg('淨報酬', 'Net return')} {formatSignedPct(reportMetrics.net_return)} ·{' '}
+                {msg('最大回撤', 'Max drawdown')} {formatSignedPct(-Math.abs(Number(reportMetrics.max_drawdown)))} ·{' '}
+                {msg('夏普', 'Sharpe')} {formatRatio(reportMetrics.sharpe_sample)}
+              </p>}
+            </div>}
             {job.source && job.config?.mode !== 'sandbox' && !sameDraft &&
               <button type="button" className="studio-button" onClick={() => openDraft(job.source!)}>
                 {msg('載入此工作快照', 'Load this job snapshot')}
@@ -248,7 +320,8 @@ export function StrategyStudio({ paired, source, cloneLabel, onChange }: Props) 
             </li>)}
           </ul>}
         </section>
-        <StudioAudit audit={job?.audit} cutoff={catalog.holdout_cutoff} lifecycle={auditPassed ? 'audited' : 'draft'} />
+        <StudioAudit audit={job?.audit} cutoff={catalog.holdout_cutoff} lifecycle={auditPassed ? 'audited' : 'draft'}
+          quickPreview={job ? isQuickPreviewJob(job) : false} />
         {paired && <details className="studio-panel studio-approved" open={runs.audited.length > 0}>
           <summary>{msg('已過審策略', 'Audited strategies')} · {runs.audited.length}</summary>
           {runs.listErrors.audited ? <p className="studio-meta">{msg('暫時無法載入過審清單。', 'The audited list is temporarily unavailable.')}</p> :
@@ -287,5 +360,8 @@ export function StrategyStudio({ paired, source, cloneLabel, onChange }: Props) 
       </details>}
       <FilterCounts rows={[...filters.values()]} />
     </section>
+    {job?.status === 'completed' && <BacktestReportModal key={job.job_id} open={reportJobId === job.job_id}
+      onClose={() => setReportJobId(null)} job={job} holdoutCutoff={catalog.holdout_cutoff}
+      compareJobs={runs.jobs} onInspectSymbol={onInspectSymbol} />}
   </section>;
 }

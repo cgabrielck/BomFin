@@ -82,7 +82,10 @@ class JobInput(DSLInput):
     universe: (Annotated[StrictStr, Field(max_length=96)]
                | Annotated[list[StrictStr], Field(min_length=1, max_length=MAX_UNIVERSE_IDS)]) = DEFAULT_UNIVERSE
     mode: Literal['dsl', 'sandbox'] = 'dsl'
+    audit_depth: Literal['quick', 'full'] = 'full'
     indicator_names: Annotated[list[StrictStr], Field(max_length=32)] = Field(default_factory=list)
+    cost_profile: Literal['realistic_retail', 'conservative_institutional', 'zero_cost_theoretical'] = 'realistic_retail'
+    initial_capital: Annotated[int, Field(strict=True, ge=10_000, le=10_000_000)] = 100_000
 
 
 def _source_text(source: str | dict) -> str:
@@ -229,6 +232,7 @@ def backtests_router(store, *, allowed_origin, runtime_dir: Path | None = None,
                 _source_text(body.source), eval_start=date.fromisoformat(body.eval_start),
                 eval_end=date.fromisoformat(body.eval_end), strategy_version_id=body.strategy_version_id,
                 universe=body.universe, mode=body.mode, indicator_names=body.indicator_names,
+                cost_profile=body.cost_profile, initial_capital=body.initial_capital, audit_depth=body.audit_depth,
             )
         except SnapshotConflict as error:
             raise HTTPException(409, str(error), headers=_NO_STORE) from None

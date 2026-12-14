@@ -316,6 +316,7 @@ class DualTrackBacktestEngine:
         risk_free_rates: Mapping[date, D] | None = None,
         intraday_5m_provider: Intraday5mProvider | None = None,
         provenance: dict | None = None,
+        precomputed_liquidity: tuple[Mapping[tuple[str, date], D], Mapping[tuple[str, date], D]] | None = None,
     ) -> BacktestRunResult:
         cutoff = _check_holdout(self.cfg, bars)
 
@@ -328,7 +329,9 @@ class DualTrackBacktestEngine:
         for a in corporate_actions:
             actions_by_day[a.ex_date].append(a)
 
-        adv_map, sigma_map = compute_causal_liquidity_maps(bars, lookback=20)
+        if precomputed_liquidity is None:
+            precomputed_liquidity = compute_causal_liquidity_maps(bars, lookback=20)
+        adv_map, sigma_map = precomputed_liquidity
         rf_map = dict(risk_free_rates or {})
 
         settled_cash = self.cfg.initial_capital
@@ -969,6 +972,8 @@ def verify_prefix_invariance(
     universe_membership: Mapping[date, frozenset[str]] | None = None,
     risk_free_rates: Mapping[date, D] | None = None,
     cutpoints: int = 20,
+    precomputed_liquidity: tuple[Mapping[tuple[str, date], D], Mapping[tuple[str, date], D]] | None = None,
+    on_cutpoint: Callable[[int, int], None] | None = None,
 ) -> PrefixAuditResult:
     """Automated N-cutpoint Prefix-Invariance lookahead verifier.
 
@@ -1011,10 +1016,11 @@ def verify_prefix_invariance(
         strategy_fn=_recording_full,
         universe_membership=universe_membership,
         risk_free_rates=risk_free_rates,
+        precomputed_liquidity=precomputed_liquidity,
     )
 
     mismatches: list[dict] = []
-    for cut_day in selected_days:
+    for index, cut_day in enumerate(selected_days, start=1):
         trunc_bars = [b for b in bars if b.day <= cut_day]
         trunc_actions = [a for a in corporate_actions if a.ex_date <= cut_day]
         trunc_uni = (
@@ -1042,6 +1048,7 @@ def verify_prefix_invariance(
             strategy_fn=_recording_trunc,
             universe_membership=trunc_uni,
             risk_free_rates=trunc_rf,
+            precomputed_liquidity=precomputed_liquidity,
         )
 
         order_day = next((d for d, orders in trunc_emitted.items() if orders != full_emitted[d]), None)
@@ -1065,6 +1072,8 @@ def verify_prefix_invariance(
                 'truncated_orders': [o.__dict__ for o in trunc_emitted.get(order_day, ())],
                 'differing_ledgers': differing_ledgers,
             })
+        if on_cutpoint is not None:
+            on_cutpoint(index, len(selected_days))
 
     return PrefixAuditResult(
         passed=(len(mismatches) == 0),
