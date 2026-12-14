@@ -41,12 +41,14 @@ from gabfin.contracts.policy import PolicyVersion
 from gabfin.oms.account import AccountReconciler
 from gabfin.oms.book import PositionLot
 from gabfin.oms.worker import ExecutionWorker
+from gabfin.ops.notifications import Alert
 from gabfin.ops.swing_config import SwingConfigStore, SwingRuntimeConfig
 from gabfin.ops.trade_journal import TradeJournalStore
 from gabfin.risk.basis import RiskBasisStore
 from gabfin.risk.context import RiskContext
 from gabfin.strategies.swing_replay import Position, StopExit
 from gabfin.strategies.swing_strategies import SWING_STRATEGY_CATALOG, decide_exit, seed_swing_strategy_points
+from gabfin.swing.black_swan_sentinel import BlackSwanSentinel, Holding, SentinelResult
 from gabfin.swing.portfolio_guard import (
     OpenPositionRisk,
     PortfolioRiskSummary,
@@ -58,6 +60,7 @@ from gabfin.swing.portfolio_guard import (
 NY = ZoneInfo('America/New_York')
 _TERMINAL_STOPS = frozenset({'filled', 'canceled', 'rejected', 'expired'})
 _EXIT_PENDING = 'exit_pending:'
+_HARD_STOP_STAGES = frozenset({'rth_stop_market_exit', 'rth_stop_protective_limit'})
 
 
 def _r2(val: Decimal) -> Decimal:
@@ -105,6 +108,8 @@ class ArmedTradePlan:
     ai_reason: str = ''
     valid_until: datetime | None = None
     manual_approved: bool = False
+    trading_day: str | None = None
+    execution_status: str = 'waiting_trigger'
 
 
 class SwingPaperRuntime:
@@ -134,6 +139,8 @@ class SwingPaperRuntime:
         limit_exit_timeout_seconds: float = 30.0,
         deployment_version: str = 'swing-multi-v1',
         panic_lock_path: Path | str | None = None,
+        sentinel: BlackSwanSentinel | None = None,
+        sentinel_alert: Callable[[Alert], None] | None = None,
     ):
         self.engine = engine
         self.broker = broker
@@ -158,6 +165,11 @@ class SwingPaperRuntime:
         self.armed_plans_source = armed_plans_source or (lambda: ())
         self.max_quote_age = max_quote_age
         self.limit_exit_timeout_seconds = float(limit_exit_timeout_seconds)
+        self.sentinel = sentinel
+        self.sentinel_alert = sentinel_alert
+        self._sentinel_cancel_attempts: dict[UUID, datetime] = {}
+        self._sentinel_alert_queue: dict[str, Alert] = {}
+        self._sentinel_coverage_lost = False
 
         self.deployment_version = deployment_version
         self.policy_version = policy.version
@@ -387,6 +399,7 @@ class SwingPaperRuntime:
                 updated_at=now,
             )
             self._record_lifecycle(symbol, 'gtc_stop_ratcheted', f'stop {old_stop} -> {effective_stop}')
+            self._journal_discipline(f'{lot.entry_id}:{effective_stop}', 'gtc_stop_ratcheted', now)
             return effective_stop
 
         if not hasattr(self.broker, 'submit_protective_stop'):
@@ -465,7 +478,9 @@ class SwingPaperRuntime:
             return StopExit(signal.reason, _r2(signal.stop))
         return signal
 
-    def _release_gtc_for_exit(self, lot: PositionLot, stop: Mapping[str, Any] | None, now: datetime) -> bool:
+    def _release_gtc_for_exit(
+        self, lot: PositionLot, stop: Mapping[str, Any] | None, now: datetime, *, cancel_partial: bool = False,
+    ) -> bool:
         """An accepted cancel request can still race a fill. Wait for terminal broker evidence."""
         if stop is None or stop['status'] in ('canceled', 'rejected', 'expired'):
             return True
@@ -477,41 +492,129 @@ class SwingPaperRuntime:
         ):
             return False
         event = self.broker.lookup(UUID(stop['client_order_id']))
+        broker_id = getattr(event, 'broker_id', None) or stop['broker_id']
+        retry_cancel = cancel_partial and event is not None and event.status in ('acknowledged', 'partial')
         if event is not None and event.cum_fill_qty > 0:
+            if (cancel_partial and (not cancel_requested or retry_cancel) and broker_id
+                    and event.status not in _TERMINAL_STOPS and hasattr(self.broker, 'cancel_by_broker_id')):
+                self.broker.cancel_by_broker_id(broker_id)
+                cancel_requested = True
             self.engine.store.mark_protective_order_status(
-                lot.entry_id, status='filled' if event.status == 'filled' else 'partial', updated_at=now,
+                lot.entry_id, status=('filled' if event.status == 'filled' else
+                                      'pending_cancel' if cancel_requested else 'partial'), updated_at=now,
             )
             self.worker.request_reconcile()
             return False
-        if event is not None and event.status in ('canceled', 'rejected'):
+        if event is not None and event.status in ('canceled', 'rejected', 'expired'):
             self.engine.store.mark_protective_order_status(lot.entry_id, status=event.status, updated_at=now)
             return True
-        broker_id = getattr(event, 'broker_id', None) or stop['broker_id']
-        if not cancel_requested and broker_id and hasattr(self.broker, 'cancel_by_broker_id'):
+        if (not cancel_requested or retry_cancel) and broker_id and hasattr(self.broker, 'cancel_by_broker_id'):
             self.broker.cancel_by_broker_id(broker_id)
             cancel_requested = True
         if cancel_requested:
             self.engine.store.mark_protective_order_status(lot.entry_id, status='pending_cancel', updated_at=now)
         return False
 
+    def _keep_native_stop(
+        self, lot: PositionLot, symbol: str, active_stop: Decimal, gtc: Mapping[str, Any] | None, now: datetime,
+    ) -> Decimal:
+        if gtc and gtc['status'] == 'pending_cancel':
+            if not self._release_gtc_for_exit(lot, gtc, now):
+                return Decimal(gtc['stop_price'])
+        return self._ensure_broker_gtc_stop(lot, symbol, active_stop)
+
     def protect(self) -> None:
         """Keep RTH protection active even when P1 has paused entries."""
         with self.transition_lock:
             self._protect_positions()
 
+    def _journal_discipline(self, key: str, code: str, at: datetime) -> None:
+        try:
+            self.journal_store.record_discipline(event_key=f'{code}:{key}', code=code, at=at)
+        except sqlite3.Error:
+            # Journal contention is telemetry failure, never an order failure.
+            self._record_lifecycle('PORTFOLIO', 'journal_discipline_unavailable', '紀律事件暫時無法寫入。')
+
+    def _sentinel_assessment(self, lots, states, stops, now, *, regular: bool) -> SentinelResult:
+        if self.sentinel is None:
+            return SentinelResult()
+        holdings = []
+        for lot in lots:
+            symbol = self.symbol_lookup(lot.instrument)
+            if not symbol or lot.quantity <= 0:
+                continue
+            key = str(lot.entry_id)
+            state, gtc = states.get(key), stops.get(key)
+            trailing = Decimal(state['active_stop']) if state else None
+            broker_stop = Decimal(gtc['stop_price']) if gtc else None
+            active_stop = _lot_stop(lot, broker_stop, trailing)
+            # A software ratchet alone cannot prove principal is covered at
+            # the broker. Count unconfirmed or canceled stops as exposed.
+            confirmed = gtc is not None and gtc['status'] in ('accepted', 'acknowledged', 'new')
+            principal = max(Decimal(0), ((lot.entry_price or lot.stop_price)
+                                        - (broker_stop if confirmed else Decimal(0))) * lot.quantity)
+            holdings.append(Holding(lot.entry_id, symbol.upper(), lot.quantity, active_stop, principal))
+        result = self.sentinel.poll(holdings, now, regular=regular)
+        for alert in result.alerts:
+            self._record_lifecycle('PORTFOLIO', alert.code, alert.detail or '', blocked=True)
+            if self.sentinel_alert is not None:
+                self._sentinel_alert_queue[alert.key] = alert
+        for key, alert in tuple(self._sentinel_alert_queue.items()):
+            try:
+                self.sentinel_alert(alert)
+            except sqlite3.Error:
+                continue
+            del self._sentinel_alert_queue[key]
+        return result
+
+    def _cancel_sentinel_orders(self, risk: SentinelResult, now: datetime) -> set[str]:
+        restricted = risk.cancel_symbols | risk.manual_symbols
+        if not risk.cancel_buys and not restricted:
+            self._sentinel_cancel_attempts.clear()
+            return set()
+        with self.engine.store.transaction() as db:
+            outstanding = db.execute(
+                """SELECT id, instrument, json_extract(command, '$.side') AS side
+                   FROM oms_orders WHERE account_id=? AND status NOT IN ('filled','canceled','rejected')""",
+                (self.engine.account_id,),
+            ).fetchall()
+        pending = set()
+        active_attempts = {}
+        for order in outstanding:
+            symbol = (self.symbol_lookup(UUID(order['instrument'])) or '').upper()
+            if symbol not in restricted and (not risk.cancel_buys or order['side'] != 'buy'):
+                continue
+            order_id = UUID(order['id'])
+            previous = self._sentinel_cancel_attempts.get(order_id)
+            if previous is None or now - previous >= timedelta(seconds=5):
+                if self.engine.cancel(order_id, self.broker).status in ('filled', 'canceled', 'rejected'):
+                    continue
+                previous = now
+            active_attempts[order_id] = previous
+            pending.add(order['instrument'])
+        self._sentinel_cancel_attempts = active_attempts
+        return pending
+
     def _protect_positions(self) -> None:
         session = self.session_source()
-        if not self.protection_authorized or session not in ('regular', 'post_market'):
+        if session not in ('regular', 'post_market') and not (self.sentinel and session == 'pre_market'):
+            return
+        if not self.protection_authorized and self.sentinel is None:
             return
         regular = session == 'regular'
         lots = self.engine.positions()
-        if not lots:
-            self._close_checks.clear()
-            return
-        quotes = self.quote_source() if regular else {}
         now = self.engine._now()
         states = {row['entry_id']: row for row in self.engine.store.list_position_states(self.engine.account_id)}
         broker_stops = self._protective_orders()
+        risk = self._sentinel_assessment(lots, states, broker_stops, now, regular=regular)
+        if not self.protection_authorized:
+            return
+        unconfirmed_cancels = self._cancel_sentinel_orders(risk, now)
+        if not lots:
+            self._close_checks.clear()
+            return
+        needs_legacy_quotes = self.sentinel is None or any(lot.quantity < 0 for lot in lots)
+        quotes = self.quote_source() if regular and needs_legacy_quotes else {}
         self._close_checks = {lot.entry_id: self._close_checks[lot.entry_id]
                               for lot in lots if lot.entry_id in self._close_checks}
         with self.engine.store.transaction() as db:
@@ -526,7 +629,13 @@ class SwingPaperRuntime:
 
         for lot in lots:
             eid = str(lot.entry_id)
-            symbol = self.symbol_lookup(lot.instrument) or str(lot.instrument)
+            symbol = (self.symbol_lookup(lot.instrument) or str(lot.instrument)).upper()
+            gtc = broker_stops.get(eid)
+            if symbol in risk.cancel_symbols or symbol in risk.manual_symbols:
+                self._release_gtc_for_exit(lot, gtc, now, cancel_partial=True)
+                continue
+            if session == 'pre_market':
+                continue
             if exit_order := pending.get(eid):
                 created_at = datetime.fromisoformat(exit_order['created_at'])
                 if regular and exit_order['order_type'] == 'limit' and (
@@ -535,7 +644,6 @@ class SwingPaperRuntime:
                     self.engine.cancel(UUID(exit_order['id']), self.broker)
                     self._record_lifecycle(symbol, 'limit_exit_timeout_cancel', f"order={exit_order['id']}")
                 continue
-            gtc = broker_stops.get(eid)
             if gtc and gtc['status'] == 'filled':
                 continue
 
@@ -545,16 +653,50 @@ class SwingPaperRuntime:
             broker_px = Decimal(gtc['stop_price']) if gtc else None
             active_stop = _lot_stop(lot, broker_px, trailing_stop)
             stage = state['stage'] if state else 'initial'
+            use_sentinel_limit = self.sentinel is not None and lot.quantity > 0
+            hard_stop_stage = 'rth_stop_protective_limit' if use_sentinel_limit else 'rth_stop_market_exit'
             quote = quotes.get(lot.instrument)
             raw = getattr(quote, 'bid' if lot.quantity > 0 else 'ask', None)
             mark = getattr(raw, 'price', raw)
             if mark is not None and mark <= 0:
                 mark = None
+            if use_sentinel_limit:
+                verified_mark = risk.marks.get(symbol)
+                mark = verified_mark.bid if verified_mark is not None else None
+                if regular and mark is None:
+                    self._keep_native_stop(lot, symbol, active_stop, gtc, now)
+                    continue
+
+            sentinel_pending = lot.entry_id in risk.pending
+            opening_breach = (self.sentinel is not None and regular and self.sentinel.opening_window(now)
+                              and _hard_stop_breached(lot, mark, active_stop))
+            if sentinel_pending or opening_breach:
+                protective = risk.exits.get(lot.entry_id)
+                if protective is None:
+                    # Keep the native stop during the opening filter or a
+                    # loss of quoted prices. Never turn either into a market exit.
+                    self._keep_native_stop(lot, symbol, active_stop, gtc, now)
+                    continue
+                if str(lot.instrument) in unconfirmed_cancels:
+                    continue
+                entry = self.engine.store.get(lot.entry_id)
+                if entry.status not in ('filled', 'canceled'):
+                    self.engine.cancel(entry.id, self.broker)
+                    continue
+                if not self._release_gtc_for_exit(lot, gtc, now, cancel_partial=True):
+                    continue
+                order = self.engine.reserve_exit(
+                    lot.entry_id, quantity=protective.quantity, order_type='limit', session='regular',
+                    request_id=uuid4(), limit_price=protective.limit_price,
+                )
+                self.engine.dispatch(order.id, self.broker)
+                self._record_lifecycle(symbol, protective.reason, f'已送出保護限價 {protective.limit_price}')
+                continue
 
             # P4: an existing trigger wins. Otherwise check the RTH hard stop before a new close rule.
             if not stage.startswith(_EXIT_PENDING):
                 if _hard_stop_breached(lot, mark, active_stop):
-                    stage = _EXIT_PENDING + 'rth_stop_market_exit'
+                    stage = _EXIT_PENDING + hard_stop_stage
                 else:
                     check = (session, now.replace(second=0, microsecond=0))
                     if self._close_checks.get(lot.entry_id) != check:
@@ -571,10 +713,10 @@ class SwingPaperRuntime:
                             elif signal is not None:
                                 active_stop = _lot_stop(lot, active_stop, signal.stop)
                                 if _hard_stop_breached(lot, mark, active_stop):
-                                    stage = _EXIT_PENDING + 'rth_stop_market_exit'
+                                    stage = _EXIT_PENDING + hard_stop_stage
 
             if regular and not stage.startswith(_EXIT_PENDING):
-                active_stop = self._ensure_broker_gtc_stop(lot, symbol, active_stop)
+                active_stop = self._keep_native_stop(lot, symbol, active_stop, gtc, now)
             highest = Decimal(state['highest_price']) if state else entry_px
             lowest = Decimal(state['lowest_price']) if state else entry_px
             self.engine.store.upsert_position_state(
@@ -585,6 +727,13 @@ class SwingPaperRuntime:
             )
             if not regular or not stage.startswith(_EXIT_PENDING):
                 continue
+            reason = stage.removeprefix(_EXIT_PENDING)
+            limit_price = None
+            if use_sentinel_limit and reason in _HARD_STOP_STAGES:
+                verified_mark = risk.marks.get(symbol)
+                if verified_mark is None or (limit_price := self.sentinel.limit_price(verified_mark)) is None:
+                    self._keep_native_stop(lot, symbol, active_stop, gtc, now)
+                    continue
             entry = self.engine.store.get(lot.entry_id)
             if entry.status not in ('filled', 'canceled'):
                 self.engine.cancel(entry.id, self.broker)
@@ -592,10 +741,11 @@ class SwingPaperRuntime:
             if not self._release_gtc_for_exit(lot, gtc, now):
                 continue
             order = self.engine.reserve_exit(
-                lot.entry_id, quantity=abs(lot.quantity), order_type='market', session='regular', request_id=uuid4(),
+                lot.entry_id, quantity=abs(lot.quantity), order_type='limit' if limit_price is not None else 'market',
+                session='regular', request_id=uuid4(), limit_price=limit_price,
             )
             self.engine.dispatch(order.id, self.broker)
-            self._record_lifecycle(symbol, stage.removeprefix(_EXIT_PENDING), f'mark={mark} stop={active_stop}')
+            self._record_lifecycle(symbol, reason, f'mark={mark} stop={active_stop}')
 
     def open_position_risks(self) -> tuple[OpenPositionRisk, ...]:
         quotes = self.quote_source()
@@ -638,6 +788,46 @@ class SwingPaperRuntime:
             )
         return tuple(items)
 
+    def pending_entry_symbols(self) -> set[str]:
+        """Return uppercase symbols with in-flight (non-terminal) entry orders in OMS or broker capture."""
+        syms: set[str] = set()
+        with self.engine.store.transaction() as db:
+            has_exits = (
+                db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='oms_exits'").fetchone()
+                is not None
+            )
+            if has_exits:
+                rows = db.execute(
+                    '''SELECT instrument FROM oms_orders
+                       WHERE account_id=?
+                         AND status IN ('send_pending', 'acknowledged', 'partial', 'unknown')
+                         AND id NOT IN (SELECT order_id FROM oms_exits)''',
+                    (self.engine.account_id,),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    '''SELECT instrument FROM oms_orders
+                       WHERE account_id=?
+                         AND status IN ('send_pending', 'acknowledged', 'partial', 'unknown')''',
+                    (self.engine.account_id,),
+                ).fetchall()
+        for row in rows:
+            try:
+                inst_id = UUID(str(row['instrument']))
+            except ValueError:
+                continue
+            sym = self.symbol_lookup(inst_id)
+            if sym:
+                syms.add(sym.strip().upper())
+        if self.last_capture is not None:
+            for order in getattr(self.last_capture, 'pending_orders', ()) or ():
+                if str(getattr(order, 'side', '')).lower() == 'buy':
+                    inst = getattr(order, 'instrument', None)
+                    sym = self.symbol_lookup(inst) if inst is not None else None
+                    if sym:
+                        syms.add(sym.strip().upper())
+        return syms
+
     def portfolio_risk_summary(self) -> PortfolioRiskSummary | None:
         if self.last_capture is None:
             return None
@@ -664,6 +854,14 @@ class SwingPaperRuntime:
             return
 
         now = self.engine._now()
+        if self.sentinel is not None:
+            covered = self.sentinel.benchmark_coverage(now)
+            if not covered and not self._sentinel_coverage_lost:
+                self._record_lifecycle('PORTFOLIO', 'sentinel_coverage_missing',
+                                       '大盤即時行情覆蓋不足，暫停新買單。', blocked=True)
+            self._sentinel_coverage_lost = not covered
+            if not covered or self.sentinel.block_entries('PORTFOLIO', now):
+                return
         equity = self.last_capture.account.equity.amount
         preset = cfg.preset
         day_start_eq = hwm_eq = equity
@@ -681,6 +879,8 @@ class SwingPaperRuntime:
             return
         quotes = self.quote_source()
         open_risks = list(self.open_position_risks())
+        pending_syms = self.pending_entry_symbols()
+        ny_today_str = now.astimezone(NY).date().isoformat()
         external_instruments = {instrument for instrument, _ in self.reconciler.last_external_positions}
         external_symbols = {
             symbol.strip().upper()
@@ -692,6 +892,14 @@ class SwingPaperRuntime:
         plans.sort(key=lambda p: (-p.score_10, p.symbol))
         for plan in plans:
             if plan.proposal_id in self._consumed_proposals:
+                continue
+            if plan.execution_status == 'skipped_expired' or (plan.trading_day and plan.trading_day != ny_today_str):
+                self._record_lifecycle(
+                    plan.symbol, 'plan_expired',
+                    f'non-today or expired proposal (day={plan.trading_day}, status={plan.execution_status})',
+                    blocked=True,
+                )
+                self._consumed_proposals.add(plan.proposal_id)
                 continue
             if plan.verdict not in ('APPROVE', 'REDUCE'):
                 continue
@@ -705,6 +913,8 @@ class SwingPaperRuntime:
                 continue
 
             symbol = plan.symbol.strip().upper()
+            if self.sentinel is not None and self.sentinel.block_entries(symbol, now):
+                continue
             # Alpaca uses this identity for a holding absent from the instrument directory.
             unmapped_instrument = uuid5(NAMESPACE_URL, 'gabfin:external:us:equity:' + symbol)
             if (plan.instrument_id in external_instruments or symbol in external_symbols
@@ -733,6 +943,10 @@ class SwingPaperRuntime:
                     f'ask {ask_dec} > max_chase {plan.max_chase_price}',
                     blocked=True,
                 )
+                if self.sentinel is not None:
+                    self._journal_discipline(
+                        f'{now.astimezone(NY).date()}:{plan.proposal_id}', 'gap_skip_max_chase', now,
+                    )
                 continue
             if ask_dec < plan.entry_trigger_price:
                 continue
@@ -767,6 +981,7 @@ class SwingPaperRuntime:
                 proposed_notional_usd=proposed_notional,
                 proposed_risk_usd=proposed_risk,
                 open_positions=open_risks,
+                pending_entry_symbols=tuple(sorted(pending_syms)),
                 equity_usd=equity,
                 max_positions=preset.max_positions,
                 max_total_open_risk_ratio=preset.max_total_open_risk,
@@ -872,6 +1087,8 @@ class SwingPaperRuntime:
             order = self.engine.consume_intent(intent, decision, context)
             event = self.engine.dispatch(order.id, self.broker)
             self._consumed_proposals.add(plan.proposal_id)
+            if event.status not in ('rejected', 'canceled', 'expired'):
+                pending_syms.add(symbol)
             self._record_lifecycle(
                 plan.symbol,
                 'order_dispatched',

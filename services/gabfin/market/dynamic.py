@@ -379,11 +379,31 @@ class DynamicSubscriptions:
                     pass
             return await self._apply_locked(now=now, on_applied=on_applied)
 
+    async def extend_live_key(self, key: SubscriptionKey, *, owner: UUID) -> DemandRecord | None:
+        """Commit an optional demand only when the current connection can serve it."""
+        async with self._lock:
+            if not self._owner.is_live:
+                raise SubscriptionRefused('live_extension_required')
+            if key in self._owner.owned_keys:
+                return None
+            demand, = self.seed((key,), owner=owner)
+            applied = False
+            try:
+                state = await self._apply_locked(allow_reconnect=False)
+                if key not in state.owned_keys:
+                    raise SubscriptionRefused('live_coverage_not_applied')
+                applied = True
+                return demand
+            finally:
+                if not applied:
+                    self.release(demand.demand_id, owner=owner)
+
     async def _apply_locked(
         self,
         *,
         now=None,
         on_applied: Callable[[], None] | None = None,
+        allow_reconnect: bool = True,
     ) -> GenerationState:
         schedule = self.plan(now=now)
         self._last_plan = schedule
@@ -419,6 +439,8 @@ class DynamicSubscriptions:
                         if on_applied is not None:
                             on_applied()
                         return extended
+                if not allow_reconnect:
+                    raise SubscriptionRefused('live_extension_required')
                 if current or (owner_state.generation > 0 and not owner_state.released):
                     self._owner.stop_current()
                     await self._owner.wait_closed()

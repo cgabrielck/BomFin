@@ -19,12 +19,14 @@ from typing import Any
 
 from gabfin.storage.database import open_database
 
+EXPIRED_DETAIL_ZH = '歷史／已過期（非當日方案，不執行買入）'
+
 EXECUTION_STATUS_LABELS_ZH: dict[str, str] = {
     'waiting_trigger': '等待觸價買入',
     'waiting_manual': '等待手動核准',
     'filled_protected': '已買入 · 止損保護中',
     'blocked': '已攔截（未下單）',
-    'skipped_expired': '已略過（未觸價或跳空過高）',
+    'skipped_expired': '歷史／已過期',
 }
 
 
@@ -69,6 +71,7 @@ class SwingProposalStore:
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_swing_proposals_day ON swing_proposals(trading_day);
+                CREATE INDEX IF NOT EXISTS idx_swing_proposals_day_symbol ON swing_proposals(trading_day, symbol);
                 CREATE TABLE IF NOT EXISTS swing_proposal_events (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     proposal_id TEXT NOT NULL REFERENCES swing_proposals(proposal_id),
@@ -110,10 +113,55 @@ class SwingProposalStore:
                 (str(run_id), day_s, json.dumps(summary, ensure_ascii=False), now_s),
             )
 
+    def expire_stale_proposals(self, current_trading_day: date | str) -> int:
+        """Persistently mark non-today pending proposals as `skipped_expired`."""
+        day_s = current_trading_day.isoformat() if isinstance(current_trading_day, date) else str(current_trading_day)
+        now_s = self.clock().astimezone(timezone.utc).isoformat()
+        with self.db() as db:
+            stale = db.execute(
+                '''SELECT proposal_id FROM swing_proposals
+                   WHERE trading_day < ?
+                     AND execution_status IN ('waiting_trigger', 'waiting_manual')''',
+                (day_s,),
+            ).fetchall()
+            for row in stale:
+                pid = str(row['proposal_id'])
+                db.execute(
+                    '''UPDATE swing_proposals
+                       SET execution_status='skipped_expired',
+                           status_detail_zh=?,
+                           manual_approved=0,
+                           updated_at=?
+                       WHERE proposal_id=?''',
+                    (EXPIRED_DETAIL_ZH, now_s, pid),
+                )
+                db.execute(
+                    'INSERT INTO swing_proposal_events(proposal_id, at, stage, label_zh, detail_zh, state) VALUES(?,?,?,?,?,?)',
+                    (pid, now_s, 'day_expired', '歷史／已過期', EXPIRED_DETAIL_ZH, 'blocked'),
+                )
+            return len(stale)
+
     def upsert_proposal(self, record: dict[str, Any], *, initial_events: list[dict[str, str]] | None = None) -> dict[str, Any]:
         now_s = self.clock().astimezone(timezone.utc).isoformat()
         pid = str(record['proposal_id'])
+        day_s = str(record['trading_day'])
+        sym = str(record['symbol']).upper()
         with self.db() as db:
+            existing_rows = db.execute(
+                'SELECT * FROM swing_proposals WHERE trading_day=? AND symbol=? ORDER BY created_at ASC',
+                (day_s, sym),
+            ).fetchall()
+            for existing in existing_rows:
+                if existing['execution_status'] == 'filled_protected':
+                    return self._inflate(db, existing)
+
+            preserved_created_at = str(record.get('created_at') or (existing_rows[0]['created_at'] if existing_rows else now_s))
+            for existing in existing_rows:
+                old_pid = str(existing['proposal_id'])
+                if old_pid != pid:
+                    db.execute('DELETE FROM swing_proposal_events WHERE proposal_id=?', (old_pid,))
+                    db.execute('DELETE FROM swing_proposals WHERE proposal_id=?', (old_pid,))
+
             db.execute(
                 '''INSERT OR REPLACE INTO swing_proposals(
                     proposal_id, trading_day, symbol, strategy, strategy_label_zh, sector, sic_code,
@@ -125,8 +173,8 @@ class SwingProposalStore:
                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (
                     pid,
-                    str(record['trading_day']),
-                    str(record['symbol']).upper(),
+                    day_s,
+                    sym,
                     str(record['strategy']),
                     str(record.get('strategy_label_zh') or record['strategy']),
                     str(record.get('sector') or 'Other'),
@@ -149,7 +197,7 @@ class SwingProposalStore:
                     str(record.get('max_loss_usd') or '0.00'),
                     int(bool(record.get('manual_approved', False))),
                     json.dumps(record.get('scorecard') or {}, ensure_ascii=False),
-                    str(record.get('created_at') or now_s),
+                    preserved_created_at,
                     now_s,
                 ),
             )
@@ -190,6 +238,8 @@ class SwingProposalStore:
                 raise KeyError(f'proposal_not_found:{proposal_id}')
             if row['verdict_code'] == 'VETO':
                 raise ValueError('cannot_approve_vetoed_proposal')
+            if dec == 'approve' and row['execution_status'] == 'skipped_expired':
+                raise ValueError('cannot_approve_expired_proposal')
             if dec == 'approve':
                 db.execute(
                     '''UPDATE swing_proposals
@@ -230,12 +280,24 @@ class SwingProposalStore:
         return d
 
 
-def read_proposals_readonly(db_path: Path | str, *, trading_day: str | None = None, limit: int = 50) -> dict[str, Any]:
+def read_proposals_readonly(
+    db_path: Path | str,
+    *,
+    trading_day: str | None = None,
+    current_trading_day: date | str | None = None,
+    include_history: bool = True,
+    limit: int = 50,
+) -> dict[str, Any]:
     """D016/D018 strictly read-only query of proposals and latest scan summary."""
     path = Path(db_path)
-    empty = {'status': 'empty', 'latest_scan': None, 'proposals': []}
+    empty = {'status': 'empty', 'latest_scan': None, 'proposals': [], 'historical_count': 0}
     if path.is_symlink() or not path.is_file():
         return empty
+    cur_day = (
+        current_trading_day.isoformat()
+        if isinstance(current_trading_day, date)
+        else (str(current_trading_day) if current_trading_day else None)
+    )
     conn = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
     try:
         conn.execute('pragma busy_timeout=5000')
@@ -254,19 +316,69 @@ def read_proposals_readonly(db_path: Path | str, *, trading_day: str | None = No
             else None
         )
         latest_scan = json.loads(scan_row['summary_json']) if scan_row is not None else None
+        historical_count = (
+            int(conn.execute('SELECT COUNT(*) FROM swing_proposals WHERE trading_day < ?', (cur_day,)).fetchone()[0])
+            if cur_day
+            else 0
+        )
+        bounded_limit = max(1, min(limit, 200))
         if trading_day:
             rows = conn.execute(
                 'SELECT * FROM swing_proposals WHERE trading_day=? ORDER BY (total_score_10 IS NULL), CAST(COALESCE(total_score_10, -1) AS REAL) DESC, symbol ASC LIMIT ?',
-                (trading_day, max(1, min(limit, 200))),
+                (trading_day, bounded_limit),
+            ).fetchall()
+        elif cur_day and not include_history:
+            rows = conn.execute(
+                'SELECT * FROM swing_proposals WHERE trading_day >= ? ORDER BY trading_day DESC, (total_score_10 IS NULL), CAST(COALESCE(total_score_10, -1) AS REAL) DESC, symbol ASC LIMIT ?',
+                (cur_day, bounded_limit),
             ).fetchall()
         else:
             rows = conn.execute(
                 'SELECT * FROM swing_proposals ORDER BY trading_day DESC, (total_score_10 IS NULL), CAST(COALESCE(total_score_10, -1) AS REAL) DESC, symbol ASC LIMIT ?',
-                (max(1, min(limit, 200)),),
+                (bounded_limit,),
             ).fetchall()
-        proposals = [SwingProposalStore._inflate(conn, r) for r in rows]
-        return {'status': 'ok', 'latest_scan': latest_scan, 'proposals': proposals}
+        proposals: list[dict[str, Any]] = []
+        for r in rows:
+            item = SwingProposalStore._inflate(conn, r)
+            if cur_day and str(item.get('trading_day') or '') < cur_day:
+                if item.get('execution_status') in ('waiting_trigger', 'waiting_manual'):
+                    item['execution_status'] = 'skipped_expired'
+                    item['status_detail_zh'] = EXPIRED_DETAIL_ZH
+                    item['manual_approved'] = False
+            proposals.append(item)
+        return {
+            'status': 'ok',
+            'latest_scan': latest_scan,
+            'proposals': proposals,
+            'historical_count': historical_count,
+        }
     except sqlite3.Error:
         return empty | {'status': 'unavailable'}
+    finally:
+        conn.close()
+
+
+def has_scan_run(db_path: Path | str, *, trading_day: date | str, run_prefix: str = 'auto-premarket-') -> bool:
+    """D016/D018 strictly read-only check for whether a scheduled scan run already exists for `trading_day`."""
+    path = Path(db_path)
+    if path.is_symlink() or not path.is_file():
+        return False
+    day_s = trading_day.isoformat() if isinstance(trading_day, date) else str(trading_day)
+    conn = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
+    try:
+        conn.execute('pragma busy_timeout=5000')
+        conn.execute('pragma query_only=ON')
+        table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='swing_scan_runs'"
+        ).fetchone()
+        if table is None:
+            return False
+        row = conn.execute(
+            'SELECT 1 FROM swing_scan_runs WHERE trading_day=? AND run_id LIKE ? LIMIT 1',
+            (day_s, f'{run_prefix}%'),
+        ).fetchone()
+        return row is not None
+    except sqlite3.Error:
+        return False
     finally:
         conn.close()

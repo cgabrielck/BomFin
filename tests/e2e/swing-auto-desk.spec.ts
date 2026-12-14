@@ -29,7 +29,9 @@ test('Auto-Trading Console exposes V3 metrics, three strategy states, and keyboa
   // Navigate via sidebar button to #swing
   await page.getByTestId('nav-swing').click();
   await expect(page.getByTestId('auto-trade-desk')).toBeVisible();
-  await expect(page.getByTestId('br-monogram-badge')).toBeVisible();
+  const bfBadge = page.getByTestId('bf-monogram-badge');
+  await expect(bfBadge).toBeVisible();
+  await expect(bfBadge.locator('path[d="M40.5 46.5 V19.7 H50.8"]')).toHaveCount(1);
   await expect(page.getByRole('heading', { name: '自動交易控制台' })).toBeVisible();
   await expect(page.getByRole('columnheader', { name: '即時成交價', exact: true })).toBeVisible();
   await expect(page.getByTestId('proposal-row-NVDA').getByRole('cell', { name: '$142.68', exact: true })).toBeVisible();
@@ -293,4 +295,67 @@ test('Auto-Trading Console honors >=12px fonts, zero gradients in dark/light the
     await page.keyboard.press('Escape');
     await expect(drawer).toBeHidden();
   }
+});
+
+test('paired console hides non-today proposals by default and marks them Historical / Expired when toggled', async ({ page, market }) => {
+  const historicalRow = {
+    ...DEMO_SWING_PROPOSALS.proposals[0],
+    proposal_id: '2026-12-10:COST:rsi2_trend_pullback',
+    trading_day: '2026-12-10',
+    symbol: 'COST',
+    execution_status: 'waiting_manual' as const,
+  };
+  await page.route('**/v1/swing/**', async (route) => {
+    const endpoint = new URL(route.request().url()).pathname.split('/').at(-1);
+    switch (endpoint) {
+      case 'config':
+        return route.fulfill({ json: DEMO_SWING_CONFIG });
+      case 'status':
+        return route.fulfill({
+          json: {
+            ...DEMO_SWING_STATUS,
+            controls_connected: true,
+            auto_scan: {
+              enabled: true,
+              schedule_et: '08:45-09:20 ET',
+              last_trading_day: DEMO_SWING_STATUS.trading_day,
+              last_status: 'completed',
+            },
+          },
+        });
+      case 'positions':
+        return route.fulfill({ json: DEMO_SWING_POSITIONS });
+      case 'proposals':
+        return route.fulfill({
+          json: {
+            ...DEMO_SWING_PROPOSALS,
+            historical_count: 1,
+            proposals: [...DEMO_SWING_PROPOSALS.proposals, historicalRow],
+          },
+        });
+      case 'journal':
+        return route.fulfill({ json: DEMO_SWING_JOURNAL });
+      case 'custom-strategies':
+        return route.fulfill({ json: { strategies: DEMO_CUSTOM_STRATEGIES } });
+      default:
+        return route.abort();
+    }
+  });
+  await page.goto(market.origin);
+  await page.getByRole('combobox', { name: '資料模式' }).selectOption('server');
+  const { code } = await market.command('pair');
+  await page.getByLabel('配對碼', { exact: true }).fill(String(code));
+  await page.getByRole('button', { name: '配對登入', exact: true }).click();
+  await page.getByTestId('nav-swing').click();
+
+  await expect(page.getByTestId('swing-auto-scan-status')).toContainText('今日已完成');
+  await expect(page.getByTestId('proposal-row-NVDA')).toBeVisible();
+  await expect(page.getByTestId('proposal-row-COST')).toHaveCount(0);
+
+  const toggle = page.getByTestId('toggle-historical-proposals');
+  await expect(toggle).toContainText('顯示歷史／已過期 (1)');
+  await toggle.click();
+  await expect(page.getByTestId('proposal-row-COST')).toBeVisible();
+  await expect(page.getByTestId('proposal-row-COST')).toContainText('歷史／已過期');
+  await expect(page.getByTestId('approve-COST')).toHaveCount(0);
 });

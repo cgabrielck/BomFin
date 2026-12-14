@@ -16,6 +16,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from gabfin.swing.black_swan_sentinel import SentinelConfig
+
 ExecutionMode = Literal['full_auto', 'semi_auto']
 AiProfile = Literal['conservative', 'balanced', 'aggressive', 'rules_only']
 StrategyMode = Literal['off', 'research_only', 'armed']
@@ -190,6 +192,7 @@ class SwingRuntimeConfig(BaseModel):
     strategy_states: dict[str, StrategyMode] = Field(default_factory=_default_strategy_states)
     custom_strategy_states: dict[str, StrategyMode] = Field(default_factory=dict)
     universe_top_n: int = Field(default=200, ge=50, le=500)
+    sentinel: SentinelConfig = Field(default_factory=SentinelConfig)
     updated_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     updated_by: str = 'default'
 

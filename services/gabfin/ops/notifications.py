@@ -34,6 +34,8 @@ _CODE_LABELS_ZH = {
     'order_partial': '模擬盤委託部分成交',
     'order_rejected': '模擬盤委託遭拒',
     'executor_crashed': '交易執行器異常中止',
+    'swing_t1_halt': '持倉停牌，掛單待撤銷',
+    'swing_macro_crash': '大盤急跌，暫停新買單',
 }
 
 

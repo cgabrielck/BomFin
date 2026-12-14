@@ -137,6 +137,59 @@ def test_applying_a_plan_opens_a_generation_over_the_planned_keys():
     asyncio.run(scenario())
 
 
+def test_live_only_plan_never_starts_or_replaces_a_connection():
+    async def scenario():
+        subject = service(feeds=[FakeFeed(0), FakeFeed(1)])
+        subject.record(demand(AAPL), owner=OWNER)
+        with pytest.raises(SubscriptionRefused, match='live_extension_required'):
+            await subject.extend_live_key(key(MSFT), owner=uuid4())
+        assert subject.state.generation == 0
+        await subject.apply()
+        with pytest.raises(SubscriptionRefused, match='live_extension_required'):
+            await subject.extend_live_key(key(MSFT), owner=uuid4())
+        assert subject.is_live and subject.state.generation == 1
+        assert [value.instrument_id for value in subject.owned_keys] == [AAPL]
+
+    asyncio.run(scenario())
+
+
+def test_sentinel_coverage_can_extend_one_live_generation():
+    class ExtendableFeed(FakeFeed):
+        async def extend(self, added):
+            self.requested_keys += tuple(added)
+            return True
+
+    async def scenario():
+        feed = ExtendableFeed(0)
+        subject = service(feeds=[feed])
+        subject.seed((key(AAPL),), owner=OWNER)
+        await subject.apply()
+        coverage = await subject.extend_live_key(key(MSFT), owner=uuid4())
+        assert coverage.key == key(MSFT)
+        assert set(feed.requested_keys) == {key(AAPL), key(MSFT)}
+        assert subject.is_live and subject.state.generation == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('capacity', [1, 4])
+def test_sentinel_releases_refused_coverage_without_touching_desk_feed(capacity):
+    from gabfin.ops.swing_market_feed import extend_sentinel_coverage
+
+    async def scenario():
+        subject = service(feeds=[FakeFeed(0)], quota=QuotaSnapshot(slots={'equity': capacity}, checked_at=NOW))
+        desk_demand = subject.record(demand(), owner=OWNER)
+        await subject.apply()
+        active = {}
+        await extend_sentinel_coverage(subject, catalog(), None, {MSFT: 'MSFT'}, uuid4(), active)
+        assert subject.is_live and subject.state.generation == 1
+        assert subject.owned_keys == (key(AAPL),)
+        assert subject.demands.active(now=NOW) == (desk_demand,)
+        assert not active
+
+    asyncio.run(scenario())
+
+
 def test_a_plan_the_planner_refused_does_not_touch_the_live_feed():
     async def scenario():
         subject = service(feeds=[FakeFeed(0), FakeFeed(1)],

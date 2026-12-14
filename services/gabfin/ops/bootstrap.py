@@ -194,6 +194,7 @@ def serve(args, *, api_target=None, account_target=None, telegram_target=None):
     shutdown, api_stop, ready = context.Event(), context.Event(), context.Event()
     workers_stopped = context.Event()
     api_args = argparse.Namespace(**vars(args))
+    api_args.swing_sentinel_enabled = args.executor_factory == 'gabfin.ops.swing_setup:swing_executor_factory'
     api_args.executor_factory = None
     api_args.bootstrap = False
     api_args.bootstrap_shutdown = shutdown

@@ -149,6 +149,19 @@ export interface ScanRunSummary {
   };
 }
 
+export interface SwingAutoScanState {
+  enabled?: boolean;
+  schedule_et?: string;
+  last_trading_day?: string;
+  last_status?: string;
+  last_ran_at?: string;
+  last_mode?: SwingScanMode;
+  scanned_count?: number;
+  proposals_count?: number;
+  armed_count?: number;
+  last_error?: string | null;
+}
+
 export interface SwingStatusResponse {
   as_of: string;
   trading_day: string;
@@ -180,6 +193,7 @@ export interface SwingStatusResponse {
   armed_proposals_count: number;
   waiting_manual_count: number;
   latest_scan: ScanRunSummary | null;
+  auto_scan?: SwingAutoScanState | null;
   macro_event_shield: ScanRunSummary['macro_event_shield'];
   health: Record<string, { state?: string; reason?: string }>;
   sector_hard_cap_enabled: boolean;
@@ -256,6 +270,7 @@ export interface SwingProposalsResponse {
   status: string;
   latest_scan: ScanRunSummary | null;
   proposals: SwingProposalRecord[];
+  historical_count?: number;
   execution_mode: SwingExecutionMode;
   ai_profile: SwingAiProfile;
 }
@@ -348,7 +363,26 @@ export class SwingRequestError extends Error {
 async function parseErrorDetail(response: Response): Promise<string | null> {
   try {
     const data = (await response.json()) as { detail?: unknown };
-    return typeof data?.detail === 'string' ? data.detail : null;
+    if (typeof data?.detail === 'string' && data.detail.trim()) {
+      return data.detail;
+    }
+    if (Array.isArray(data?.detail) && data.detail.length > 0) {
+      const first = data.detail[0] as { loc?: unknown[]; msg?: unknown };
+      const field = Array.isArray(first?.loc)
+        ? first.loc.filter((part) => part !== 'body').map(String).join('.')
+        : '';
+      if (response.status === 422) {
+        return tMsg(
+          `請求格式遭後端拒絕 (422${field ? ` · ${field}` : ''})，請確認後端服務已重啟更新`,
+          `Request rejected by server (422${field ? ` · ${field}` : ''}); verify backend server is up to date`,
+        );
+      }
+      const msgText = typeof first?.msg === 'string' ? first.msg : '';
+      if (field || msgText) {
+        return `${field ? `${field}: ` : ''}${msgText}`;
+      }
+    }
+    return null;
   } catch {
     return null;
   }
@@ -406,8 +440,15 @@ export const updateSwingConfig = (payload: {
   universe_top_n?: number;
 }) => requestJson<SwingConfigResponse>('/v1/swing/config', { method: 'PUT', body: payload });
 
-export const fetchSwingProposals = (limit = 50, signal?: AbortSignal) =>
-  requestJson<SwingProposalsResponse>(`/v1/swing/proposals?limit=${limit}`, { signal });
+export const fetchSwingProposals = (
+  limit = 50,
+  signal?: AbortSignal,
+  options?: { includeHistory?: boolean },
+) => {
+  const historyParam =
+    options?.includeHistory === undefined ? '' : `&include_history=${options.includeHistory ? 'true' : 'false'}`;
+  return requestJson<SwingProposalsResponse>(`/v1/swing/proposals?limit=${limit}${historyParam}`, { signal });
+};
 
 export const decideSwingProposal = (proposalId: string, decision: 'approve' | 'reject') =>
   requestJson<{ proposal: SwingProposalRecord }>(

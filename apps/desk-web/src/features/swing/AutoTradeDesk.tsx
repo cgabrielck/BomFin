@@ -29,7 +29,7 @@ import {
   type SwingStrategyMode,
 } from '../../shared/transport/swing';
 import { readStrategyCsrfToken } from '../../shared/transport/strategies';
-import { BrMonogramBadge } from './BrMonogramBadge';
+import { BomFinMarkSvg } from '../../shared/ui/BomFinMarkSvg';
 import {
   DEMO_CUSTOM_STRATEGIES,
   DEMO_SWING_CONFIG,
@@ -107,9 +107,30 @@ function executionStatusLabel(
     case 'blocked':
       return msg('已攔截（未下單）', 'Blocked');
     case 'skipped_expired':
-      return msg('已略過（未觸價或跳空過高）', 'Skipped / Expired');
+      return msg('歷史／已過期', 'Historical / Expired');
     case 'research_only':
       return msg('僅掃描', 'Scan only');
+  }
+}
+
+function isHistoricalProposal(proposal: SwingProposalRecord, tradingDay: string): boolean {
+  return Boolean(tradingDay && proposal.trading_day && proposal.trading_day < tradingDay);
+}
+
+function localizeControlError(detail: string, msg: (zh: string, en: string) => string): string {
+  switch (detail) {
+    case 'executor_not_connected':
+    case 'Paper executor not connected':
+      return msg(
+        '交易執行器未連線（請先確認持倉對帳一致並重啟服務）',
+        'Trading executor is not connected (reconcile positions and restart server)',
+      );
+    case 'control_queue_full':
+      return msg('控制指令佇列已滿，請稍後再試', 'Control command queue is full; try again shortly');
+    case 'invalid_control':
+      return msg('控制指令無效', 'Invalid control command');
+    default:
+      return detail;
   }
 }
 
@@ -174,6 +195,7 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
   const [loading, setLoading] = useState<boolean>(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
+  const [showHistorical, setShowHistorical] = useState<boolean>(false);
 
   // Panic / Flat All 2-step modal state
   const [panicOpen, setPanicOpen] = useState<boolean>(false);
@@ -312,12 +334,25 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
     };
   }, [isLive, subTab]);
 
+  const activeQueueProposals = useMemo(
+    () => proposalsData.proposals.filter((p) => !isHistoricalProposal(p, statusData.trading_day)),
+    [proposalsData.proposals, statusData.trading_day],
+  );
+  const historicalProposals = useMemo(
+    () => proposalsData.proposals.filter((p) => isHistoricalProposal(p, statusData.trading_day)),
+    [proposalsData.proposals, statusData.trading_day],
+  );
+  const visibleProposals = useMemo(
+    () => (showHistorical ? proposalsData.proposals : activeQueueProposals),
+    [activeQueueProposals, proposalsData.proposals, showHistorical],
+  );
+
   const selectedProposal = useMemo(
     () =>
-      proposalsData.proposals.find((p) => p.proposal_id === selectedPid) ??
-      proposalsData.proposals[0] ??
+      visibleProposals.find((p) => p.proposal_id === selectedPid) ??
+      visibleProposals[0] ??
       null,
-    [proposalsData.proposals, selectedPid],
+    [visibleProposals, selectedPid],
   );
 
   const verdictLabel = (proposal: SwingProposalRecord) => ({
@@ -343,7 +378,7 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
     const target = event.target as HTMLElement;
     if (!inDrawer && !target.matches('[data-evidence-trigger]')) return;
     const row = target.closest<HTMLTableRowElement>('tr[data-proposal-id]');
-    const proposals = proposalsData.proposals;
+    const proposals = visibleProposals;
     const current = proposals.findIndex((proposal) => proposal.proposal_id ===
       (inDrawer ? selectedProposal?.proposal_id : row?.dataset.proposalId));
     const next = current + (event.key === 'ArrowDown' ? 1 : -1);
@@ -540,7 +575,8 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(typeof body?.detail === 'string' ? body.detail : `HTTP ${res.status}`);
+        const rawDetail = typeof body?.detail === 'string' ? body.detail : `HTTP ${res.status}`;
+        throw new Error(localizeControlError(rawDetail, msg));
       }
       setNotice({
         tone: 'info',
@@ -639,11 +675,13 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
 
   return (
     <section className="swing-desk" data-testid="auto-trade-desk" aria-label={msg('自動交易控制台', 'Auto-Trading Console')}>
-      {/* 1. Native GabFin Heading with Chamfered BR Logo */}
+      {/* 1. Native GabFin Heading with Canonical Chamfered BF Logo */}
       <div className="heading">
         <div>
           <div className="swing-title-lockup">
-            <BrMonogramBadge />
+            <span className="swing-brand-logo" data-testid="bf-monogram-badge" aria-hidden="true">
+              <BomFinMarkSvg size={30} darkBackdrop="#151A22" lightBackdrop="#FFFFFF" />
+            </span>
             <h1>{msg('自動交易控制台', 'Auto-Trading Console')}</h1>
             {!isLive && (
               <span className="pill gray">{msg('示範預覽', 'Demo Preview')}</span>
@@ -732,6 +770,17 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
               {scan?.breadth_above_sma50_pct ? ` (${scan.breadth_above_sma50_pct}%)` : ''}
             </span>
           </span>
+          {statusData.auto_scan?.enabled && (
+            <span className="swing-live-item" data-testid="swing-auto-scan-status">
+              <span>{msg('盤前自動掃描', 'Pre-Market Auto-Scan')}</span>
+              <span className="swing-live-val swing-num">
+                {statusData.auto_scan.last_trading_day === statusData.trading_day &&
+                statusData.auto_scan.last_status === 'completed'
+                  ? msg('今日已完成', 'Done today')
+                  : (statusData.auto_scan.schedule_et ?? '08:45-09:20 ET')}
+              </span>
+            </span>
+          )}
         </div>
         <span className="swing-num">
           {loading ? msg('同步中…', 'Syncing…') : `${msg('交易日', 'NY Day')} ${statusData.trading_day}`}
@@ -881,7 +930,7 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
           data-testid="swing-tab-queue"
         >
           {msg('預規劃隊列', 'Armed Queue')}{' '}
-          <span className="swing-num swing-tab-cnt">{proposalsData.proposals.length}</span>
+          <span className="swing-num swing-tab-cnt">{activeQueueProposals.length}</span>
         </button>
         <button
           type="button"
@@ -918,20 +967,39 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
         <div className="card">
           <div className="section-title">
             <h2>{msg('盤前審查與預規劃買入隊列', 'Pre-Market Audited Trade Queue')}</h2>
-            <small>
-              {msg(
-                '↑／↓ 選擇標的 · Enter 查看證據 · X 關閉',
-                '↑ / ↓ Select a symbol · Enter Open evidence · X Close',
+            <div className="swing-row-actions">
+              {historicalProposals.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowHistorical((prev) => !prev)}
+                  data-testid="toggle-historical-proposals"
+                >
+                  {showHistorical
+                    ? msg('隱藏歷史／已過期', 'Hide Historical / Expired')
+                    : msg(`顯示歷史／已過期 (${historicalProposals.length})`, `Show Historical / Expired (${historicalProposals.length})`)}
+                </button>
               )}
-            </small>
+              <small>
+                {msg(
+                  '↑／↓ 選擇標的 · Enter 查看證據 · X 關閉',
+                  '↑ / ↓ Select a symbol · Enter Open evidence · X Close',
+                )}
+              </small>
+            </div>
           </div>
 
-          {proposalsData.proposals.length === 0 ? (
+          {visibleProposals.length === 0 ? (
             <p className="muted">
-              {msg(
-                '目前尚無候選方案。可執行純量化快掃或完整盤前掃描。',
-                'No proposals yet. Run a quant scan or full pre-market scan.',
-              )}
+              {historicalProposals.length > 0
+                ? msg(
+                    '今日尚無有效候選方案（可點上方「顯示歷史／已過期」查看往日紀錄，或執行今日掃描）。',
+                    'No active proposals for today yet (toggle Historical / Expired above or run a scan).',
+                  )
+                : msg(
+                    '目前尚無候選方案。可執行純量化快掃或完整盤前掃描。',
+                    'No proposals yet. Run a quant scan or full pre-market scan.',
+                  )}
             </p>
           ) : (
             <div className="desk-table swing-trading-table" tabIndex={0} role="region"
@@ -954,9 +1022,14 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
                   </tr>
                 </thead>
                 <tbody>
-                  {proposalsData.proposals.map((prop) => {
+                  {visibleProposals.map((prop) => {
                     const isSel = selectedProposal?.proposal_id === prop.proposal_id;
-                    const canApprove = armedStrategies.has(prop.strategy);
+                    const isHistorical = isHistoricalProposal(prop, statusData.trading_day);
+                    const effectiveStatus: SwingProposalRecord['execution_status'] =
+                      isHistorical && (prop.execution_status === 'waiting_trigger' || prop.execution_status === 'waiting_manual')
+                        ? 'skipped_expired'
+                        : prop.execution_status;
+                    const canApprove = !isHistorical && effectiveStatus !== 'skipped_expired' && armedStrategies.has(prop.strategy);
                     return (
                       <tr
                         key={prop.proposal_id}
@@ -972,6 +1045,7 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
                               event.stopPropagation();
                               openEvidence(prop.proposal_id, event.currentTarget);
                             }}>{prop.symbol}</button>
+                          {isHistorical && <small className="muted swing-num"> {prop.trading_day}</small>}
                         </td>
                         <td>{strategyLabel(prop.strategy, prop.strategy_label_zh)}</td>
                         <td className="r swing-num">{fmtPrice(prop.live_price)}</td>
@@ -995,13 +1069,13 @@ export default function AutoTradeDesk({ onInspectSymbol }: AutoTradeDeskProps): 
                           )}
                         </td>
                         <td>
-                          <span className={statusPillClass(prop.execution_status)}>
-                            {executionStatusLabel(prop.execution_status, msg)}
+                          <span className={statusPillClass(effectiveStatus)}>
+                            {executionStatusLabel(effectiveStatus, msg)}
                           </span>
                         </td>
                         <td className="r" onClick={(e) => e.stopPropagation()}>
                           <div className="swing-row-actions">
-                            {prop.execution_status === 'waiting_manual' && prop.verdict_code !== 'VETO' && (
+                            {!isHistorical && effectiveStatus === 'waiting_manual' && prop.verdict_code !== 'VETO' && (
                               <>
                                 <button
                                   type="button"

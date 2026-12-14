@@ -631,6 +631,9 @@ function JobReport({
           synthesis={synthesis}
           packet={decisionPacket}
           technicalIds={technicalIds}
+          translating={translating}
+          translationFailed={translationFailed}
+          onRetryTranslation={retryTranslation}
         />
       )}
 
@@ -763,10 +766,16 @@ function DecisionBriefCard({
   synthesis,
   packet,
   technicalIds,
+  translating = false,
+  translationFailed = false,
+  onRetryTranslation,
 }: {
   synthesis: ResearchSynthesisResult;
   packet: ResearchDecisionPacket | null;
   technicalIds: ReadonlySet<string>;
+  translating?: boolean;
+  translationFailed?: boolean;
+  onRetryTranslation?: () => void;
 }) {
   const { lang, msg } = useI18n();
   const redact = (value: string) => redactTechnicalIds(value, lang, technicalIds);
@@ -871,6 +880,21 @@ function DecisionBriefCard({
         )}
         {synthesis.risk_reward && (
           <span className="pill gray">R:R {synthesis.risk_reward}</span>
+        )}
+        {translating && (
+          <span className="pill amber" data-testid="decision-brief-translating">
+            {msg('正在翻譯報告…', 'Translating report…')}
+          </span>
+        )}
+        {!translating && translationFailed && onRetryTranslation && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            data-testid="decision-brief-translation-retry"
+            onClick={onRetryTranslation}
+          >
+            {msg('翻譯暫時失敗・重試', 'Translation unavailable · Retry')}
+          </button>
         )}
       </div>
 

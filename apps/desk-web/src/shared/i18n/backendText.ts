@@ -747,10 +747,17 @@ export function useTranslatedResearchResult(
     });
   }, []);
 
-  const cachedResult = cacheKey
-    ? (translatedResearchCache.get(cacheKey) ??
-      (translatedEntry?.key === cacheKey ? translatedEntry.result : undefined))
-    : undefined;
+  const embeddedTranslation =
+    job?.translations && Object.hasOwn(job.translations, lang)
+      ? job.translations[lang]
+      : undefined;
+
+  const cachedResult =
+    embeddedTranslation ??
+    (cacheKey
+      ? (translatedResearchCache.get(cacheKey) ??
+        (translatedEntry?.key === cacheKey ? translatedEntry.result : undefined))
+      : undefined);
 
   const isFailed = Boolean(
     cacheKey && !cachedResult && (failedKey === cacheKey || failedTranslationKeys.has(cacheKey)),

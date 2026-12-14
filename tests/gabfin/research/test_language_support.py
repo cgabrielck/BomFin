@@ -395,39 +395,27 @@ def test_translate_job_caches_reserves_settles_and_preserves_identifiers(tmp_pat
         assert 'tools' not in payload
         user_obj = json.loads(payload['messages'][1]['content'])
         model_calls.append(user_obj)
-        # Verify non-prose fields were stripped from model input.
+        # Verify flat indexed dictionary format and non-prose fields stripped from model input.
+        assert all(isinstance(k, str) and k.startswith('s') for k in user_obj)
+        assert all(isinstance(v, str) and v.strip() for v in user_obj.values())
         assert 'evidence_id' not in json.dumps(user_obj)
         assert 'card_id' not in json.dumps(user_obj)
         assert 'content_hash' not in json.dumps(user_obj)
         assert 'snapshot_id' not in json.dumps(user_obj)
-        return {
-            'reports': {
-                'technical': {
-                    'verdict_summary': 'AAPL remains above the 50-day SMA at 180.50 in a bullish structure.',
-                    'horizon': '5 trading sessions',
-                    'invalidation': 'Invalidated on a close below 175.00',
-                    'findings': [
-                        {
-                            'text': 'Breakout above the 185.00 pivot on expanding volume',
-                            'evidence_label': '2026-12-09 daily candle',
-                        },
-                    ],
-                    'counter_evidence': [
-                        {
-                            'text': 'Market breadth remains soft',
-                            'evidence_label': 'SPY relative strength',
-                        },
-                    ],
-                    'missing_data': ['Missing live intraday quote'],
-                    'gap_disclosures': ['15-minute delayed quote'],
-                    'playbook_refs': [
-                        {'note': 'Contraction depth meets VCP criteria'},
-                        {},
-                    ],
-                },
-            },
-            'gaps': {'portfolio': ['Missing real-time account sync']},
+        translation_map = {
+            'AAPL 高於 50 日均線 180.50，維持多頭結構。': 'AAPL remains above the 50-day SMA at 180.50 in a bullish structure.',
+            '5 個交易日': '5 trading sessions',
+            '收盤跌破 175.00 失效': 'Invalidated on a close below 175.00',
+            '放量突破 185.00 樞紐價位': 'Breakout above the 185.00 pivot on expanding volume',
+            '2026-12-09 日線 K 線': '2026-12-09 daily candle',
+            '大盤廣度偏弱': 'Market breadth remains soft',
+            'SPY 相對強度': 'SPY relative strength',
+            '缺少盤中即時報價': 'Missing live intraday quote',
+            '延遲 15 分鐘報價': '15-minute delayed quote',
+            '收縮幅度符合 VCP 條件': 'Contraction depth meets VCP criteria',
+            '缺少即時帳戶同步': 'Missing real-time account sync',
         }
+        return {k: translation_map[v] for k, v in user_obj.items()}
 
     model = _http_model(respond)
     app, session_store, jobs, _ = _research_app(tmp_path, model=model, budget=budget)
@@ -779,45 +767,33 @@ def test_translate_plan_b_synthesis_syncs_decision_packet_uses_low_effort_and_de
     seen_calls = []
 
     def respond(payload):
-        seen_calls.append(json.loads(payload['messages'][1]['content']))
+        flat_in = json.loads(payload['messages'][1]['content'])
+        seen_calls.append(flat_in)
         # Pure ratio '1:2.5' should not be sent for translation; Chinese '快照未提供' should be.
-        tech_scenarios = seen_calls[-1]['reports']['technical']['scenarios']
-        assert tech_scenarios[0]['risk_reward'] == '快照未提供'
-        assert 'risk_reward' not in tech_scenarios[1]
-        assert seen_calls[-1]['synthesis']['sizing']['est_shares_range'] == '7-23 股'
-        return {
-            'reports': {
-                'technical': {
-                    'verdict_summary': 'Short-term rebound without confirmed breakout.',
-                    'findings': [{'text': 'Close holds above 20-day EMA'}],
-                    'scenarios': [
-                        {
-                            'trigger': 'Reclaim 124.29 on volume',
-                            'outcome': 'Confirm strength',
-                            'risk_reward': 'Not provided in snapshot',
-                        },
-                        {
-                            'trigger': 'Rangebound action',
-                            'outcome': 'Stay patient',
-                        },
-                    ],
-                },
-            },
-            'synthesis': {
-                'one_line_verdict': 'ANT downgraded to wait: do not chase, invalidated below 110.48.',
-                'verdict_summary': 'Wait for closing confirmation in a defensive market.',
-                'downgrade_reasons': ['All three major indices remain below 50-day SMA'],
-                'bull_case': 'Holds above rising 20-day EMA.',
-                'bear_case': 'Volume lacks confirmation and events are unverified.',
-                'conflict_resolution': 'Defense first; do not chase.',
-                'invalidation': 'Daily close below 110.48 invalidates rebound.',
-                'key_levels': [{'rationale': 'Pullback low support'}],
-                'sizing': {
-                    'rationale': 'Research sizing only',
-                    'est_shares_range': '7-23 shares',
-                },
-            },
+        values = set(flat_in.values())
+        assert '快照未提供' in values
+        assert '1:2.5' not in values
+        assert '7-23 股' in values
+        translations = {
+            '短線反彈但尚未確認突破。': 'Short-term rebound without confirmed breakout.',
+            '收盤高於 20 日均線': 'Close holds above 20-day EMA',
+            '放量站上 124.29': 'Reclaim 124.29 on volume',
+            '確認轉強': 'Confirm strength',
+            '快照未提供': 'Not provided in snapshot',
+            '區間震盪': 'Rangebound action',
+            '維持觀望': 'Stay patient',
+            'ANT 降級觀望：不追高，跌破 110.48 失效。': 'ANT downgraded to wait: do not chase, invalidated below 110.48.',
+            '防禦市況下先觀察收盤確認。': 'Wait for closing confirmation in a defensive market.',
+            '三大指數低於 50 日均線': 'All three major indices remain below 50-day SMA',
+            '站穩 20 日均線之上。': 'Holds above rising 20-day EMA.',
+            '量能不足且事件未明。': 'Volume lacks confirmation and events are unverified.',
+            '防禦優先，暫不追高。': 'Defense first; do not chase.',
+            '日收跌破 110.48 失效。': 'Daily close below 110.48 invalidates rebound.',
+            '回檔低點支撐': 'Pullback low support',
+            '僅供研究試算': 'Research sizing only',
+            '7-23 股': '7-23 shares',
         }
+        return {k: translations[v] for k, v in flat_in.items()}
 
     budget = _budget(tmp_path)
     model = _http_model(respond)
@@ -843,11 +819,12 @@ def test_translate_plan_b_synthesis_syncs_decision_packet_uses_low_effort_and_de
     assert res1['decision_packet']['veto_flags'] == ['market_breadth_defensive', 'vcp_unconfirmed']
     assert not any('\u4e00' <= ch <= '\u9fff' for ch in json.dumps(res1, ensure_ascii=False))
 
-    # Stale cached EN translation with untranslated decision_packet is repaired on cached read.
+    # Stale cached EN translation with untranslated decision_packet is repaired AND persisted via upsert.
     stale_cached = deepcopy(res1)
     stale_cached['decision_packet']['one_line_verdict'] = '殘留中文'
     stale_cached['reports']['technical']['scenarios'][0]['risk_reward'] = '快照未提供'
     jobs.save_translation(job_id, 'en', stale_cached)
+    assert jobs.get_translation(job_id, 'en')['decision_packet']['one_line_verdict'] == '殘留中文'
     repaired, was_cached = asyncio.run(
         ensure_job_translation(jobs=jobs, job_id=job_id, result=plan_b_result, target_lang='en'),
     )
@@ -855,6 +832,156 @@ def test_translate_plan_b_synthesis_syncs_decision_packet_uses_low_effort_and_de
     assert len(seen_calls) == 1
     assert repaired['decision_packet']['one_line_verdict'] == res1['synthesis']['one_line_verdict']
     assert repaired['reports']['technical']['scenarios'][0]['risk_reward'] == 'Not provided in snapshot'
+    persisted = jobs.get_translation(job_id, 'en')
+    assert persisted['decision_packet']['one_line_verdict'] == res1['synthesis']['one_line_verdict']
+    assert persisted['reports']['technical']['scenarios'][0]['risk_reward'] == 'Not provided in snapshot'
+
+
+def test_translate_large_multi_role_splits_chunks_repairs_missing_key_and_serves_zero_flash_get(tmp_path):
+    """Large 4-role reports split per-section in parallel, tolerate sparse empty playbook_refs,
+    recover a dropped key with one tiny repair call, and embed cached translations on GET."""
+    large_result = {
+        'status': 'success',
+        'reports': {
+            'discovery': {
+                'role': 'discovery',
+                'snapshot_id': str(SNAP),
+                'verdict_summary': '大盤偏防禦，等待量價確認。',
+                'horizon': '未來 1 個交易日',
+                'invalidation': '站回 50 日線 345.80',
+                'findings': [
+                    {'text': f'背景發現 {i}', 'evidence_id': EV, 'evidence_label': f'背景標籤 {i}'}
+                    for i in range(4)
+                ],
+                'counter_evidence': [{'text': '長線均線仍上揚', 'evidence_id': EV}],
+                'missing_data': ['缺財報確認', '缺新聞催化'],
+                'gap_disclosures': ['盤中報價延遲'],
+                'playbook_refs': [
+                    {'card_id': 'c1', 'content_hash': 'h1', 'evidence_id': EV, 'status': 'not_met', 'note': '末段低點失守'},
+                    {'card_id': 'c2', 'content_hash': 'h2', 'evidence_id': EV, 'status': 'insufficient_data'},
+                ],
+            },
+            'technical': {
+                'role': 'technical',
+                'snapshot_id': str(SNAP),
+                'verdict_summary': '跌破 343.72 支撐，短線偏空。',
+                'horizon': '1-3 個交易日',
+                'invalidation': '放量收上 354.70',
+                'findings': [
+                    {'text': f'技術訊號 {i}', 'evidence_id': EV, 'evidence_label': f'技術標籤 {i}'}
+                    for i in range(4)
+                ],
+                'key_levels': [
+                    {'kind': 'support', 'price': '340.87', 'rationale': f'關鍵價位依據 {i}', 'evidence_id': EV}
+                    for i in range(4)
+                ],
+                'scenarios': [
+                    {'case': 'bull', 'trigger': '放量收上 354.7', 'outcome': '短線修復', 'risk_reward': '快照未提供', 'evidence_id': EV},
+                    {'case': 'bear', 'trigger': '跌破 340.56', 'outcome': '區間破位', 'risk_reward': '快照未提供', 'evidence_id': EV},
+                ],
+            },
+            'portfolio': {
+                'role': 'portfolio',
+                'snapshot_id': str(SNAP),
+                'verdict_summary': '曝險接近防禦上限。',
+                'horizon': '下一交易時段',
+                'invalidation': '權益變動時重算',
+                'findings': [{'text': f'組合發現 {i}', 'evidence_id': EV} for i in range(4)],
+                'playbook_refs': [
+                    (
+                        {'card_id': f'p{i}', 'content_hash': f'hp{i}', 'evidence_id': EV, 'status': 'not_met', 'note': f'規則備註 {i}'}
+                        if i % 2 == 0
+                        else {'card_id': f'p{i}', 'content_hash': f'hp{i}', 'evidence_id': EV, 'status': 'insufficient_data'}
+                    )
+                    for i in range(12)
+                ],
+                'sizing_guidance': {'rationale': '僅為研究試算上限', 'evidence_id': EV},
+            },
+        },
+        'synthesis': {
+            'role': 'synthesizer',
+            'snapshot_id': str(SNAP),
+            'execution_authority': 'none',
+            'one_line_verdict': 'AAPL 降至迴避：防禦盤不追高。',
+            'verdict_summary': '收盤跌破 343.72 且低於 50 日線。',
+            'bull_case': '仍在 200 日線之上。',
+            'bear_case': '反彈面臨上方賣壓。',
+            'conflict_resolution': '短線破位與防禦盤優先觀望。',
+            'horizon': '下一個交易日收盤重評。',
+            'invalidation': '放量收上 354.7 撤回偏空。',
+            'downgrade_reasons': ['防禦市況', '量縮失效'],
+            'key_levels': [
+                {'kind': 'support', 'price': '340.87', 'rationale': '近期低點', 'evidence_id': EV},
+            ],
+            'sizing': {'rationale': '防禦係數 0.5 試算', 'evidence_id': EV},
+        },
+        'decision_packet': {
+            'schema_version': '1.0',
+            'execution_authority': 'none',
+            'one_line_verdict': 'AAPL 降至迴避：防禦盤不追高。',
+            'downgrade_reasons': ['防禦市況', '量縮失效'],
+            'invalidation': '放量收上 354.7 撤回偏空。',
+            'key_levels': [
+                {'kind': 'support', 'price': '340.87', 'rationale': '近期低點', 'evidence_id': EV},
+            ],
+            'sizing': {'rationale': '防禦係數 0.5 試算', 'evidence_id': EV},
+        },
+    }
+
+    call_sizes: list[int] = []
+    dropped_once = {'done': False}
+
+    def respond(payload):
+        flat_in = json.loads(payload['messages'][1]['content'])
+        call_sizes.append(len(flat_in))
+        out = {k: f'EN[{k}] {v.encode("unicode_escape").decode("ascii")}' for k, v in flat_in.items()}
+        # Simulate the LLM dropping 1 key on one chunk to verify targeted single repair pass.
+        if not dropped_once['done'] and len(out) > 5:
+            dropped_once['done'] = True
+            first_key = next(iter(out))
+            out.pop(first_key)
+        return out
+
+    budget = _budget(tmp_path)
+    model = _http_model(respond)
+    app, session_store, jobs, _ = _research_app(tmp_path, model=model, budget=budget)
+    job_id = _seed_completed_job(jobs, str(session_store.owner_id), large_result)
+
+    with TestClient(app, base_url=ORIGIN) as client:
+        headers = _pair(client, session_store)
+        translated_resp = client.post(
+            f'/v1/research/jobs/{job_id}/translate',
+            json={'target_lang': 'en'},
+            headers=headers,
+        )
+        assert translated_resp.status_code == 200
+        body = translated_resp.json()
+        assert body['cached'] is False
+        # 4 section chunks (synthesis + 3 roles) + 1 tiny repair call of size 1.
+        assert len(call_sizes) == 5
+        assert 1 in call_sizes
+        assert not any('\u4e00' <= ch <= '\u9fff' for ch in json.dumps(body['result'], ensure_ascii=False))
+        # Empty playbook_refs without note stayed structurally untouched.
+        portfolio_refs = body['result']['reports']['portfolio']['playbook_refs']
+        assert len(portfolio_refs) == 12
+        assert 'note' not in portfolio_refs[1]
+        assert portfolio_refs[0]['note'].startswith('EN[')
+        assert body['result']['decision_packet']['one_line_verdict'] == body['result']['synthesis']['one_line_verdict']
+
+        # GET /v1/research/jobs/{job_id} embeds cached translations for zero-flash switching.
+        detail_default = client.get(f'/v1/research/jobs/{job_id}').json()
+        assert detail_default['available_translations'] == ['en']
+        assert detail_default['translation_in_flight'] == []
+        assert detail_default['translations']['en'] == body['result']
+        # Original result stays intact when ?lang is omitted.
+        assert detail_default['result']['synthesis']['one_line_verdict'] == 'AAPL 降至迴避：防禦盤不追高。'
+
+        # GET /v1/research/jobs/{job_id}?lang=en returns the cached EN payload directly as `result`.
+        detail_en = client.get(f'/v1/research/jobs/{job_id}?lang=en').json()
+        assert detail_en['result'] == body['result']
+
+        # Invalid ?lang returns 422.
+        assert client.get(f'/v1/research/jobs/{job_id}?lang=fr').status_code == 422
 
 
 def test_research_jobs_on_completed_hook_runs_without_failing_job(tmp_path):

@@ -684,3 +684,57 @@ def test_alpaca_trade_updates_ws_parser():
     assert parsed['event'] == 'fill'
     assert parsed['symbol'] == 'NVDA'
     assert parsed['filled_avg_price'] == '141.25'
+
+
+def test_entries_blocks_duplicate_buy_while_oms_order_is_pending_even_after_restart(wave1_runtime, monkeypatch):
+    f = wave1_runtime
+    plan = f.plans[0]
+    del f.plans[1:]
+
+    # Simulate broker acknowledging order without immediate fill (in-flight pending buy order)
+    def ack_only(command):
+        f.submitted.append(command)
+        evidence = uuid4()
+        return OrderEvent(
+            schema_version='1.0',
+            event_id=evidence,
+            broker_id=f'apca-pend-{len(f.submitted)}',
+            client_order_id=command.client_order_id,
+            status='acknowledged',
+            cum_fill_qty=D('0'),
+            fill_price=None,
+            fill_evidence='unavailable',
+            evidence_id=None,
+            event_at=f.clock[0],
+            received_at=f.clock[0],
+            available_at=f.clock[0],
+            dedup_key=str(evidence),
+        )
+
+    monkeypatch.setattr(f.runtime.broker, 'submit', ack_only)
+    f.runtime.entries()
+    assert len(f.submitted) == 1
+    assert 'AAA' in f.runtime.pending_entry_symbols()
+
+    # Simulate executor restart (in-memory `_consumed_proposals` cleared) + another strategy targeting same symbol
+    f.runtime._consumed_proposals.clear()
+    f.plans.append(ArmedTradePlan(**(vars(plan) | {'proposal_id': 'p-dup-aaa', 'strategy': 'rsi2_trend_pullback'})))
+    f.runtime.entries()
+    assert len(f.submitted) == 1
+    assert any(
+        e['stage'] == 'portfolio_guard_blocked' and 'dedup_suppressed' in e['detail']
+        for e in f.runtime.events_log
+    )
+
+
+def test_entries_rejects_non_today_and_skipped_expired_plans(wave1_runtime):
+    f = wave1_runtime
+    first = f.plans[0]
+    f.plans[:] = [
+        ArmedTradePlan(**(vars(first) | {'proposal_id': 'p-old-day', 'trading_day': '2026-12-10'})),
+        ArmedTradePlan(**(vars(first) | {'proposal_id': 'p-expired', 'execution_status': 'skipped_expired'})),
+    ]
+    f.runtime.entries()
+    assert f.submitted == []
+    expired_events = [e for e in f.runtime.events_log if e['stage'] == 'plan_expired']
+    assert len(expired_events) == 2

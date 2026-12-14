@@ -286,10 +286,13 @@ def run_premarket_trade_gate(
     force_refresh: bool = False,
     objective_only: bool = False,
     strategy_pf_lookup: Mapping[str, Decimal] | None = None,
+    scan_run_id: str | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> list[dict[str, Any]]:
     """Score Stage 2 blocked + Stage 3 AI-quota candidates and persist Armed Trade Plans."""
     now = (clock or (lambda: datetime.now(timezone.utc)))().astimezone(timezone.utc)
+    if proposal_store is not None:
+        proposal_store.expire_stale_proposals(scan_report.as_of)
     preset = config.preset
     ny_day = now.astimezone(NY).date().isoformat()
     as_of_close = datetime.combine(scan_report.as_of, time.max, tzinfo=NY).astimezone(timezone.utc)
@@ -466,7 +469,7 @@ def run_premarket_trade_gate(
 
     if proposal_store is not None:
         proposal_store.save_scan_run(
-            run_id=f'scan-{scan_report.as_of.isoformat()}-{now.strftime("%H%M%S")}',
+            run_id=scan_run_id or f'scan-{scan_report.as_of.isoformat()}-{now.strftime("%H%M%S")}',
             trading_day=scan_report.as_of,
             summary=scan_report.to_summary_dict(),
         )

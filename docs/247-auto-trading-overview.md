@@ -51,7 +51,7 @@
 - **FastAPI 路由**：[services/gabfin/api/swing.py](../services/gabfin/api/swing.py)（掛載於 [services/gabfin/api/app.py](../services/gabfin/api/app.py)，`/v1/swing/{status,config,proposals,scan,positions,panic-flatten,panic-unlock,custom-strategies,journal}`，具備 owner 權限、Origin 與 CSRF 保護）。
 
 ### 5. Sprint 3 ＋ 最新 UI／顯示優化（已完成）
-- **自動交易控制台**：[apps/desk-web/src/features/swing/AutoTradeDesk.tsx](../apps/desk-web/src/features/swing/AutoTradeDesk.tsx)、[BrMonogramBadge.tsx](../apps/desk-web/src/features/swing/BrMonogramBadge.tsx)（45° 倒角 `BR` 圖示）、[apps/desk-web/src/shared/transport/swing.ts](../apps/desk-web/src/shared/transport/swing.ts)。
+- **自動交易控制台**：[apps/desk-web/src/features/swing/AutoTradeDesk.tsx](../apps/desk-web/src/features/swing/AutoTradeDesk.tsx)、[BomFinMarkSvg.tsx](../apps/desk-web/src/shared/ui/BomFinMarkSvg.tsx)（共用 45° 倒角 `BF` 圖示）、[apps/desk-web/src/shared/transport/swing.ts](../apps/desk-web/src/shared/transport/swing.ts)。
   - 採用 GabFin 原生扁平介面與統一無襯線 `tabular-nums`（零漸層、零 Emoji、字體 `>=12px`），支援深／淺主題與繁中／英文切換。
   - **常駐展開**原本 6 套內建＋過 Gate 自訂策略開關，模式名稱為 `全自動交易` / `半人工操作`。
   - **2026-12-12 最新優化**：

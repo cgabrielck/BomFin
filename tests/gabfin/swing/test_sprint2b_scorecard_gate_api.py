@@ -1028,3 +1028,230 @@ def test_telegram_why_command_and_semi_auto_wording(tmp_path):
         return a.sent[-1]
 
     asyncio.run(run())
+
+
+def test_proposal_upsert_updates_same_day_symbol_in_place_and_protects_filled(tmp_path):
+    pstore = SwingProposalStore(tmp_path / 'swing-proposals.sqlite', clock=lambda: NOW)
+    base = {
+        'proposal_id': '2026-12-11:NVDA:rsi2_trend_pullback',
+        'trading_day': '2026-12-11',
+        'symbol': 'NVDA',
+        'strategy': 'rsi2_trend_pullback',
+        'strategy_label_zh': 'RSI(2) 趨勢回檔',
+        'sector': 'Tech/Semi',
+        'entry_price': '140.00',
+        'max_chase_price': '142.10',
+        'stop_price': '135.00',
+        'target_2r_price': '150.00',
+        'verdict_code': 'APPROVE',
+        'verdict_label_zh': '買入 · 標準倉',
+        'execution_status': 'waiting_trigger',
+        'status_detail_zh': '等待觸價買入',
+        'total_score_10': '8.0',
+        'objective_score_7': '5.8',
+        'ai_score_3': '2.2',
+        'size_multiplier': '1.0',
+        'suggested_shares': 100,
+        'notional_usd': '14000.00',
+        'max_loss_usd': '500.00',
+        'scorecard': {},
+    }
+    first = pstore.upsert_proposal(base)
+
+    # Same day + same symbol + different strategy -> updates in place without duplicating row
+    updated = pstore.upsert_proposal({
+        **base,
+        'proposal_id': '2026-12-11:NVDA:stage2_vcp_breakout',
+        'strategy': 'stage2_vcp_breakout',
+        'strategy_label_zh': 'Stage 2 / VCP 突破',
+        'entry_price': '142.50',
+        'stop_price': '137.00',
+        'suggested_shares': 90,
+        'max_loss_usd': '495.00',
+        'total_score_10': '8.7',
+    })
+    assert updated['created_at'] == first['created_at']
+    rows = read_proposals_readonly(tmp_path / 'swing-proposals.sqlite')['proposals']
+    assert len(rows) == 1
+    assert rows[0]['proposal_id'] == '2026-12-11:NVDA:stage2_vcp_breakout'
+    assert rows[0]['entry_price'] == '142.50'
+    assert rows[0]['stop_price'] == '137.00'
+    assert rows[0]['suggested_shares'] == 90
+    assert rows[0]['total_score_10'] == '8.7'
+
+    # Different symbol adds a new row
+    pstore.upsert_proposal({**base, 'proposal_id': '2026-12-11:AAPL:rsi2_trend_pullback', 'symbol': 'AAPL'})
+    rows = read_proposals_readonly(tmp_path / 'swing-proposals.sqlite')['proposals']
+    assert {r['symbol'] for r in rows} == {'NVDA', 'AAPL'}
+
+    # Filled proposal is protected from being overwritten back to waiting_trigger
+    pstore.upsert_proposal({
+        **base,
+        'proposal_id': '2026-12-11:AAPL:rsi2_trend_pullback',
+        'symbol': 'AAPL',
+        'execution_status': 'filled_protected',
+    })
+    after_rescan = pstore.upsert_proposal({
+        **base,
+        'proposal_id': '2026-12-11:AAPL:donchian_trend_atr',
+        'symbol': 'AAPL',
+        'strategy': 'donchian_trend_atr',
+        'entry_price': '999.00',
+        'execution_status': 'waiting_trigger',
+    })
+    assert after_rescan['execution_status'] == 'filled_protected'
+    assert after_rescan['entry_price'] == '140.00'
+
+
+def test_non_today_proposals_mark_expired_and_are_excluded_from_status_armed_count_and_approval(tmp_path):
+    owner_id = uuid4()
+    now_today = datetime(2026, 12, 14, 14, 0, tzinfo=timezone.utc)
+    pstore = SwingProposalStore(tmp_path / 'swing-proposals.sqlite', clock=lambda: now_today)
+    old_rec = {
+        'proposal_id': '2026-12-11:COST:rsi2_trend_pullback',
+        'trading_day': '2026-12-11',
+        'symbol': 'COST',
+        'strategy': 'rsi2_trend_pullback',
+        'strategy_label_zh': 'RSI(2) 趨勢回檔',
+        'sector': 'Consumer',
+        'entry_price': '900.00',
+        'max_chase_price': '913.50',
+        'stop_price': '870.00',
+        'target_2r_price': '960.00',
+        'verdict_code': 'APPROVE',
+        'verdict_label_zh': '買入 · 標準倉',
+        'execution_status': 'waiting_manual',
+        'status_detail_zh': '等待手動核准',
+        'total_score_10': '8.1',
+        'objective_score_7': '6.0',
+        'ai_score_3': '2.1',
+        'size_multiplier': '1.0',
+        'suggested_shares': 10,
+        'notional_usd': '9000.00',
+        'max_loss_usd': '300.00',
+        'scorecard': {},
+    }
+    pstore.upsert_proposal(old_rec)
+    pstore.upsert_proposal({
+        **old_rec,
+        'proposal_id': '2026-12-14:AAPL:rsi2_trend_pullback',
+        'trading_day': '2026-12-14',
+        'symbol': 'AAPL',
+        'execution_status': 'waiting_trigger',
+    })
+
+    # Read-only query normalizes old day to skipped_expired even before expire_stale_proposals runs
+    ro_all = read_proposals_readonly(
+        tmp_path / 'swing-proposals.sqlite',
+        current_trading_day='2026-12-14',
+        include_history=True,
+    )
+    assert ro_all['historical_count'] == 1
+    by_sym = {r['symbol']: r for r in ro_all['proposals']}
+    assert by_sym['COST']['execution_status'] == 'skipped_expired'
+    assert by_sym['AAPL']['execution_status'] == 'waiting_trigger'
+
+    ro_today = read_proposals_readonly(
+        tmp_path / 'swing-proposals.sqlite',
+        current_trading_day='2026-12-14',
+        include_history=False,
+    )
+    assert [r['symbol'] for r in ro_today['proposals']] == ['AAPL']
+
+    store = SessionStore(tmp_path / 'auth.sqlite', owner_id=owner_id, session_seconds=600, pairing_seconds=60, max_failures=5)
+    app = FastAPI()
+    app.include_router(swing_router(store, allowed_origin=ORIGIN, runtime_dir=tmp_path, clock=lambda: now_today))
+    with TestClient(app, base_url=ORIGIN) as client:
+        token, csrf = store.issue_session(store.create_pairing())
+        client.cookies.set('gabfin_session', token)
+        hdrs = {'origin': ORIGIN, 'x-csrf-token': csrf}
+
+        st = client.get('/v1/swing/status').json()
+        assert st['armed_proposals_count'] == 1
+        assert st['waiting_manual_count'] == 0
+
+        # Approving expired historical proposal returns 409
+        dec = client.post(
+            '/v1/swing/proposals/2026-12-11:COST:rsi2_trend_pullback/decision',
+            json={'decision': 'approve'},
+            headers=hdrs,
+        )
+        assert dec.status_code == 409
+        assert dec.json()['detail'] == 'proposal_expired'
+
+
+def test_oms_lot_without_position_state_resolves_uuid_to_ticker_and_sector(tmp_path):
+    import sqlite3
+    from uuid import NAMESPACE_URL, uuid5
+
+    owner_id = uuid4()
+    lly_id = str(uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:LLY'))
+
+    # Seed swing-oms.sqlite with a filled entry whose oms_position_state & oms_protective_orders are empty
+    oms_db = tmp_path / 'swing-oms.sqlite'
+    with sqlite3.connect(oms_db) as conn:
+        conn.executescript('''
+            CREATE TABLE oms_orders (
+                id TEXT PRIMARY KEY, instrument TEXT, side TEXT, quantity TEXT,
+                cum_fill_qty TEXT, fill_price TEXT, status TEXT, created_at TEXT, binding TEXT
+            );
+            CREATE TABLE oms_exits (order_id TEXT PRIMARY KEY, entry_id TEXT);
+            CREATE TABLE oms_position_state (entry_id TEXT PRIMARY KEY, symbol TEXT, strategy TEXT,
+                entry_price TEXT, initial_stop TEXT, active_stop TEXT, highest_price TEXT, stage TEXT);
+            CREATE TABLE oms_protective_orders (entry_id TEXT PRIMARY KEY, symbol TEXT,
+                stop_price TEXT, broker_id TEXT, status TEXT);
+        ''')
+        conn.execute(
+            'INSERT INTO oms_orders VALUES (?,?,?,?,?,?,?,?,?)',
+            (str(uuid4()), lly_id, 'long', '2', '2', '1375.14', 'filled', NOW.isoformat(), 'bind-1'),
+        )
+
+    class FakeDir:
+        def by_id(self, inst_id):
+            if str(inst_id) == lly_id:
+                return {'symbol': 'LLY', 'sic_code': '2834', 'sic_description': 'PHARMACEUTICAL PREPARATIONS'}
+            raise KeyError(inst_id)
+
+        def by_symbol(self, sym):
+            if sym == 'LLY':
+                return {'symbol': 'LLY', 'sic_code': '2834', 'sic_description': 'PHARMACEUTICAL PREPARATIONS'}
+            return {}
+
+    class FakeDesk:
+        def __init__(self):
+            self.owner_id = owner_id
+
+        def snapshot(self, actor):
+            return {
+                'controls_connected': False,
+                'paused': True,
+                'positions': [],
+                'broker_observation': {
+                    'quality': 'fresh',
+                    'observation': {
+                        'account': {'equity': '100000.00', 'buying_power': '350000.00'},
+                        'positions': [
+                            {'symbol': 'LLY', 'qty': '10', 'current_price': '1390.00', 'avg_entry_price': '1375.14',
+                             'market_value': '13900.00', 'unrealized_pl': '148.60'},
+                            {'symbol': 'MA', 'qty': '16', 'current_price': '520.00', 'avg_entry_price': '500.00',
+                             'market_value': '8320.00', 'unrealized_pl': '320.00'},
+                        ],
+                    },
+                },
+            }
+
+    store = SessionStore(tmp_path / 'auth.sqlite', owner_id=owner_id, session_seconds=600, pairing_seconds=60, max_failures=5)
+    app = FastAPI()
+    app.include_router(
+        swing_router(store, allowed_origin=ORIGIN, runtime_dir=tmp_path, desk=FakeDesk(), directory=FakeDir(), clock=lambda: NOW)
+    )
+    with TestClient(app, base_url=ORIGIN) as client:
+        token, _ = store.issue_session(store.create_pairing())
+        client.cookies.set('gabfin_session', token)
+        pos = client.get('/v1/swing/positions').json()
+        assert len(pos['system_positions']) == 1
+        sys_pos = pos['system_positions'][0]
+        assert sys_pos['symbol'] == 'LLY'
+        assert sys_pos['sector'] == 'Healthcare'
+        assert sys_pos['current_price'] == '1390.00'
+        assert [p['symbol'] for p in pos['external_positions']] == ['MA']

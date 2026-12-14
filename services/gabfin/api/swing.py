@@ -25,7 +25,7 @@ import sqlite3
 from threading import Lock
 from time import monotonic
 from typing import Any, Literal
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -51,6 +51,7 @@ from gabfin.ops.swing_config import (
     default_enabled_strategies,
 )
 from gabfin.ops.trade_journal import read_journal_summary
+from gabfin.ops.weekly_postmortem import read_weekly_postmortem
 from gabfin.research.trade_gate import PreMarketAuditCache, run_premarket_trade_gate
 from gabfin.swing.custom_strategies import CustomStrategyStore, compile_custom_yaml
 from gabfin.swing.portfolio_guard import (
@@ -143,6 +144,8 @@ def _dec(val: Any, default: Decimal = Decimal('0')) -> Decimal:
 
 
 def _utc_timestamps(value: Any, key: str = '') -> Any:
+    if isinstance(value, Decimal):
+        return str(value)
     if isinstance(value, dict):
         return {k: _utc_timestamps(v, k) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -223,6 +226,48 @@ def _directory_record(directory: InstrumentDirectory, column: Literal['id', 'sym
         return json.loads(row['payload']) if row else {}
     except (sqlite3.Error, ValueError):
         return {}
+
+
+def _looks_like_uuid(value: str) -> bool:
+    try:
+        UUID(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _resolve_instrument_symbol(
+    instrument_id: str,
+    *,
+    directory: Any = None,
+    known_symbols: Sequence[str] = (),
+) -> str | None:
+    inst = str(instrument_id or '').strip()
+    if not inst:
+        return None
+    if isinstance(directory, InstrumentDirectory):
+        sym = _directory_record(directory, 'id', inst).get('symbol')
+        if isinstance(sym, str) and sym.strip():
+            return sym.strip().upper()
+    elif directory is not None:
+        by_id = getattr(directory, 'by_id', None)
+        if callable(by_id):
+            try:
+                rec = by_id(inst)
+                if isinstance(rec, Mapping) and rec.get('symbol'):
+                    return str(rec['symbol']).strip().upper()
+            except Exception:
+                pass
+    for raw_sym in known_symbols:
+        sym = str(raw_sym or '').strip().upper()
+        if not sym:
+            continue
+        if inst in (
+            str(uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:' + sym)),
+            str(uuid5(NAMESPACE_URL, 'gabfin:external:us:equity:' + sym)),
+        ):
+            return sym
+    return None
 
 
 def _lookup_symbol_meta(directory: Any, symbol: str) -> dict[str, Any]:
@@ -469,6 +514,19 @@ def _read_custom_strategies_safe(path: Path) -> list[dict[str, Any]]:
         conn.close()
 
 
+def _read_auto_scan_state(runtime_dir: Path) -> dict[str, Any] | None:
+    path = runtime_dir / 'swing-auto-scan-state.json'
+    if path.is_symlink() or not path.is_file():
+        return None
+    try:
+        if path.stat().st_size > 65536:
+            return None
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return dict(data) if isinstance(data, Mapping) else None
+    except (OSError, ValueError):
+        return None
+
+
 def swing_router(
     store,
     *,
@@ -485,6 +543,7 @@ def swing_router(
     tier1_llm_call: Callable[[str, str], str] | None = None,
     tier2_llm_call: Callable[[str, str], str] | None = None,
     playbook_lookup: Callable[[FineSignalCandidate], Sequence[str]] | None = None,
+    on_scan_runner_ready: Callable[[Callable[..., dict[str, Any]]], None] | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> APIRouter:
     """Create the authenticated `/v1/swing/*` router for the 24/7 AI Auto-Trading Console."""
@@ -521,6 +580,7 @@ def swing_router(
     price_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='swing-price') if latest_trade_prices else None
     price_lock = Lock()
     price_batch = None
+    scan_lock = Lock()
 
     def load_proposal_prices(symbols):
         prices = {}
@@ -596,6 +656,26 @@ def swing_router(
         balances = _account_balances(snap, observation, broker_view.get('quality') or 'observed')
 
         oms_lots = _read_oms_positions_readonly(oms_db_path)
+        candidate_symbols: list[str] = [str(s).strip().upper() for s in scan_symbols if s]
+        for bp in observation.get('positions') or []:
+            if isinstance(bp, Mapping) and bp.get('symbol'):
+                candidate_symbols.append(str(bp['symbol']).strip().upper())
+        for bp in snap.get('positions') or []:
+            if isinstance(bp, Mapping) and bp.get('symbol'):
+                candidate_symbols.append(str(bp['symbol']).strip().upper())
+        known_syms = tuple(dict.fromkeys(candidate_symbols))
+
+        for lot in oms_lots:
+            raw_sym = str(lot.get('symbol') or '').strip()
+            if not raw_sym or _looks_like_uuid(raw_sym):
+                resolved = _resolve_instrument_symbol(
+                    lot['instrument'],
+                    directory=directory,
+                    known_symbols=known_syms,
+                )
+                if resolved:
+                    lot['symbol'] = resolved
+
         oms_syms = {lot['symbol'] for lot in oms_lots}
         symbol_by_id = {lot['instrument']: lot['symbol'] for lot in oms_lots}
         broker_by_sym: dict[str, dict[str, Any]] = {}
@@ -604,14 +684,8 @@ def swing_router(
                 continue
             instrument = str(bp.get('instrument_id') or '')
             sym = bp.get('symbol') or bp.get('instrument') or symbol_by_id.get(instrument)
-            if not sym and instrument and isinstance(directory, InstrumentDirectory):
-                sym = _directory_record(directory, 'id', instrument).get('symbol')
-            if not sym and instrument and scan_symbols:
-                # Captures can contain generated IDs for positions absent from the directory.
-                sym = next((s for s in scan_symbols if instrument in (
-                    str(uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:' + s)),
-                    str(uuid5(NAMESPACE_URL, 'gabfin:external:us:equity:' + s)),
-                )), None)
+            if not sym and instrument:
+                sym = _resolve_instrument_symbol(instrument, directory=directory, known_symbols=known_syms)
             if sym:
                 broker_by_sym[str(sym).split(':')[-1].strip().upper()] = dict(bp)
         for bp in observation.get('positions') or []:
@@ -815,8 +889,14 @@ def swing_router(
             drawdown_pct = ((hwm - equity) / hwm * Decimal('100')) if hwm > 0 else Decimal('0')
 
         macro_shield = evaluate_macro_event_shield(ny_today, repo_root=root)
-        prop_view = read_proposals_readonly(proposal_db_path, limit=50)
+        prop_view = read_proposals_readonly(
+            proposal_db_path,
+            current_trading_day=ny_today.isoformat(),
+            include_history=False,
+            limit=50,
+        )
         panic_lock = _read_panic_lock(rt)
+        auto_scan = _read_auto_scan_state(rt)
 
         # Heartbeat liveness via existing doctor()
         try:
@@ -861,6 +941,7 @@ def swing_router(
                 'armed_proposals_count': armed_count,
                 'waiting_manual_count': waiting_manual_count,
                 'latest_scan': prop_view.get('latest_scan'),
+                'auto_scan': auto_scan,
                 'macro_event_shield': macro_shield,
                 'health': health_components,
                 'sector_hard_cap_enabled': False,
@@ -872,11 +953,19 @@ def swing_router(
     def get_proposals(
         request: Request,
         trading_day: str | None = Query(default=None, max_length=16),
+        include_history: bool = Query(default=True),
         limit: int = Query(default=50, ge=1, le=200),
     ):
         guard(request, C.READ_ACCOUNT, allow_query=True)
         cfg = config_store.load()
-        data = read_proposals_readonly(proposal_db_path, trading_day=trading_day, limit=limit)
+        ny_today = now_fn().astimezone(NY).date().isoformat()
+        data = read_proposals_readonly(
+            proposal_db_path,
+            trading_day=trading_day,
+            current_trading_day=ny_today,
+            include_history=include_history,
+            limit=limit,
+        )
         prices = proposal_prices(data['proposals'])
         return _SwingJSONResponse(
             {
@@ -892,16 +981,32 @@ def swing_router(
     def post_proposal_decision(proposal_id: str, body: ProposalDecisionInput, request: Request):
         p = guard(request, C.PAUSE_WORKER, write=True)
         pstore = SwingProposalStore(proposal_db_path, clock=now_fn)
+        ny_today = now_fn().astimezone(NY).date().isoformat()
         try:
             with closing(_readonly_db(proposal_db_path)) as db:
                 proposal = db.execute(
-                    'SELECT strategy, execution_status FROM swing_proposals WHERE proposal_id=?', (proposal_id,),
+                    'SELECT trading_day, strategy, execution_status FROM swing_proposals WHERE proposal_id=?', (proposal_id,),
                 ).fetchone()
-            if body.decision == 'approve' and proposal and (
-                proposal['execution_status'] == 'research_only'
-                or config_store.load().strategy_mode(proposal['strategy']) != 'armed'
-            ):
-                raise ValueError('proposal_strategy_not_armed')
+                latest_scan = db.execute(
+                    'SELECT trading_day, created_at FROM swing_scan_runs ORDER BY created_at DESC LIMIT 1'
+                ).fetchone()
+            if body.decision == 'approve' and proposal:
+                same_day_explicit_scan = False
+                if latest_scan is not None and str(latest_scan['trading_day']) == str(proposal['trading_day']):
+                    try:
+                        scan_day_ny = datetime.fromisoformat(str(latest_scan['created_at'])).astimezone(NY).date().isoformat()
+                        same_day_explicit_scan = scan_day_ny == ny_today
+                    except ValueError:
+                        same_day_explicit_scan = False
+                if proposal['execution_status'] == 'skipped_expired' or (
+                    str(proposal['trading_day']) < ny_today and not same_day_explicit_scan
+                ):
+                    raise ValueError('proposal_expired')
+                if (
+                    proposal['execution_status'] == 'research_only'
+                    or config_store.load().strategy_mode(proposal['strategy']) != 'armed'
+                ):
+                    raise ValueError('proposal_strategy_not_armed')
             updated = pstore.decide_proposal(proposal_id, decision=body.decision, actor=str(p.actor_id))
         except KeyError:
             raise HTTPException(404, 'proposal_not_found') from None
@@ -909,118 +1014,164 @@ def swing_router(
             raise HTTPException(409, str(err)) from None
         return _SwingJSONResponse({'proposal': _proposal_payload(updated)}, headers={'cache-control': 'no-store'})
 
-    @router.post('/scan')
-    def post_scan(body: SwingScanInput, request: Request):
-        p = guard(request, C.PAUSE_WORKER, write=True)
-        cfg = config_store.load()
-        now_dt = now_fn()
-        scan_mode = body.mode or ('full_premarket' if body.use_llm else 'quant_only')
-        full_scan = scan_mode == 'full_premarket'
+    def _execute_swing_scan(
+        *,
+        actor_id: Any,
+        scan_mode: Literal['quant_only', 'full_premarket'],
+        as_of_day: date | None = None,
+        force_refresh: bool = False,
+        scan_run_id: str | None = None,
+    ) -> dict[str, Any]:
+        if not scan_lock.acquire(blocking=False):
+            raise RuntimeError('scan_in_progress')
         try:
-            as_of_day = date.fromisoformat(body.as_of) if body.as_of else now_dt.astimezone(NY).date()
-        except ValueError:
-            raise HTTPException(422, 'invalid_as_of_date') from None
+            cfg = config_store.load()
+            now_dt = now_fn()
+            resolved_day = as_of_day or now_dt.astimezone(NY).date()
+            full_scan = scan_mode == 'full_premarket'
 
-        bars_by_symbol = _load_bars_for_engine()
-        if not bars_by_symbol:
-            raise HTTPException(503, 'no_daily_bars_available')
+            bars_by_symbol = _load_bars_for_engine()
+            if not bars_by_symbol:
+                raise LookupError('no_daily_bars_available')
 
-        balances, _snap, _sys_pos, external_positions, risk_items = _snapshot_equity_and_positions(
-            p.actor_id, scan_symbols=tuple(str(symbol).strip().upper() for symbol in bars_by_symbol),
-        )
-        held_syms = [r.symbol for r in risk_items] + [pos['symbol'] for pos in external_positions]
-        rem_slots = max(0, cfg.preset.max_positions - len(risk_items))
+            balances, _snap, _sys_pos, external_positions, risk_items = _snapshot_equity_and_positions(
+                actor_id, scan_symbols=tuple(str(symbol).strip().upper() for symbol in bars_by_symbol),
+            )
+            held_syms = [r.symbol for r in risk_items] + [pos['symbol'] for pos in external_positions]
+            rem_slots = max(0, cfg.preset.max_positions - len(risk_items))
 
-        # Research-only custom strategies can be scanned before promotion.
-        custom_evaluators: dict[str, Any] = {}
-        for rec in _read_custom_strategies_safe(custom_db_path):
-            sid = rec['strategy_id']
-            mode = cfg.custom_strategy_states.get(sid, 'off')
-            if mode == 'research_only' or (mode == 'armed' and rec.get('gate_passed')):
-                try:
-                    compiled = compile_custom_yaml(rec['yaml_text'], fallback_id=sid, fallback_name=rec['name'])
-                    from gabfin.strategies.swing_strategies import seed_swing_strategy_points
-
-                    def _make_eval(comp):
-                        def _eval_fn(sym: str, bars, spy_bars):
-                            pts = seed_swing_strategy_points(bars, spy_bars)
-                            if not pts:
-                                return None
-                            stop = comp.entry_fn(bars[-1], pts[-1])
-                            if stop is None:
-                                return None
-                            return {
-                                'entry_price': bars[-1].close,
-                                'stop_price': stop,
-                                'label_zh': comp.name,
-                                'reason': 'custom_strategy_matched',
-                            }
-                        return _eval_fn
-
-                    custom_evaluators[sid] = _make_eval(compiled)
-                except ValueError:
-                    continue
-
-        scan_strategies = cfg.scan_strategy_ids()
-        scan_report = run_four_stage_scan(
-            as_of=as_of_day,
-            bars_by_symbol=bars_by_symbol,
-            enabled_strategies=scan_strategies,
-            research_only_strategies=tuple(sid for sid in scan_strategies if cfg.strategy_mode(sid) == 'research_only'),
-            held_symbols=held_syms,
-            remaining_slots=rem_slots,
-            coarse_rule=CoarseUniverseRule(
-                top_n=cfg.universe_top_n,
-                min_close=Decimal('1.00') if bars_provider is not None else Decimal('10.00'),
-                min_adv20_usd=Decimal('100000') if bars_provider is not None else Decimal('50000000'),
-            ),
-            metadata_lookup=(lambda s: _lookup_symbol_meta(directory, s)) if directory is not None else None,
-            custom_evaluators=custom_evaluators,
-            repo_root=root,
-        )
-
-        def _news_lookup(sym: str) -> list[dict[str, Any]]:
-            if news_service is None:
-                return []
-            for method in ('company_news', 'symbol_news', 'recent_news', 'for_symbol'):
-                fn = getattr(news_service, method, None)
-                if callable(fn):
+            # Research-only custom strategies can be scanned before promotion.
+            custom_evaluators: dict[str, Any] = {}
+            for rec in _read_custom_strategies_safe(custom_db_path):
+                sid = rec['strategy_id']
+                mode = cfg.custom_strategy_states.get(sid, 'off')
+                if mode == 'research_only' or (mode == 'armed' and rec.get('gate_passed')):
                     try:
-                        res = fn(sym)
-                        if isinstance(res, Mapping):
-                            res = res.get('articles', res.get('items'))
-                        if isinstance(res, list):
-                            return [item for item in res if isinstance(item, Mapping)]
-                    except Exception:
-                        pass
-            return []
+                        compiled = compile_custom_yaml(rec['yaml_text'], fallback_id=sid, fallback_name=rec['name'])
+                        from gabfin.strategies.swing_strategies import seed_swing_strategy_points
 
-        pstore = SwingProposalStore(proposal_db_path, clock=now_fn)
-        proposals = run_premarket_trade_gate(
-            scan_report=scan_report,
-            config=cfg,
-            equity_usd=balances.equity,
-            open_positions=risk_items,
-            proposal_store=pstore,
-            news_lookup=_news_lookup if full_scan else None,
-            llm_call=llm_call if full_scan else None,
-            tier1_llm_call=tier1_llm_call if full_scan else None,
-            tier2_llm_call=tier2_llm_call if full_scan else None,
-            playbook_lookup=(playbook_lookup or local_playbook_lookup) if full_scan else None,
-            audit_cache=audit_cache if full_scan else None,
-            force_refresh=body.force_refresh,
-            objective_only=not full_scan,
-            clock=lambda: now_dt,
-        )
-        return _SwingJSONResponse(
-            {
+                        def _make_eval(comp):
+                            def _eval_fn(sym: str, bars, spy_bars):
+                                pts = seed_swing_strategy_points(bars, spy_bars)
+                                if not pts:
+                                    return None
+                                stop = comp.entry_fn(bars[-1], pts[-1])
+                                if stop is None:
+                                    return None
+                                return {
+                                    'entry_price': bars[-1].close,
+                                    'stop_price': stop,
+                                    'label_zh': comp.name,
+                                    'reason': 'custom_strategy_matched',
+                                }
+                            return _eval_fn
+
+                        custom_evaluators[sid] = _make_eval(compiled)
+                    except ValueError:
+                        continue
+
+            scan_strategies = cfg.scan_strategy_ids()
+            scan_report = run_four_stage_scan(
+                as_of=resolved_day,
+                bars_by_symbol=bars_by_symbol,
+                enabled_strategies=scan_strategies,
+                research_only_strategies=tuple(sid for sid in scan_strategies if cfg.strategy_mode(sid) == 'research_only'),
+                held_symbols=held_syms,
+                remaining_slots=rem_slots,
+                coarse_rule=CoarseUniverseRule(
+                    top_n=cfg.universe_top_n,
+                    min_close=Decimal('1.00') if bars_provider is not None else Decimal('10.00'),
+                    min_adv20_usd=Decimal('100000') if bars_provider is not None else Decimal('50000000'),
+                ),
+                metadata_lookup=(lambda s: _lookup_symbol_meta(directory, s)) if directory is not None else None,
+                custom_evaluators=custom_evaluators,
+                repo_root=root,
+            )
+
+            def _news_lookup(sym: str) -> list[dict[str, Any]]:
+                if news_service is None:
+                    return []
+                for method in ('company_news', 'symbol_news', 'recent_news', 'for_symbol'):
+                    fn = getattr(news_service, method, None)
+                    if callable(fn):
+                        try:
+                            res = fn(sym)
+                            if isinstance(res, Mapping):
+                                res = res.get('articles', res.get('items'))
+                            if isinstance(res, list):
+                                return [item for item in res if isinstance(item, Mapping)]
+                        except Exception:
+                            pass
+                return []
+
+            pstore = SwingProposalStore(proposal_db_path, clock=now_fn)
+            proposals = run_premarket_trade_gate(
+                scan_report=scan_report,
+                config=cfg,
+                equity_usd=balances.equity,
+                open_positions=risk_items,
+                proposal_store=pstore,
+                news_lookup=_news_lookup if full_scan else None,
+                llm_call=llm_call if full_scan else None,
+                tier1_llm_call=tier1_llm_call if full_scan else None,
+                tier2_llm_call=tier2_llm_call if full_scan else None,
+                playbook_lookup=(playbook_lookup or local_playbook_lookup) if full_scan else None,
+                audit_cache=audit_cache if full_scan else None,
+                force_refresh=force_refresh,
+                objective_only=not full_scan,
+                scan_run_id=scan_run_id,
+                clock=lambda: now_dt,
+            )
+            return {
                 'scan': scan_report.to_summary_dict(),
                 'scan_mode': scan_mode,
                 'scanned_at': now_dt.isoformat(),
                 'proposals': proposals,
-            },
-            headers={'cache-control': 'no-store'},
-        )
+            }
+        finally:
+            scan_lock.release()
+
+    if on_scan_runner_ready is not None:
+        default_actor = getattr(desk, 'owner_id', getattr(store, 'owner_id', 'scheduler'))
+
+        def _scheduled_scan_runner(
+            *,
+            mode: Literal['quant_only', 'full_premarket'] = 'full_premarket',
+            as_of_day: date | None = None,
+            force_refresh: bool = False,
+            scan_run_id: str | None = None,
+        ) -> dict[str, Any]:
+            return _execute_swing_scan(
+                actor_id=default_actor,
+                scan_mode=mode,
+                as_of_day=as_of_day,
+                force_refresh=force_refresh,
+                scan_run_id=scan_run_id,
+            )
+
+        on_scan_runner_ready(_scheduled_scan_runner)
+
+    @router.post('/scan')
+    def post_scan(body: SwingScanInput, request: Request):
+        p = guard(request, C.PAUSE_WORKER, write=True)
+        now_dt = now_fn()
+        scan_mode: Literal['quant_only', 'full_premarket'] = body.mode or ('full_premarket' if body.use_llm else 'quant_only')
+        try:
+            as_of_day = date.fromisoformat(body.as_of) if body.as_of else now_dt.astimezone(NY).date()
+        except ValueError:
+            raise HTTPException(422, 'invalid_as_of_date') from None
+        try:
+            payload = _execute_swing_scan(
+                actor_id=p.actor_id,
+                scan_mode=scan_mode,
+                as_of_day=as_of_day,
+                force_refresh=body.force_refresh,
+            )
+        except RuntimeError as err:
+            raise HTTPException(409, str(err)) from None
+        except LookupError as err:
+            raise HTTPException(503, str(err)) from None
+        return _SwingJSONResponse(payload, headers={'cache-control': 'no-store'})
 
     @router.get('/positions')
     def get_positions(request: Request):
@@ -1204,5 +1355,19 @@ def swing_router(
         guard(request, C.READ_ACCOUNT, allow_query=True)
         summary = read_journal_summary(journal_db_path, days=days)
         return _SwingJSONResponse(summary, headers={'cache-control': 'no-store'})
+
+    @router.get('/postmortem')
+    def get_postmortem(request: Request, week_ending: str | None = None):
+        headers = {'cache-control': 'no-store'}
+        try:
+            guard(request, C.READ_ACCOUNT, allow_query=True)
+        except HTTPException as error:
+            raise HTTPException(error.status_code, error.detail, headers=headers) from None
+        try:
+            ending = date.fromisoformat(week_ending) if week_ending is not None else None
+            report = read_weekly_postmortem(journal_db_path, week_ending=ending, now=now_fn())
+        except ValueError:
+            raise HTTPException(422, '請指定已結束週的週日日期。', headers=headers) from None
+        return _SwingJSONResponse(report, headers=headers)
 
     return router

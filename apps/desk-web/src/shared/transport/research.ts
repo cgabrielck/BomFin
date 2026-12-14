@@ -238,6 +238,12 @@ export interface ResearchSnapshotMeta {
 export interface ResearchJobDetail extends ResearchJob {
   /** The role result, or the graph object when the whole graph ran. */
   result?: ResearchRoleResult | ResearchGraphResult | null;
+  /** Languages already cached durably on the server for instant switching. */
+  available_translations?: Lang[];
+  /** Languages currently being translated or pre-translated in flight. */
+  translation_in_flight?: Lang[];
+  /** Cached translated report payloads returned alongside the detail read. */
+  translations?: Partial<Record<Lang, ResearchRoleResult | ResearchGraphResult>>;
   /** The harness verdicts for this job. */
   checks?: ResearchCheck[];
   /** The snapshot metadata, when the backend exposes it. */
@@ -544,9 +550,11 @@ export async function translateResearchJob(
 export async function fetchResearchJob(
   jobId: string,
   signal?: AbortSignal,
+  lang?: Lang,
 ): Promise<ResearchJobDetail> {
+  const query = lang ? `?lang=${encodeURIComponent(lang)}` : '';
   const response = await fetch(
-    `/v1/research/jobs/${encodeURIComponent(jobId)}`,
+    `/v1/research/jobs/${encodeURIComponent(jobId)}${query}`,
     {
       credentials: 'same-origin',
       cache: 'no-store',
@@ -559,11 +567,38 @@ export async function fetchResearchJob(
   if (!isRecord(body))
     throw new ResearchUnavailable(tMsg('研究工作格式無法解析', 'Unable to parse research job response'), 503);
   const job = parseJob(body);
+  const availableTranslations = Array.isArray(body.available_translations)
+    ? body.available_translations.filter(
+        (item): item is Lang => item === 'zh-TW' || item === 'en',
+      )
+    : undefined;
+  const translationInFlight = Array.isArray(body.translation_in_flight)
+    ? body.translation_in_flight.filter(
+        (item): item is Lang => item === 'zh-TW' || item === 'en',
+      )
+    : undefined;
+  let translations: Partial<Record<Lang, ResearchRoleResult | ResearchGraphResult>> | undefined;
+  if (isRecord(body.translations)) {
+    const parsedTranslations: Partial<Record<Lang, ResearchRoleResult | ResearchGraphResult>> = {};
+    for (const key of ['zh-TW', 'en'] as const) {
+      if (isRecord(body.translations[key])) {
+        parsedTranslations[key] = body.translations[key] as unknown as
+          | ResearchRoleResult
+          | ResearchGraphResult;
+      }
+    }
+    if (Object.keys(parsedTranslations).length > 0) {
+      translations = parsedTranslations;
+    }
+  }
   return {
     ...job,
     result: isRecord(body.result)
       ? (body.result as ResearchJobDetail['result'])
       : null,
+    ...(availableTranslations ? { available_translations: availableTranslations } : {}),
+    ...(translationInFlight ? { translation_in_flight: translationInFlight } : {}),
+    ...(translations ? { translations } : {}),
     checks: Array.isArray(body.checks)
       ? body.checks.filter(isRecord).map((check) => ({
           role: textOf(check.role) ?? undefined,

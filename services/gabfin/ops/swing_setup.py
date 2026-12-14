@@ -26,12 +26,15 @@ from gabfin.oms.bridge import DeskBridge
 from gabfin.oms.desk import DeskService
 from gabfin.oms.engine import OMSEngine
 from gabfin.oms.store import OutboxStore
+from gabfin.ops.notifications import Notifier
 from gabfin.ops.swing_config import SwingConfigStore
+from gabfin.ops.swing_market_feed import FEED_FILE, read_local_marks, write_local_json
 from gabfin.ops.trade_journal import TradeJournalStore
 from gabfin.risk.basis import RiskBasisStore
 from gabfin.risk.policy import approval_digest
 from gabfin.risk.service import RiskService
 from gabfin.strategies.options_events import load_xnys_calendar_snapshot
+from gabfin.swing.black_swan_sentinel import BlackSwanSentinel, SentinelConfig
 from gabfin.swing.proposal_store import read_proposals_readonly
 from gabfin.swing.swing_executor import ArmedTradePlan, SwingPaperRuntime
 from gabfin.universe.directory import InstrumentDirectory
@@ -145,6 +148,8 @@ def swing_executor_factory(
     broker=None,
     enable_desk_bridge: bool = True,
     enable_trade_stream: bool = True,
+    sentinel_market_source=None,
+    sentinel_config: SentinelConfig | None = None,
 ) -> tuple[SwingPaperRuntime, callable]:
     """Zero-argument factory compatible with `gabfin.ops.launcher:executor_process`."""
     root = Path(repo_root) if repo_root is not None else Path(__file__).resolve().parents[3]
@@ -211,13 +216,24 @@ def swing_executor_factory(
     )
     config_store = SwingConfigStore(rt_dir / 'swing-runtime-config.json', clock=now_fn)
     journal_store = TradeJournalStore(rt_dir / 'trade-journal.sqlite', clock=now_fn)
+    notifier = Notifier(rt_dir / 'alerts.sqlite', send=lambda _: None, clock=now_fn)
+    sentinel_path = rt_dir / 'swing-sentinel-state.json'
+    if sentinel_path.is_symlink() or (sentinel_path.is_file() and sentinel_path.stat().st_size > 64 * 1024):
+        raise ValueError('invalid_sentinel_state_file')
+    sentinel_state = json.loads(sentinel_path.read_text(encoding='utf-8')) if sentinel_path.is_file() else None
     proposals_db = rt_dir / 'swing-proposals.sqlite'
 
     resolved_session_source = session_source or _build_session_resolver(root, now_fn)
 
     def _default_armed_plans() -> list[ArmedTradePlan]:
         ny_today = now_fn().astimezone(NY).date().isoformat()
-        data = read_proposals_readonly(proposals_db, trading_day=ny_today, limit=50)
+        data = read_proposals_readonly(
+            proposals_db,
+            trading_day=ny_today,
+            current_trading_day=ny_today,
+            include_history=False,
+            limit=50,
+        )
         plans: list[ArmedTradePlan] = []
         for row in data.get('proposals') or ():
             if row.get('execution_status') != 'waiting_trigger':
@@ -254,6 +270,8 @@ def swing_executor_factory(
                     sic_code=row.get('sic_code'),
                     ai_reason=str(row.get('status_detail_zh') or ''),
                     manual_approved=bool(row.get('manual_approved', False)),
+                    trading_day=str(row.get('trading_day') or ny_today),
+                    execution_status=str(row.get('execution_status') or 'waiting_trigger'),
                 )
             )
         return plans
@@ -292,7 +310,6 @@ def swing_executor_factory(
         if not needed:
             return {}
         out: dict[UUID, Any] = {}
-        now_utc = now_fn().astimezone(timezone.utc)
         for inst_id, sym in list(needed.items())[:16]:
             try:
                 snap = snapshot_client.latest_quote(sym)
@@ -300,6 +317,7 @@ def swing_executor_factory(
                 continue
             if not snap:
                 continue
+            fetched_at = now_fn().astimezone(timezone.utc)
             last_px = _safe_dec(snap.get('price'))
             bid_px = _safe_dec(snap.get('bid'), last_px)
             ask_px = _safe_dec(snap.get('ask'), last_px)
@@ -307,20 +325,22 @@ def swing_executor_factory(
                 continue
             if bid_px > ask_px:
                 bid_px, ask_px = ask_px, bid_px
-            ev_at = now_utc
+            ev_at = fetched_at
             raw_as_of = snap.get('as_of')
             if isinstance(raw_as_of, str) and raw_as_of:
                 try:
                     ev_at = datetime.fromisoformat(raw_as_of).astimezone(timezone.utc)
+                    if 0 < (ev_at - fetched_at).total_seconds() <= 1.0:
+                        ev_at = fetched_at
                 except ValueError:
-                    ev_at = now_utc
+                    ev_at = fetched_at
             out[inst_id] = SimpleNamespace(
                 instrument=inst_id,
                 bid=bid_px,
                 ask=ask_px,
                 last=last_px if last_px > 0 else ask_px,
                 event_at=ev_at,
-                available_at=now_utc,
+                available_at=fetched_at,
                 verified=True,
             )
         return out
@@ -340,6 +360,14 @@ def swing_executor_factory(
         risk_basis=risk_basis,
         armed_plans_source=active_plans_fn,
         panic_lock_path=rt_dir / 'swing-panic-lock.json',
+        sentinel=BlackSwanSentinel(
+            sentinel_market_source if sentinel_market_source is not None else
+            lambda symbols: read_local_marks(rt_dir / FEED_FILE, symbols),
+            config=sentinel_config or config_store.load().sentinel,
+            state=sentinel_state,
+            save_state=lambda document: write_local_json(sentinel_path, document),
+        ),
+        sentinel_alert=notifier.enqueue,
     )
 
     if enable_desk_bridge:

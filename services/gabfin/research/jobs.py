@@ -501,8 +501,38 @@ class ResearchJobs:
             connection.close()
         return json.loads(row[0]) if row else None
 
+    def get_all_translations(self, job_id: str) -> dict[str, dict[str, Any]]:
+        """Return all cached translated payloads for one job keyed by target_lang (read-only)."""
+        connection = self._connect_readonly()
+        try:
+            connection.execute('pragma busy_timeout=5000')
+            connection.execute('pragma query_only=ON')
+            rows = connection.execute(
+                "SELECT target_lang, payload FROM report_translations"
+                " WHERE job_id=? ORDER BY target_lang",
+                (str(job_id),),
+            ).fetchall()
+        finally:
+            connection.close()
+        return {str(target_lang): json.loads(payload) for target_lang, payload in rows}
+
+    def list_translation_langs(self, job_id: str) -> list[str]:
+        """Return the sorted list of cached translation languages for one job (read-only)."""
+        connection = self._connect_readonly()
+        try:
+            connection.execute('pragma busy_timeout=5000')
+            connection.execute('pragma query_only=ON')
+            rows = connection.execute(
+                "SELECT target_lang FROM report_translations"
+                " WHERE job_id=? ORDER BY target_lang",
+                (str(job_id),),
+            ).fetchall()
+        finally:
+            connection.close()
+        return [str(row[0]) for row in rows]
+
     def save_translation(self, job_id: str, target_lang: str, payload: Mapping[str, Any]) -> None:
-        """Persist a translated report payload durably for future reads."""
+        """Persist or refresh a translated report payload durably for future reads."""
         serialized = json.dumps(dict(payload), ensure_ascii=False, allow_nan=False, separators=(',', ':'))
         serialized.encode('utf-8')
         connection = self._connect()
@@ -511,7 +541,8 @@ class ResearchJobs:
                 connection.execute(
                     "INSERT INTO report_translations(job_id, target_lang, payload, created_at)"
                     " VALUES (?, ?, ?, ?)"
-                    " ON CONFLICT(job_id, target_lang) DO NOTHING",
+                    " ON CONFLICT(job_id, target_lang) DO UPDATE SET"
+                    " payload=excluded.payload, created_at=excluded.created_at",
                     (str(job_id), str(target_lang), serialized, self._clock().isoformat()),
                 )
         finally:

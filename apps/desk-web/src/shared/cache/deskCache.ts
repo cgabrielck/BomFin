@@ -2,6 +2,11 @@ import { QueryClient } from '@tanstack/react-query';
 import type { MarketSnapshot, SubscriptionKey } from '../contracts/generated';
 import type { TranslateArticleResponse } from '../transport/news';
 import type { ResearchJobDetail } from '../transport/research';
+import type {
+  StrategyCatalogResponse,
+  StrategyReportResponse,
+  StrategyScanResponse,
+} from '../transport/strategies';
 
 /**
  * Bounded, strictly in-memory, session-scoped cache layer for GabFin Desk.
@@ -215,6 +220,104 @@ export function setCachedResearchDetail(
   }
 }
 
+export interface CachedStrategyScanEntry {
+  data: StrategyScanResponse;
+  cachedAt: number;
+}
+
+let strategyScanEntry: CachedStrategyScanEntry | undefined;
+let inflightStrategyScan: {
+  epoch: number;
+  promise: Promise<CachedStrategyScanEntry>;
+} | null = null;
+let strategyCatalogEntry: StrategyCatalogResponse | undefined;
+const strategyReportMap = new Map<string, StrategyReportResponse>();
+
+/** Pure read (safe during React render). */
+export function getCachedStrategyScan(): CachedStrategyScanEntry | undefined {
+  return strategyScanEntry;
+}
+
+export function setCachedStrategyScan(
+  data: StrategyScanResponse,
+  expectedEpoch?: number,
+): CachedStrategyScanEntry | undefined {
+  if (expectedEpoch !== undefined && expectedEpoch !== sessionCacheEpoch) {
+    return undefined;
+  }
+  const entry: CachedStrategyScanEntry = { data, cachedAt: Date.now() };
+  strategyScanEntry = entry;
+  return entry;
+}
+
+/**
+ * Single-flight session-scoped loader for Strategy Lab Part B daily scan.
+ *
+ * - When `force` is false and a cached scan already exists, returns it immediately.
+ * - When `force` is false and a scan is already running in the current session,
+ *   attaches to the in-flight request so tab switches never cancel or duplicate scans.
+ * - When `force` is true (explicit Rescan or strategy preference change), starts a
+ *   fresh scan and overwrites the cache on completion if the session epoch still matches.
+ */
+export function runStrategyScanCached(
+  fetcher: () => Promise<StrategyScanResponse>,
+  options?: { force?: boolean },
+): Promise<CachedStrategyScanEntry> {
+  const force = options?.force === true;
+  const startEpoch = sessionCacheEpoch;
+  if (!force) {
+    if (strategyScanEntry) {
+      return Promise.resolve(strategyScanEntry);
+    }
+    if (inflightStrategyScan && inflightStrategyScan.epoch === startEpoch) {
+      return inflightStrategyScan.promise;
+    }
+  }
+  const promise = fetcher()
+    .then((data) => {
+      const entry: CachedStrategyScanEntry = { data, cachedAt: Date.now() };
+      if (sessionCacheEpoch === startEpoch) {
+        strategyScanEntry = entry;
+      }
+      return entry;
+    })
+    .finally(() => {
+      if (inflightStrategyScan?.promise === promise) {
+        inflightStrategyScan = null;
+      }
+    });
+  inflightStrategyScan = { epoch: startEpoch, promise };
+  return promise;
+}
+
+/** Pure read (safe during React render). */
+export function getCachedStrategyCatalog(): StrategyCatalogResponse | undefined {
+  return strategyCatalogEntry;
+}
+
+export function setCachedStrategyCatalog(
+  data: StrategyCatalogResponse,
+  expectedEpoch?: number,
+): void {
+  if (expectedEpoch !== undefined && expectedEpoch !== sessionCacheEpoch) return;
+  strategyCatalogEntry = data;
+}
+
+/** Pure read (safe during React render). */
+export function getCachedStrategyReports(): Record<string, StrategyReportResponse> {
+  return Object.fromEntries(strategyReportMap.entries());
+}
+
+export function setCachedStrategyReport(
+  strategyId: string,
+  report: StrategyReportResponse,
+  expectedEpoch?: number,
+): void {
+  if (!strategyId) return;
+  if (expectedEpoch !== undefined && expectedEpoch !== sessionCacheEpoch) return;
+  strategyReportMap.set(strategyId, report);
+}
+
 const sessionClearListeners = new Set<() => void>();
 
 export function subscribeSessionCacheClear(listener: () => void): () => void {
@@ -236,6 +339,10 @@ export function clearAllSessionCaches(): void {
   marketSnapshotMap.clear();
   newsTranslationMap.clear();
   researchDetailMap.clear();
+  strategyScanEntry = undefined;
+  inflightStrategyScan = null;
+  strategyCatalogEntry = undefined;
+  strategyReportMap.clear();
   deskQueryClient.clear();
   for (const listener of sessionClearListeners) {
     try {

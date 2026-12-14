@@ -34,7 +34,7 @@ from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import sys
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / 'services') not in sys.path:
@@ -854,6 +854,25 @@ async def serve(args) -> int:
         if candidate.instrument_id in {i.instrument_id for i in instruments}:
             raise ValueError('Duplicate market instrument')
         instruments.append(candidate)
+    swing_sentinel_enabled = not args.offline and (
+        getattr(args, 'swing_sentinel_enabled', False)
+        or getattr(args, 'executor_factory', None) == 'gabfin.ops.swing_setup:swing_executor_factory'
+    )
+    sentinel_benchmarks = {}
+    sentinel_catalog = []
+    if swing_sentinel_enabled:
+        from gabfin.swing.black_swan_sentinel import BENCHMARKS
+
+        for symbol in sorted(BENCHMARKS):
+            benchmark = next((item for item in instruments if item.asset_class == AssetClass.EQUITY
+                              and item.vendor_symbols.get('massive') == symbol), None)
+            if benchmark is None:
+                benchmark = Instrument.model_validate(DEFAULT_INSTRUMENT | {
+                    'instrument_id': uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:' + symbol),
+                    'vendor_symbols': {'massive': symbol},
+                })
+                sentinel_catalog.append(benchmark)
+            sentinel_benchmarks[benchmark.instrument_id] = symbol
     # One process owns every explicit equity/option quote and trade subscription.
     if args.offline:
         keys = [SubscriptionKey(instrument_id=i.instrument_id, channel='quote', timeframe=None)
@@ -987,7 +1006,7 @@ async def serve(args) -> int:
     directory.seed(instrument.vendor_symbols['massive'], instrument.instrument_id)
     universe = {'candidates': CandidateStore(runtime / 'candidates.sqlite'),
                 'lookup': directory.resolve, 'directory': directory}
-    catalog = _DirectoryCatalog(directory, instruments)
+    catalog = _DirectoryCatalog(directory, instruments + sentinel_catalog)
     # The on-demand subscription surface. It is only built when the
     # desk has a measured capability and quota to plan against; a
     # desk that never measured them keeps the fixed key set.
@@ -1050,7 +1069,6 @@ async def serve(args) -> int:
         if subscriptions is not None:
             try:
                 from datetime import datetime, timedelta, timezone
-                from uuid import NAMESPACE_URL, uuid5
                 from gabfin.contracts.subscriptions import Demand
                 from gabfin.market.dynamic import SubscriptionRefused
 
@@ -1162,6 +1180,38 @@ async def serve(args) -> int:
         market_data = ChartMarketDataService(
             tape_roots=(swing_tape_root, tape_root),
             massive_client=client, calendar=calendar)
+
+        async def publish_swing_market():
+            from gabfin.ops.swing_market_feed import (
+                FEED_FILE, SwingMarketPublisher, extend_sentinel_coverage, sentinel_instruments,
+            )
+
+            publisher = SwingMarketPublisher(runtime / FEED_FILE, market, market_data)
+            owned_demands = {}
+            coverage_owner = uuid5(store.owner_id, 'gabfin:swing-sentinel')
+            next_coverage_check = 0.0
+            while True:
+                session = session_clock() if session_clock is not None else 'unknown'
+                if session in ('pre_market', 'regular'):
+                    try:
+                        needed = await asyncio.to_thread(
+                            sentinel_instruments, runtime / 'swing-oms.sqlite', directory, sentinel_benchmarks,
+                        )
+                        loop = asyncio.get_running_loop()
+                        if subscriptions is not None and loop.time() >= next_coverage_check:
+                            next_coverage_check = loop.time() + 15
+                            await extend_sentinel_coverage(
+                                subscriptions, catalog, gateway, needed, coverage_owner, owned_demands,
+                            )
+                        if session == 'regular':
+                            now = market.now()
+                            marks = publisher.quotes(needed, now, session_verified=True)
+                            await asyncio.to_thread(publisher.publish, marks, now)
+                    except (OSError, ValueError):
+                        # The executor independently rejects an aging snapshot.
+                        pass
+                await asyncio.sleep(1)
+
         strategies = build_strategy_lab(runtime, strategy_resources, market_data=market_data,
                                         news_service=news_service)
         playbooks_index = strategies.playbooks.index if strategies.playbooks else None
@@ -1202,12 +1252,15 @@ async def serve(args) -> int:
         chat=build_chat(jobs=research['jobs'],directory=directory,desk=desk_bridge,
                         playbooks=playbooks_index,stock_reader=chat_stock_reader,
                         budget=shared_budget)
+        swing_scan_holder: dict = {}
+        swing_opts = build_swing_options(snapshot_client=snapshot_client,
+                                         budget=shared_budget, offline=args.offline)
+        swing_opts['on_scan_runner_ready'] = lambda fn: swing_scan_holder.__setitem__('runner', fn)
         app = create_market_app(store, allowed_origin=origin, gateway=gateway, desk=desk_bridge,
                                 static_dir=static_dir, analysis=planes, universe=universe, options=options,
                                 research=research, subscriptions=subscriptions, chat=chat, strategies=strategies,
                                 news=news_service, runtime_dir=runtime, repo_root=REPO,
-                                swing=build_swing_options(snapshot_client=snapshot_client,
-                                                          budget=shared_budget, offline=args.offline))
+                                swing=swing_opts)
 
         import uvicorn
 
@@ -1318,7 +1371,25 @@ async def serve(args) -> int:
 
         health_task=asyncio.create_task(health_loop())
         warm_task=asyncio.create_task(warm_caches())
+        swing_market_task = asyncio.create_task(publish_swing_market()) if swing_sentinel_enabled else None
         discovery_stop = asyncio.Event()
+        premarket_scan_task = None
+        if not args.offline and swing_scan_holder.get('runner') is not None:
+            from gabfin.ops.notifications import Notifier
+            from gabfin.swing.premarket_scheduler import PreMarketScanScheduler
+            premarket_notifier = Notifier(
+                runtime / 'alerts.sqlite',
+                send=lambda _: None,
+                clock=lambda: datetime.now(timezone.utc),
+            )
+            premarket_scheduler = PreMarketScanScheduler(
+                runtime_dir=runtime,
+                scan_runner=swing_scan_holder['runner'],
+                repo_root=REPO,
+                calendar=calendar,
+                notify=premarket_notifier.enqueue,
+            )
+            premarket_scan_task = asyncio.create_task(premarket_scheduler.run_forever(discovery_stop))
         batcher_task = asyncio.create_task(event_batcher.run(discovery_stop))
         measurement_task = (asyncio.create_task(run_measurement_loop(measurements, stop=discovery_stop))
                             if measurements is not None else None)
@@ -1349,6 +1420,12 @@ async def serve(args) -> int:
                     health_task.cancel()
                     warm_task.cancel()
                     await asyncio.gather(health_task,warm_task,return_exceptions=True)
+                    if swing_market_task is not None:
+                        swing_market_task.cancel()
+                        await asyncio.gather(swing_market_task, return_exceptions=True)
+                    if premarket_scan_task is not None:
+                        premarket_scan_task.cancel()
+                        await asyncio.gather(premarket_scan_task, return_exceptions=True)
             finally:
                 with health_lock:
                     health_stopping = True

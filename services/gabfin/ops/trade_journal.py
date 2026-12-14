@@ -109,6 +109,12 @@ class TradeJournalStore:
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_journal_cf_day ON journal_counterfactuals(trading_day);
+                CREATE TABLE IF NOT EXISTS journal_discipline (
+                    event_key TEXT PRIMARY KEY,
+                    trading_day TEXT NOT NULL,
+                    code TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_journal_discipline_day ON journal_discipline(trading_day);
             ''')
             existing_cols = {
                 row[1] for row in db.execute('PRAGMA table_info(journal_trades)').fetchall()
@@ -217,6 +223,13 @@ class TradeJournalStore:
             row = db.execute('SELECT * FROM journal_trades WHERE trade_id=?', (str(trade_id),)).fetchone()
             return dict(row)
 
+    def record_discipline(self, *, event_key: str, code: str, at: datetime) -> None:
+        with self.db() as db:
+            db.execute(
+                'INSERT OR IGNORE INTO journal_discipline(event_key, trading_day, code) VALUES(?,?,?)',
+                (event_key, at.astimezone(NY).date().isoformat(), code),
+            )
+
     def record_veto(
         self,
         *,
@@ -237,7 +250,7 @@ class TradeJournalStore:
         at_s = (at or self.clock()).astimezone(timezone.utc).isoformat()
         with self.db() as db:
             db.execute(
-                '''INSERT OR REPLACE INTO journal_trades(
+                '''INSERT OR IGNORE INTO journal_trades(
                     trade_id, trading_day, symbol, side, strategy, execution_mode, ai_profile,
                     ai_verdict, ai_score, ai_reason, status, qty, entry_price, stop_price,
                     exit_price, exit_reason, realized_pnl, r_multiple, opened_at, closed_at,
@@ -250,7 +263,7 @@ class TradeJournalStore:
                 ),
             )
             db.execute(
-                '''INSERT OR REPLACE INTO journal_counterfactuals(
+                '''INSERT OR IGNORE INTO journal_counterfactuals(
                     trade_id, trading_day, symbol, strategy, verdict, ref_price, stop_price,
                     reason, price_5d, return_5d_pct, r_5d, price_10d, return_10d_pct, r_10d,
                     price_20d, return_20d_pct, r_20d, avoided_loss, updated_at
