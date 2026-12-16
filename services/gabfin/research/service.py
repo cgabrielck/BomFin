@@ -28,7 +28,52 @@ class ResearchService:
         # budget cannot price it and the run is refused.
         self.budget_model = budget_model
 
-    async def run(self, snapshot_id: UUID, *, role: str | None = None):
+    @property
+    def default_model(self) -> str | None:
+        """The default served model name for this research service."""
+        if self.budget_model:
+            return self.budget_model
+        config = getattr(self.model, 'config', None)
+        candidate = getattr(config, 'model', None)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+        priced = tuple(getattr(self.budget, 'priced_models', ()) or ())
+        return priced[0] if priced else None
+
+    @property
+    def available_models(self) -> tuple[str, ...]:
+        """Allowlisted selectable models, with the default model first when priced."""
+        priced = tuple(getattr(self.budget, 'priced_models', ()) or ())
+        default = self.default_model
+        if priced:
+            if default and default in priced:
+                return (default, *(m for m in priced if m != default))
+            return priced
+        return (default,) if default else ()
+
+    def _reserve_bounds(self, role: str | None) -> tuple[int, int]:
+        """Derive per-turn reservation token bounds from the role card budgets."""
+        try:
+            from gabfin.research.roles import load_all_role_cards
+            cards = load_all_role_cards(self.roles_dir)
+        except Exception:
+            return 20_000, 4_000
+        if role is not None and role in cards:
+            budget = cards[role].budget
+            return budget.max_input_tokens, budget.max_output_tokens
+        selected = [cards[name].budget for name in ('discovery', 'technical', 'portfolio')
+                    if name in cards]
+        if not selected:
+            return 20_000, 4_000
+        return (max(b.max_input_tokens for b in selected),
+                max(b.max_output_tokens for b in selected))
+
+    async def run(self, snapshot_id: UUID, *, role: str | None = None,
+                  language: str | None = None, model: str | None = None):
+        if model is not None:
+            allowed = self.available_models
+            if not allowed or model not in allowed:
+                raise ValueError('Unknown research model')
         payload = self.store.get_snapshot(snapshot_id)
         payload['snapshot_id'] = str(payload['snapshot_id'])
         payload['as_of'] = payload['as_of'].isoformat()
@@ -36,8 +81,8 @@ class ResearchService:
         model_version = 'injected-model'
         if isinstance(self.model, OpenAICompatibleModel):
             # Provider identity matters; credentials must never enter the key.
-            model_version = json.dumps([self.model.config.base_url, self.model.config.model])
-        billing = self._billing_model(snapshot_id)
+            model_version = json.dumps([self.model.config.base_url, model or self.model.config.model])
+        billing = self._billing_model(snapshot_id, model_name=model, role=role)
         refusal = self._preflight(billing)
         if refusal is not None:
             return self._with_budget(refusal)
@@ -45,7 +90,9 @@ class ResearchService:
             model_version=model_version, tool_version=SnapshotTools.VERSION,
             tools=SnapshotTools(payload['context']).mapping(),
             snapshot_evidence={snapshot_id: self.store.evidence_ids(snapshot_id)},
-            audit_sink=self.store.append_check)
+            audit_sink=self.store.append_check,
+            output_language=language,
+            selected_model=model)
         try:
             if role == 'postmortem':
                 from gabfin.research.nodes import build_postmortem_graph
@@ -91,7 +138,8 @@ class ResearchService:
                 'gaps': {}, 'error': ';'.join(error.reasons),
                 'reasons': list(error.reasons)}
 
-    def _billing_model(self, snapshot_id: UUID):
+    def _billing_model(self, snapshot_id: UUID, *, model_name: str | None = None,
+                       role: str | None = None):
         """The model callable, wrapped so every turn is paid for.
 
         With no budget authority the model is used as it is. With one,
@@ -101,14 +149,17 @@ class ResearchService:
         if self.budget is None:
             return self.model
         from gabfin.research.budget import BudgetedModel
-        name = self.budget_model
+        name = model_name or self.budget_model
         if name is None:
             config = getattr(self.model, 'config', None)
             candidate = getattr(config, 'model', None)
             if isinstance(candidate, str) and candidate:
                 name = candidate
+        reserve_in, reserve_out = self._reserve_bounds(role)
         return BudgetedModel(self.model, self.budget, job_id=snapshot_id,
-                              model_name=name)
+                              model_name=name,
+                              reserve_input_tokens=reserve_in,
+                              reserve_output_tokens=reserve_out)
 
     def _with_budget(self, result: dict) -> dict:
         """Attach the budget's own report to a run's result.

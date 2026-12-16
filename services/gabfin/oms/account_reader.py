@@ -1,6 +1,6 @@
 """Paper account observations only; no order submission or execution mapping."""
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 from uuid import uuid4
 
@@ -37,7 +37,7 @@ class AlpacaAccountReader:
             raise ValueError('response_shape_invalid')
         return value
 
-    def capture_account(self, *, expected_account_id, max_capture_seconds=5):
+    def capture_account(self, *, expected_account_id, max_capture_seconds=15):
         try:
             started = self.clock()
             before = self._read('/v2/account')
@@ -45,8 +45,11 @@ class AlpacaAccountReader:
             orders = self._read('/v2/orders?status=open&limit=500&direction=asc', array=True)
             after = self._read('/v2/account')
             received = self.clock()
+            # During regular market hours, mark-to-market equity and buying_power tick
+            # continuously on open positions. Keep structural/cash invariants strict
+            # (id, currency, status, cash) without rejecting normal live price ticks.
             if (not expected_account_id or after['id'] != expected_account_id
-                    or any(before[k] != after[k] for k in ('id', 'currency', 'equity', 'buying_power', 'status'))
+                    or any(before.get(k) != after.get(k) for k in ('id', 'currency', 'status', 'cash'))
                     or after['currency'] != 'USD'
                     or not isinstance(started, datetime) or started.utcoffset() is None
                     or received.utcoffset() is None
@@ -60,7 +63,15 @@ class AlpacaAccountReader:
                 if not isinstance(symbol, str) or not symbol or row['side'] not in ('long', 'short') or quantity == 0:
                     raise ValueError('position_invalid')
                 quantity = abs(quantity) * (-1 if row['side'] == 'short' else 1)
-                observed.append(dict(symbol=symbol, quantity=str(quantity), market_value=str(value), mapping='unmapped'))
+                position = dict(symbol=symbol, quantity=str(quantity), market_value=str(value), mapping='unmapped')
+                for key in ('avg_entry_price', 'current_price', 'unrealized_pl'):
+                    try:
+                        amount = _number(row.get(key))
+                    except (ValueError, InvalidOperation):
+                        continue
+                    if key == 'unrealized_pl' or amount > 0:
+                        position[key] = str(amount)
+                observed.append(position)
             if len({row['symbol'] for row in observed}) != len(observed):
                 raise ValueError('duplicate_position')
             pending = []

@@ -117,7 +117,7 @@ class MassiveMarketAdapter:
     Option aggregates are deliberately unavailable until separately verified.
     """
 
-    def __init__(self, *, symbols, config, _connect=None, license_observation=None):
+    def __init__(self, *, symbols, config, _connect=None, license_observation=None, symbol_lookup=None):
         import re
         if not symbols or len(set(symbols.values())) != len(symbols):
             raise ValueError('Unique explicit Massive symbols required')
@@ -126,6 +126,7 @@ class MassiveMarketAdapter:
             raise ValueError('Invalid Massive instrument mapping')
         self._symbols = dict(symbols)
         self._reverse = {s: i for i, s in symbols.items()}
+        self._symbol_lookup = symbol_lookup
         self._config, self._connect = config, _connect
         self._license = license_observation
         self._limit = config.max_subscriptions
@@ -135,9 +136,11 @@ class MassiveMarketAdapter:
             self._limit = limit if limit is not None else 0
         self._requested = ()
         self._parameters = set()
-        self._queue = asyncio.Queue(maxsize=1000)
+        self._queue = asyncio.Queue(maxsize=16384)
         self._ended = asyncio.Event()
         self._task = None
+        self._session = None
+        self._exiting_session = False
         self._ready = None
         self._cleanup = None
         self._session_closed = True
@@ -201,6 +204,71 @@ class MassiveMarketAdapter:
             await self.close()
             raise
 
+    async def extend(self, added_keys) -> bool:
+        """Hot-subscribe additional keys on the open Massive WebSocket without reconnecting."""
+        if (
+            not added_keys
+            or not self.running
+            or self._closed
+            or self._exiting_session
+            or self._session is None
+            or not self._health.connected
+        ):
+            return False
+        import re
+        pattern = r'(?:[A-Z0-9]+(?:\.[A-Z0-9]+)*|O:[A-Z0-9]+[0-9]{6}[CP][0-9]{8})'
+        now = datetime.now(timezone.utc)
+        new_symbols: dict[UUID, str] = {}
+        new_params: set[str] = set()
+        existing_identities = {key.identity for key in self._requested}
+        new_keys: list[SubscriptionKey] = []
+        for key in added_keys:
+            if key.identity in existing_identities:
+                continue
+            if key.channel not in ('quote', 'trade') or key.timeframe is not None:
+                return False
+            symbol = self._symbols.get(key.instrument_id) or new_symbols.get(key.instrument_id)
+            if symbol is None and self._symbol_lookup is not None:
+                resolved = self._symbol_lookup(key.instrument_id)
+                if isinstance(resolved, str) and re.fullmatch(pattern, resolved):
+                    if resolved in self._reverse and self._reverse[resolved] != key.instrument_id:
+                        return False
+                    if resolved in new_symbols.values():
+                        return False
+                    symbol = resolved
+                    new_symbols[key.instrument_id] = symbol
+            if symbol is None:
+                return False
+            if self._license is not None:
+                product = 'options' if symbol.startswith('O:') else 'stocks'
+                if not self._license.product_realtime(product, now):
+                    return False
+            param = ('Q.' if key.channel == 'quote' else 'T.') + symbol
+            if param not in self._parameters:
+                new_params.add(param)
+            new_keys.append(key)
+        if not new_keys:
+            return True
+        if len(self._parameters | new_params) > self._limit:
+            return False
+        for iid, sym in new_symbols.items():
+            self._symbols[iid] = sym
+            self._reverse[sym] = iid
+        self._parameters.update(new_params)
+        try:
+            if new_params:
+                await self._session.subscribe(sorted(new_params))
+        except BaseException as exc:
+            for iid, sym in new_symbols.items():
+                self._symbols.pop(iid, None)
+                self._reverse.pop(sym, None)
+            self._parameters.difference_update(new_params)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            return False
+        self._requested = (*self._requested, *new_keys)
+        return True
+
     async def unsubscribe(self, keys):
         if any(k.identity not in {r.identity for r in self._requested} for k in keys):
             raise ValueError('Unknown subscription key')
@@ -210,8 +278,17 @@ class MassiveMarketAdapter:
     async def close(self):
         self._closed = True
         if self.running:
-            self._task.cancel()
-            await asyncio.gather(self._task, return_exceptions=True)
+            if self._exiting_session:
+                try:
+                    await asyncio.wait_for(asyncio.shield(self._task), 3.0)
+                except (TimeoutError, asyncio.TimeoutError, Exception):
+                    pass
+            if self.running:
+                self._task.cancel()
+                await asyncio.gather(self._task, return_exceptions=True)
+        if not self._session_closed and self._session is not None and hasattr(self._session, 'force_abort'):
+            if self._session.force_abort():
+                self._session_closed = True
         self._ended.set()
         self._health = self._health.model_copy(update={'connected': False})
         self._cleanup = FeedCleanup(schema_version='1.0', source=SOURCE,
@@ -260,10 +337,15 @@ class MassiveMarketAdapter:
         if channel == 'T':
             stamp = datetime.fromtimestamp(int(item['t']) / 1000, tz=timezone.utc)
             trade_id = str(item['i']) if item.get('i') is not None else None
+            raw_seq = item.get('q')
+            if raw_seq is None:
+                raw_seq = item.get('i') if item.get('i') is not None else item['t']
+            source_seq = str(raw_seq)
+            dedup_seq = f':{item["q"]}' if item.get('q') is not None else ''
             return TradeMarketEvent(schema_version='1.0', kind='trade', event_id=uuid4(),
                 instrument_id=identifier, event_at=stamp, received_at=received, available_at=received,
-                source=SOURCE, source_seq=str(item['t']),
-                dedup_key=f'{SOURCE}:{symbol}:T:{item["t"]}:{trade_id}:{item["p"]}:{item["s"]}',
+                source=SOURCE, source_seq=source_seq,
+                dedup_key=f'{SOURCE}:{symbol}:T:{item["t"]}:{trade_id}{dedup_seq}:{item["p"]}:{item["s"]}',
                 payload=TradeTick(schema_version='1.0', instrument_id=identifier,
                     price=Decimal(str(item['p'])), quantity=Decimal(str(item['s'])), trade_id=trade_id))
         return None
@@ -271,26 +353,65 @@ class MassiveMarketAdapter:
     async def _run(self):
         from gabfin.providers.massive.ws import MassiveWebSocket
         session = MassiveWebSocket(self._config, connect=self._connect)
+        self._session = session
+        self._exiting_session = False
+        entered = False
         try:
             async with session:
+                entered = True
                 self._session_closed = False
-                self._health = self._health.model_copy(update={'connection_started_at': datetime.now(timezone.utc)})
-                await session.subscribe(sorted(self._parameters))
-                self._health = self._health.model_copy(update={'connected': True,
-                    'heartbeat_at': datetime.now(timezone.utc)})
-                self._ready.set_result(True)
-                while True:
-                    for item in json.loads(await session.receive()):
-                        try:
-                            event = self._event(item, datetime.now(timezone.utc))
-                        except (KeyError, ValueError, TypeError, InvalidOperation, OverflowError):
-                            event = None
-                        if event is None:
-                            self._rejected += 1
-                            continue
-                        self._queue.put_nowait(event)
-                        self._accepted += 1
-                        self._health = self._health.model_copy(update={'heartbeat_at': datetime.now(timezone.utc)})
+                try:
+                    self._health = self._health.model_copy(update={'connection_started_at': datetime.now(timezone.utc)})
+                    await session.subscribe(sorted(self._parameters))
+                    self._health = self._health.model_copy(update={'connected': True,
+                        'heartbeat_at': datetime.now(timezone.utc)})
+                    self._ready.set_result(True)
+                    while True:
+                        raw_msg = json.loads(await session.receive())
+                        items = list(raw_msg) if isinstance(raw_msg, list) else [raw_msg]
+                        if hasattr(session, 'drain_pending'):
+                            for extra in session.drain_pending(64):
+                                extra_msg = json.loads(extra)
+                                if isinstance(extra_msg, list):
+                                    items.extend(extra_msg)
+                                else:
+                                    items.append(extra_msg)
+                        q_counts: dict[str, int] = {}
+                        last_valid_q_idx: dict[str, int] = {}
+                        for idx, item in enumerate(items):
+                            if not isinstance(item, dict) or item.get('ev') != 'Q':
+                                continue
+                            sym = item.get('sym')
+                            if sym not in self._reverse:
+                                continue
+                            q_counts[sym] = q_counts.get(sym, 0) + 1
+                            if item.get('bp') is not None or item.get('ap') is not None:
+                                last_valid_q_idx[sym] = idx
+                        received_now = datetime.now(timezone.utc)
+                        accepted_any = False
+                        for idx, item in enumerate(items):
+                            if (
+                                isinstance(item, dict)
+                                and item.get('ev') == 'Q'
+                                and q_counts.get(item.get('sym'), 0) > 1
+                                and (item.get('bp') is not None or item.get('ap') is not None)
+                                and idx < last_valid_q_idx.get(item.get('sym'), -1)
+                            ):
+                                continue
+                            try:
+                                event = self._event(item, received_now)
+                            except (KeyError, ValueError, TypeError, InvalidOperation, OverflowError):
+                                event = None
+                            if event is None:
+                                self._rejected += 1
+                                continue
+                            self._queue.put_nowait(event)
+                            self._accepted += 1
+                            accepted_any = True
+                        if accepted_any:
+                            self._health = self._health.model_copy(update={'heartbeat_at': received_now})
+                finally:
+                    self._exiting_session = True
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -298,7 +419,7 @@ class MassiveMarketAdapter:
             if not self._ready.done():
                 self._ready.set_exception(RuntimeError(self.failure))
         finally:
-            self._session_closed = session.closed
+            self._session_closed = session.closed if entered else True
             self._health = self._health.model_copy(update={'connected': False})
             self._ended.set()
 

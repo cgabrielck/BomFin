@@ -158,12 +158,12 @@ test('unknown symbols and provider failures never fall back to a demo stock', as
     return symbol === 'ZZZZ' ? route.fulfill({json:{results:[{symbol, status:'unknown',instrument_id:null}]}})
       : route.fulfill({status:503,json:{detail:'unavailable'}});
   });
-  await page.getByRole('searchbox', {name:'搜尋股票代號'}).fill('ZZZZ');
-  await page.getByRole('searchbox', {name:'搜尋股票代號'}).press('Enter');
+  await page.getByTestId('stock-tab-add-input').fill('ZZZZ');
+  await page.getByTestId('stock-tab-add-input').press('Enter');
   await expect(page.getByRole('heading', {name:'找不到股票 ZZZZ'})).toBeVisible();
   await expect(page.getByTestId('last-price')).toHaveCount(0);
-  await page.getByRole('searchbox', {name:'搜尋股票代號'}).fill('MSFT');
-  await page.getByRole('searchbox', {name:'搜尋股票代號'}).press('Enter');
+  await page.getByTestId('stock-tab-add-input').fill('MSFT');
+  await page.getByTestId('stock-tab-add-input').press('Enter');
   await expect(page.getByRole('heading', {name:'股票資料暫時無法取得'})).toBeVisible();
   await expect(page.getByTestId('last-price')).toHaveCount(0);
 });
@@ -543,10 +543,201 @@ test('changing the instrument clears the report that belonged to the old one', a
   await expect(page.getByTestId('research-report')).toBeVisible();
   // A different instrument must not keep showing the old conclusion.
   await page.getByTestId('nav-stock').click();
-  await page.getByRole('navigation', { name: '股票清單' })
-    .getByRole('button', { name: /^MSFT / }).click();
+  await page.getByTestId('stock-tab-MSFT').click();
   await expect(page.getByTestId('selected-symbol')).toHaveText('MSFT');
   await page.getByTestId('nav-research').click();
   await expect(page.getByTestId('research-instrument')).toContainText('MSFT');
   await expect(page.getByTestId('research-report')).toHaveCount(0);
+});
+
+test('chief trader brief hides internal veto codes, translates to EN, and research tab picks stocks directly', async ({
+  page,
+  market,
+}) => {
+  const ANT_ID = '33333333-3333-4333-8333-333333333333';
+  const planBJobZh = {
+    job_id: 'job-planb-ant',
+    status: 'completed',
+    snapshot_id: SNAPSHOT,
+    role: null,
+    instrument_id: ANT_ID,
+    model: 'gpt-6.2-sol',
+    created_at: '2026-12-11T03:46:50Z',
+    result: {
+      status: 'completed',
+      reports: {
+        technical: {
+          role: 'technical',
+          snapshot_id: SNAPSHOT,
+          verdict_summary: 'ANT 短線反彈尚未確認突破。',
+          findings: [{ text: '收盤高於 20 日均線', evidence_id: EVIDENCE }],
+          missing_data: [],
+        },
+      },
+      synthesis: {
+        role: 'synthesizer',
+        snapshot_id: SNAPSHOT,
+        execution_authority: 'none',
+        one_line_verdict: 'ANT 由 C 降為暫不布局：防禦市況不追高，跌破 110.48 失效。',
+        verdict_summary: '防禦市況下先等收盤放量確認。',
+        bias: 'neutral',
+        raw_technical_grade: 'C',
+        final_setup_grade: 'avoid',
+        action_stance: 'wait',
+        confidence: 0.72,
+        regime: 'defensive',
+        veto_flags: [
+          'market_breadth_defensive',
+          'vcp_unconfirmed',
+          'event_calendar_unverified',
+          'quote_session_unknown',
+        ],
+        bull_case: '收盤站上上升中的 20 日均線。',
+        bear_case: '量能未放大且大盤偏弱。',
+        invalidation: '日收低於 110.48 反彈失效。',
+        key_levels: [
+          {
+            kind: 'invalidation_stop',
+            price: '110.48',
+            rationale: '回檔低點支撐',
+            evidence_id: EVIDENCE,
+          },
+        ],
+      },
+      decision_packet: {
+        execution_authority: 'none',
+        veto_flags: ['market_breadth_defensive', 'vcp_unconfirmed'],
+      },
+    },
+    checks: [
+      {
+        role: 'synthesizer',
+        execution_result: 'success',
+        reasons: [],
+        model_version: 'gpt-6.2-sol',
+        checked_at: '2026-12-11T03:48:36Z',
+        snapshot_id: SNAPSHOT,
+      },
+    ],
+    snapshot: {
+      snapshot_id: SNAPSHOT,
+      as_of: '2026-12-11T03:46:50Z',
+      data_quality: ['indicator_history_truncated'],
+    },
+  };
+
+  const planBResultEn = {
+    status: 'completed',
+    reports: {
+      technical: {
+        role: 'technical',
+        snapshot_id: SNAPSHOT,
+        verdict_summary: 'ANT rebound has not confirmed a breakout yet.',
+        findings: [{ text: 'Close holds above 20-day EMA', evidence_id: EVIDENCE }],
+        missing_data: [],
+      },
+    },
+    synthesis: {
+      role: 'synthesizer',
+      snapshot_id: SNAPSHOT,
+      execution_authority: 'none',
+      one_line_verdict: 'ANT downgraded from C to Avoid: do not chase in a defensive market; invalidated below 110.48.',
+      verdict_summary: 'Wait for regular-session volume confirmation in a defensive market.',
+      bias: 'neutral',
+      raw_technical_grade: 'C',
+      final_setup_grade: 'avoid',
+      action_stance: 'wait',
+      confidence: 0.72,
+      regime: 'defensive',
+      veto_flags: ['market_breadth_defensive', 'vcp_unconfirmed'],
+      bull_case: 'Close remains above the rising 20-day EMA.',
+      bear_case: 'Volume is unconfirmed and market breadth is defensive.',
+      invalidation: 'Daily close below 110.48 invalidates the rebound.',
+      key_levels: [
+        {
+          kind: 'invalidation_stop',
+          price: '110.48',
+          rationale: 'Pullback low support',
+          evidence_id: EVIDENCE,
+        },
+      ],
+    },
+    decision_packet: {
+      execution_authority: 'none',
+      one_line_verdict: 'ANT downgraded from C to Avoid: do not chase in a defensive market; invalidated below 110.48.',
+      veto_flags: ['market_breadth_defensive', 'vcp_unconfirmed'],
+    },
+  };
+
+  await routeReads(page, {
+    status: {
+      configured: true,
+      reason: null,
+      translation_supported: true,
+      available_models: ['gpt-6.2-sol', 'gpt-6.1-sol'],
+      default_model: 'gpt-6.2-sol',
+    },
+    jobs: { jobs: [planBJobZh] },
+  });
+  let startedPayload: Record<string, unknown> | null = null;
+  await page.route('**/v1/universe/resolve', (route) => {
+    const req = route.request().postDataJSON() as { symbols: string };
+    const sym = String(req.symbols || '').trim().toUpperCase();
+    if (sym === 'ANT') {
+      return route.fulfill({
+        json: { results: [{ symbol: 'ANT', name: 'ANT Corp', status: 'resolved', instrument_id: ANT_ID }] },
+      });
+    }
+    return route.fulfill({
+      json: { results: [{ symbol: sym, name: sym, status: 'resolved', instrument_id: INSTRUMENT }] },
+    });
+  });
+  await page.route('**/v1/research/jobs', (route) => {
+    if (route.request().method() === 'POST') {
+      startedPayload = route.request().postDataJSON() as Record<string, unknown>;
+      return route.fulfill({ status: 202, json: { ...queuedJob('job-ant-new'), instrument_id: ANT_ID } });
+    }
+    return route.fulfill({ json: { jobs: [planBJobZh] } });
+  });
+  await page.route('**/v1/research/jobs/job-planb-ant', (route) =>
+    route.fulfill({ json: planBJobZh }),
+  );
+  await page.route('**/v1/research/jobs/job-planb-ant/translate', (route) =>
+    route.fulfill({
+      json: { job_id: 'job-planb-ant', target_lang: 'en', result: planBResultEn, cached: false },
+    }),
+  );
+
+  await paired(page, market);
+  // Go directly to Research tab with no stock pre-selected via hash, then pick ANT directly there.
+  await page.goto(market.origin + '/#research');
+  await expect(page.getByTestId('research-stock-picker')).toBeVisible();
+  await expect(page.getByTestId('research-start')).toBeDisabled();
+
+  // Select ANT directly via ticker input on Research tab.
+  await page.getByTestId('research-symbol-input').fill('ANT');
+  await page.getByTestId('research-symbol-apply').click();
+  await expect(page.getByTestId('research-instrument')).toContainText('ANT');
+  await expect(page.getByTestId('research-start')).toBeEnabled();
+
+  // Chief Trader Decision Brief shows localized regime & grade and NEVER exposes internal veto_flags codes.
+  const brief = page.getByTestId('research-decision-brief');
+  await expect(brief).toBeVisible();
+  await expect(brief).toContainText('防禦保守');
+  await expect(brief).not.toContainText('market_breadth_defensive');
+  await expect(brief).not.toContainText('vcp_unconfirmed');
+  await expect(brief).not.toContainText('event_calendar_unverified');
+  await expect(brief).not.toContainText('quote_session_unknown');
+  await expect(page.getByTestId('decision-brief-veto-flags')).toHaveCount(0);
+
+  // Switch to EN: Chief Trader brief translates cleanly to English with zero Chinese characters.
+  await page.getByTestId('lang-toggle').click();
+  await expect(page.getByTestId('decision-brief-headline')).toContainText('ANT downgraded from C to Avoid');
+  const briefTextEn = await brief.innerText();
+  expect(briefTextEn).not.toMatch(/[\u4e00-\u9fff]/);
+  expect(briefTextEn).not.toContain('market_breadth_defensive');
+
+  // Can launch research directly for ANT from the Research tab.
+  await page.getByTestId('research-start').click();
+  await expect.poll(() => startedPayload?.instrument_id).toBe(ANT_ID);
 });

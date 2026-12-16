@@ -12,8 +12,12 @@ MARKET_NAMES = frozenset(('MASSIVE_BASE_URL', 'MASSIVE_API_KEY', 'MASSIVE_WS_PAT
                           'MASSIVE_MAX_SUBSCRIPTIONS', 'MASSIVE_REST_QPM'))
 RESEARCH_NAMES = frozenset(('LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL',
                             'LLM_TIMEOUT_SECONDS', 'FRED_API_KEY',
-                            'LLM_BUDGET_CONFIG', 'LLM_BUDGET_LEDGER'))
-SUPPORTED = BROKER_NAMES | MARKET_NAMES | RESEARCH_NAMES
+                            'LLM_BUDGET_CONFIG', 'LLM_BUDGET_LEDGER',
+                            'FINNHUB_API_KEY', 'NEWS_CACHE_TTL_SECONDS',
+                            'NEWS_TRANSLATE_ENABLED', 'NEWS_TRANSLATE_DAILY_CAP',
+                            'NEWS_TRANSLATE_MODEL', 'CHAT_VISION_ENABLED'))
+TELEGRAM_NAMES = frozenset(('TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID', 'TELEGRAM_INTERACTIVE_ENABLED'))
+SUPPORTED = BROKER_NAMES | MARKET_NAMES | RESEARCH_NAMES | TELEGRAM_NAMES
 
 
 def _read_file(path):
@@ -72,8 +76,12 @@ class ServiceEnvironment:
     _values: Mapping[str, str] = field(repr=False)
 
     def for_component(self, component):
-        names = {'api': MARKET_NAMES | RESEARCH_NAMES, 'account': BROKER_NAMES,
-                 'executor': BROKER_NAMES | MARKET_NAMES}[component]
+        names = {
+            'api': MARKET_NAMES | RESEARCH_NAMES,
+            'account': BROKER_NAMES,
+            'executor': BROKER_NAMES | MARKET_NAMES,
+            'telegram': TELEGRAM_NAMES | MARKET_NAMES | RESEARCH_NAMES,
+        }[component]
         return {name: self._values[name] for name in names if name in self._values}
 
 

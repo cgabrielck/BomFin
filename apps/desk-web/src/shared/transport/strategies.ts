@@ -1,3 +1,5 @@
+import { tMsg } from '../i18n/I18nContext';
+
 /**
  * Authenticated strategy lab transport over `/v1/strategies/*`.
  *
@@ -232,6 +234,8 @@ export type Dec = string; // Decimal string; convert only at draw time via Numbe
 export type Num = Dec | null;
 export type Flag = boolean | null;
 export type Lens = 'jlaw_vcp' | 'qullamaggie' | 'donchian_atr' | 'rsi2_pullback' | 'none';
+export type SessionMode = '23h' | 'rth';
+export type VpWindow = 60 | 120;
 export type Timeframe =
   | '1day'
   | '1week'
@@ -247,6 +251,7 @@ export type Timeframe =
   | '60min'
   | '1hour'
   | '2hour'
+  | '3hour'
   | '4hour';
 export interface NoAuthority {
   execution_authority: 'none';
@@ -358,6 +363,7 @@ export type AnnotationSeriesKey =
   | 'ema21'
   | 'sma5'
   | 'sma50'
+  | 'sma150'
   | 'sma200'
   | 'rs_line'
   | 'rsi2'
@@ -371,6 +377,41 @@ export type AnnotationSeriesKey =
 export interface AnnotationLinePoint {
   time: Day;
   value: Num;
+}
+
+export interface RollingVolumeBucket {
+  price_low: Dec;
+  price_high: Dec;
+  volume: Dec;
+  volume_share: Dec;
+  smoothed_share?: Dec;
+  is_poc: boolean;
+  zone_type?: 'hvn' | 'lvn' | 'neutral';
+  window_days?: number;
+  bin_count?: number;
+}
+
+export interface IntradayCandle {
+  time: number;
+  day: Day;
+  et_date: Day;
+  et_time: string;
+  session_tag: 'rth' | 'pre' | 'post' | 'overnight';
+  open: Dec;
+  high: Dec;
+  low: Dec;
+  close: Dec;
+  volume: Dec;
+}
+
+export interface ChartEarningsInfo {
+  symbol: string;
+  configured: boolean;
+  next_date: string | null;
+  days_to_earnings: number | null;
+  earnings_risk_flag: boolean;
+  notice: string | null;
+  events?: unknown[];
 }
 
 export interface ChartOverlays {
@@ -390,6 +431,7 @@ export interface ChartOverlays {
     volume_share: Dec;
     is_poc: boolean;
   }[];
+  rolling_volume_profile?: RollingVolumeBucket[];
 }
 
 export interface HistoricalSetup {
@@ -411,32 +453,46 @@ export interface ChartAnnotationsResponse extends NoAuthority {
   price_scale: 'split_adjusted' | 'raw' | null;
   supported_for_timeframe: boolean;
   bars: SwingChartCandle[] | SwingWeeklyBar[];
+  intraday_candles?: IntradayCandle[];
+  session_mode?: SessionMode | null;
+  earnings?: ChartEarningsInfo | null;
   warnings: string[];
   active_structure: ChartActiveStructure | null;
   historical_setups: HistoricalSetup[];
   overlays: ChartOverlays | Record<string, never>;
 }
 
-export type TriageGrade = 1 | 2 | 3;
+export interface MarketBreadthIndexRow {
+  close: Num;
+  sma50: Num;
+  sma200: Num;
+  above_sma50: Flag;
+  above_sma200: Flag;
+  sma50_slope_positive: Flag;
+}
 
-export interface TriageItem {
+export interface MarketBreadthSectorRow {
   symbol: string;
-  grade: TriageGrade;
-  note: string | null;
+  above_sma50: Flag;
+  above_sma200: Flag;
+  available: boolean;
 }
 
-export interface GetTriageResponse extends NoAuthority {
-  items: TriageItem[];
-}
-
-export interface SetTriageRequest {
-  symbol: string;
-  grade: TriageGrade | null;
-  note?: string | null;
-}
-
-export interface SetTriageResponse extends NoAuthority {
-  item: TriageItem | null;
+export interface MarketBreadthResponse extends NoAuthority {
+  cutoff_day: Day;
+  track_a: Record<string, MarketBreadthIndexRow>;
+  track_b: {
+    sectors: MarketBreadthSectorRow[];
+    sector_pct_above_sma50: Num;
+    sector_pct_above_sma200: Num;
+    reference_symbols: string[];
+    reference_pct_above_sma50: Num;
+  };
+  regime: 'risk_on' | 'selective' | 'defensive' | 'cash_preservation' | string;
+  exposure_cap: number;
+  degraded: boolean;
+  missing_symbols: string[];
+  coverage_ratio: Dec;
 }
 
 export interface PineScriptResponse extends NoAuthority {
@@ -451,6 +507,8 @@ export interface ChartAnnotationsQuery {
   timeframe?: Timeframe;
   limit?: number;
   cutoff?: Day | null;
+  session_mode?: SessionMode;
+  vp_window?: VpWindow;
 }
 
 export class StrategyRequestError extends Error {
@@ -499,33 +557,54 @@ async function readDetail(response: Response): Promise<string | null> {
 async function readJson<T>(response: Response): Promise<T> {
   const text = await response.text();
   if (text.length > MAX_BODY_BYTES) {
-    throw new StrategyRequestError('策略回應資料過大', 503);
+    throw new StrategyRequestError(tMsg('策略回應資料過大', 'Strategy response payload too large'), 503);
   }
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new StrategyRequestError('策略回應格式無法解析', 503);
+    throw new StrategyRequestError(tMsg('策略回應格式無法解析', 'Unable to parse strategy response'), 503);
   }
 }
 
 async function ensureOk(response: Response): Promise<void> {
   if (response.ok) return;
   if (response.status === 401) {
-    throw new StrategyRequestError('登入狀態已失效或未授權，請重新配對登入。', 401);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('gabfin-session-expired'));
+    }
+    throw new StrategyRequestError(
+      tMsg('登入狀態已失效或未授權，請重新配對登入。', 'Session expired or unauthorized; please pair and sign in again.'),
+      401,
+    );
   }
   if (response.status === 403) {
-    throw new StrategyRequestError('目前身分或 CSRF 憑證無權執行此操作。', 403);
+    throw new StrategyRequestError(
+      tMsg('目前身分或 CSRF 憑證無權執行此操作。', 'Current identity or CSRF token lacks permission for this action.'),
+      403,
+    );
   }
   if (response.status === 404) {
-    throw new StrategyRequestError((await readDetail(response)) ?? '找不到對應的策略或日線資料。', 404);
+    throw new StrategyRequestError(
+      (await readDetail(response)) ?? tMsg('找不到對應的策略或日線資料。', 'Matching strategy or daily tape data was not found.'),
+      404,
+    );
   }
   if (response.status === 400 || response.status === 422) {
-    throw new StrategyRequestError((await readDetail(response)) ?? '請求參數格式不正確。', response.status);
+    throw new StrategyRequestError(
+      (await readDetail(response)) ?? tMsg('請求參數格式不正確。', 'Invalid request parameters.'),
+      response.status,
+    );
   }
   if (response.status === 503) {
-    throw new StrategyRequestError((await readDetail(response)) ?? '策略實驗室資料或服務暫時不可用。', 503);
+    throw new StrategyRequestError(
+      (await readDetail(response)) ?? tMsg('策略實驗室資料或服務暫時不可用。', 'Strategy Lab data or service is temporarily unavailable.'),
+      503,
+    );
   }
-  throw new StrategyRequestError(`策略服務回報錯誤 (${response.status})`, response.status);
+  throw new StrategyRequestError(
+    tMsg(`策略服務回報錯誤 (${response.status})`, `Strategy service returned an error (${response.status})`),
+    response.status,
+  );
 }
 
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -561,7 +640,10 @@ export async function saveStrategyPreferences(
   signal?: AbortSignal,
 ): Promise<StrategyPreferencesView> {
   if (!navigator.onLine || document.visibilityState === 'hidden') {
-    throw new StrategyRequestError('離線或背景頁面不可儲存偏好；請重新連線後再試。', 0);
+    throw new StrategyRequestError(
+      tMsg('離線或背景頁面不可儲存偏好；請重新連線後再試。', 'Offline or background tab; reconnect and try saving preferences again.'),
+      0,
+    );
   }
   const token = csrfToken ?? readStrategyCsrfToken();
   const response = await fetch('/v1/strategies/preferences', {
@@ -658,46 +740,31 @@ export async function fetchChartAnnotations(
   if (options.cutoff) {
     query.set('cutoff', options.cutoff);
   }
+  if (options.session_mode) {
+    query.set('session_mode', options.session_mode);
+  }
+  if (options.vp_window !== undefined) {
+    query.set('vp_window', String(options.vp_window));
+  }
   return getJson<ChartAnnotationsResponse>(
     `/v1/strategies/chart-annotations?${query.toString()}`,
     signal,
   );
 }
 
-export async function fetchStrategyTriage(
+export async function fetchMarketBreadth(
+  cutoff?: Day | null,
   signal?: AbortSignal,
-): Promise<GetTriageResponse> {
-  return getJson<GetTriageResponse>('/v1/strategies/triage', signal);
-}
-
-export async function saveStrategyTriage(
-  payload: SetTriageRequest,
-  signal?: AbortSignal,
-  csrfToken?: string,
-): Promise<SetTriageResponse> {
-  if (!navigator.onLine || document.visibilityState === 'hidden') {
-    throw new StrategyRequestError('離線或背景頁面不可儲存分級標記；請重新連線後再試。', 0);
+): Promise<MarketBreadthResponse> {
+  const query = new URLSearchParams();
+  if (cutoff) {
+    query.set('cutoff', cutoff);
   }
-  const token = csrfToken ?? readStrategyCsrfToken();
-  const body: SetTriageRequest = {
-    symbol: payload.symbol.trim().toUpperCase(),
-    grade: payload.grade,
-    ...(payload.note !== undefined ? { note: payload.note } : {}),
-  };
-  const response = await fetch('/v1/strategies/triage', {
-    method: 'POST',
-    credentials: 'same-origin',
-    cache: 'no-store',
+  const search = query.toString();
+  return getJson<MarketBreadthResponse>(
+    search ? `/v1/strategies/breadth?${search}` : '/v1/strategies/breadth',
     signal,
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'X-CSRF-Token': token,
-    },
-    body: JSON.stringify(body),
-  });
-  await ensureOk(response);
-  return readJson<SetTriageResponse>(response);
+  );
 }
 
 export async function fetchPineScript(

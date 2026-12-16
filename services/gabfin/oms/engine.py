@@ -290,17 +290,31 @@ class OMSEngine:
             self._lease(db,allow_closed=True)
             return positions_in(db,self.account_id)
 
-    def reserve_exit(self,entry_id,*,quantity,limit_price,session,request_id,ttl=timedelta(seconds=10)):
+    def reserve_exit(self,entry_id,*,quantity,limit_price=None,session,request_id,ttl=timedelta(seconds=10),order_type='limit'):
         from gabfin.oms.book import closed_quantity
         from uuid import UUID
-        quantity,limit_price=Decimal(quantity),Decimal(limit_price)
+        quantity=Decimal(quantity)
+        if order_type not in ('limit', 'market'):
+            raise OMSRejected('exit_order_type')
+        if order_type == 'market' and session != 'regular':
+            raise OMSRejected('market_exit_requires_regular_session')
         if not quantity.is_finite() or quantity<=0 or quantity!=quantity.to_integral_value():
             raise OMSRejected('exit_quantity')
-        if not limit_price.is_finite() or limit_price<=0 or ttl<=timedelta(0):
+        if order_type == 'limit':
+            if limit_price is None:
+                raise OMSRejected('exit_price_or_ttl')
+            limit_price=Decimal(limit_price)
+            if not limit_price.is_finite() or limit_price<=0:
+                raise OMSRejected('exit_price_or_ttl')
+        else:
+            limit_price=None
+        if ttl<=timedelta(0):
             raise OMSRejected('exit_price_or_ttl')
         request_id=UUID(str(request_id))
         now=self._now()
-        binding=sha256(encode(dict(entry=str(entry_id),qty=str(quantity),price=str(limit_price),session=session)).encode()).hexdigest()
+        binding=sha256(encode(dict(entry=str(entry_id),qty=str(quantity),
+            price=str(limit_price) if limit_price is not None else 'market',
+            order_type=order_type,session=session)).encode()).hexdigest()
         with self.store.transaction() as db:
             self._lease(db,allow_closed=True)
             previous=db.execute('SELECT order_id FROM oms_exits WHERE request_id=?',(str(request_id),)).fetchone()
@@ -322,7 +336,7 @@ class OMSEngine:
             key=uuid4()
             command=OrderCommand(schema_version='1.0',client_order_id=key,intent_id=request_id,
                 instrument=entry.instrument,side='sell' if entry.side=='long' else 'buy',qty=quantity,
-                type='limit',limit_price=limit_price,tif='day',session=session,risk_decision_id=entry.decision_id)
+                type=order_type,limit_price=limit_price,tif='day',session=session,risk_decision_id=entry.decision_id)
             # Side records actual signed fills, allowing account-wide reconciliation.
             db.execute('''INSERT INTO oms_orders
                 (id,intent_id,decision_id,account_id,session_id,status,quantity,gross_reserved,risk_reserved,

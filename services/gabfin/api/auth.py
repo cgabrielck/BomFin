@@ -70,7 +70,28 @@ def create_app(store,*,allowed_origin):
         response.set_cookie('__Host-gabfin_csrf',csrf,httponly=False,secure=True,samesite='strict',path='/',max_age=store.session_seconds)
         return response
     @app.get('/session')
-    def session(request:Request):return guard(request).model_dump(mode='json')
+    def session(request:Request):
+        principal=guard(request)
+        payload=principal.model_dump(mode='json')
+        token=request.cookies.get('gabfin_session')
+        try:
+            renewed,_=store.renew(token) if hasattr(store,'renew') else (False,0.0)
+        except PermissionError:
+            raise HTTPException(401,'Unauthorized') from None
+        if not renewed:
+            return payload
+        from fastapi.responses import JSONResponse
+        response=JSONResponse(payload)
+        response.set_cookie('gabfin_session',token,httponly=True,secure=True,samesite='strict',max_age=store.session_seconds)
+        raw_csrf=request.cookies.get('__Host-gabfin_csrf')
+        if raw_csrf:
+            try:
+                store.check_csrf(token,raw_csrf)
+            except PermissionError:
+                pass
+            else:
+                response.set_cookie('__Host-gabfin_csrf',raw_csrf,httponly=False,secure=True,samesite='strict',path='/',max_age=store.session_seconds)
+        return response
     @app.post('/logout')
     def logout(request:Request):
         guard(request,True);store.revoke(request.cookies['gabfin_session'])

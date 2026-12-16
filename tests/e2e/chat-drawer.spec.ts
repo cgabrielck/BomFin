@@ -229,3 +229,49 @@ test('a turn that started no research shows no started job', async ({
   // Nothing is claimed that the server did not start.
   await expect(page.getByTestId('chat-started-jobs')).toHaveCount(0);
 });
+
+test('pinned assistant stays open across menu tabs and workspace collapse until Close is clicked', async ({
+  page,
+  market,
+}) => {
+  await page.route('**/v1/chat', async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        json: { configured: true, reason: null, mode: 'model', tools: [] },
+      });
+    }
+    return route.fulfill({
+      json: {
+        answer: '助手已釘選保持開啟。',
+        mode: 'model',
+        ok: true,
+        reason: null,
+        tools: [],
+        reports: [],
+        report: null,
+        data: { started_jobs: [] },
+      },
+    });
+  });
+
+  await login(page, market);
+  await page.getByTestId('nav-chat').click();
+  const drawer = page.getByTestId('chat-drawer');
+  await expect(drawer).toBeVisible();
+
+  await page.getByLabel('聊天訊息', { exact: true }).fill('測試釘選');
+  await page.getByRole('button', { name: '送出問題', exact: true }).click();
+  await expect(page.locator('.chat-answer')).toContainText('助手已釘選保持開啟');
+
+  await page.getByRole('button', { name: '帳戶與委託', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '帳戶與委託', exact: true })).toBeVisible();
+  await expect(drawer).toBeVisible();
+  await expect(page.locator('.chat-answer')).toContainText('助手已釘選保持開啟');
+
+  await page.getByTestId('workspace-accordion-toggle').click();
+  await expect(page.getByTestId('workspace-nav-items')).toBeHidden();
+  await expect(drawer).toBeVisible();
+
+  await page.getByRole('button', { name: '關閉聊天', exact: true }).click();
+  await expect(drawer).toHaveCount(0);
+});

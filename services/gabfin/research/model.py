@@ -32,6 +32,7 @@ from gabfin.research.nodes import ModelReply, ModelRequest, ToolDenied
 REASONS = frozenset({
     'config_invalid',
     'request_failed',
+    'request_timeout',
     'http_error',
     'redirect_blocked',
     'invalid_response',
@@ -70,6 +71,7 @@ ROLE_TOOLS: Mapping[str, tuple[str, ...]] = {
     'technical': ('read_bars', 'compute_indicators', 'read_quote_snapshot'),
     'portfolio': ('read_account', 'read_risk_limits'),
     'postmortem': ('read_outcomes', 'read_wiki'),
+    'synthesizer': ('read_quote_snapshot',),
 }
 
 # The provider may only ask for an empty argument object. Tool inputs are
@@ -117,7 +119,7 @@ class ModelConfig(BaseModel):
     base_url: str = Field(repr=False, exclude=True)
     api_key: SecretStr
     model: str
-    timeout_seconds: float = Field(default=60.0, gt=0, le=3600)
+    timeout_seconds: float = Field(default=180.0, gt=0, le=3600)
 
     @field_validator('base_url')
     @classmethod
@@ -172,8 +174,96 @@ def load_model_config() -> ModelConfig:
     return ModelConfig.model_validate(values)
 
 
+def _assemble_sse_lines(lines) -> bytes:
+    """Reassemble an OpenAI SSE chat-completion stream into a standard JSON response body."""
+    content_parts: list[str] = []
+    tool_calls_by_idx: dict[int, dict[str, Any]] = {}
+    served_model: str | None = None
+    usage: dict[str, Any] | None = None
+
+    for raw_line in lines:
+        text = (
+            raw_line.decode('utf-8', 'replace')
+            if isinstance(raw_line, (bytes, bytearray))
+            else str(raw_line)
+        ).strip()
+        if not text or text.startswith(':') or not text.startswith('data:'):
+            continue
+        payload = text[5:].strip()
+        if payload == '[DONE]':
+            break
+        try:
+            chunk = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        if isinstance(chunk.get('model'), str) and chunk['model'].strip():
+            served_model = chunk['model'].strip()
+        if isinstance(chunk.get('usage'), dict):
+            usage = chunk['usage']
+        choices = chunk.get('choices')
+        if not isinstance(choices, list) or not choices:
+            continue
+        first = choices[0]
+        if not isinstance(first, dict):
+            continue
+        delta = first.get('delta')
+        if not isinstance(delta, dict):
+            continue
+        piece = delta.get('content')
+        if isinstance(piece, str):
+            content_parts.append(piece)
+        delta_tools = delta.get('tool_calls')
+        if isinstance(delta_tools, list):
+            for entry in delta_tools:
+                if not isinstance(entry, dict):
+                    continue
+                idx = entry.get('index')
+                if type(idx) is not int:
+                    idx = len(tool_calls_by_idx)
+                slot = tool_calls_by_idx.setdefault(
+                    idx,
+                    {'id': '', 'type': 'function', 'function': {'name': '', 'arguments': ''}},
+                )
+                if isinstance(entry.get('id'), str) and entry['id']:
+                    slot['id'] = entry['id']
+                fn = entry.get('function')
+                if isinstance(fn, dict):
+                    if isinstance(fn.get('name'), str) and fn['name']:
+                        slot['function']['name'] += fn['name']
+                    if isinstance(fn.get('arguments'), str):
+                        slot['function']['arguments'] += fn['arguments']
+
+    message: dict[str, Any] = {
+        'role': 'assistant',
+        'content': ''.join(content_parts) if content_parts else None,
+    }
+    if tool_calls_by_idx:
+        message['tool_calls'] = [
+            tool_calls_by_idx[i] for i in sorted(tool_calls_by_idx)
+        ]
+    assembled: dict[str, Any] = {
+        'choices': [{'index': 0, 'message': message}],
+    }
+    if served_model:
+        assembled['model'] = served_model
+    if usage is not None:
+        assembled['usage'] = usage
+    return json.dumps(assembled, ensure_ascii=False).encode('utf-8')
+
+
+def _is_timeout_error(exc: BaseException) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    reason = getattr(exc, 'reason', None)
+    if isinstance(reason, TimeoutError):
+        return True
+    return 'timed out' in str(exc).lower()
+
+
 def _default_transport(request: ModelHttpRequest) -> ModelHttpResponse:
-    """Standard-library HTTPS call that never follows a redirect."""
+    """Standard-library HTTPS call that never follows a redirect and supports SSE streaming."""
 
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -185,7 +275,13 @@ def _default_transport(request: ModelHttpRequest) -> ModelHttpResponse:
     opener = urllib.request.build_opener(NoRedirect())
     try:
         with opener.open(req, timeout=request.timeout) as handle:
-            return ModelHttpResponse(handle.status, handle.read())
+            content_type = (handle.headers.get('Content-Type') or '').lower()
+            if 'text/event-stream' in content_type:
+                return ModelHttpResponse(handle.status, _assemble_sse_lines(handle))
+            raw = handle.read()
+            if raw.lstrip().startswith(b'data:'):
+                return ModelHttpResponse(handle.status, _assemble_sse_lines(raw.splitlines()))
+            return ModelHttpResponse(handle.status, raw)
     except urllib.error.HTTPError as error:
         return ModelHttpResponse(error.code, error.read())
 
@@ -197,9 +293,14 @@ class OpenAICompatibleModel:
     callable is synchronous and runs inside `asyncio.to_thread`.
     """
 
-    def __init__(self, config: ModelConfig, *, transport: Transport | None = None):
+    def __init__(self, config: ModelConfig, *, transport: Transport | None = None,
+                 stream: bool | None = None):
         self._config = config
         self._transport = transport or _default_transport
+        # Enable SSE streaming by default on real network transport to avoid
+        # 60s non-streaming proxy idle disconnects, while keeping fake test
+        # transports non-streaming unless opted in.
+        self._stream = (transport is None) if stream is None else bool(stream)
 
     @property
     def config(self) -> ModelConfig:
@@ -213,7 +314,8 @@ class OpenAICompatibleModel:
 
     async def call_with_tools(self, request: ModelRequest,
                               dispatch: Callable[[str, dict], Awaitable[Any]],
-                              tool_names: tuple[str, ...]) -> ModelReply:
+                              tool_names: tuple[str, ...], *,
+                              tool_schemas: Mapping[str, Mapping[str, Any]] | None = None) -> ModelReply:
         """Run one turn offering exactly `tool_names` to the provider.
 
         The research roles use `ROLE_TOOLS`; the chat surface has its own
@@ -222,9 +324,17 @@ class OpenAICompatibleModel:
         callback, and that callback remains the permission boundary: this
         method decides only what the provider is told it may ask for.
         """
+        images = getattr(request, 'images', ()) or ()
+        user_content: str | list[dict[str, Any]] = request.user
+        if images:
+            user_content = [
+                {'type': 'text', 'text': request.user},
+                *({'type': 'image_url', 'image_url': {'url': url, 'detail': 'auto'}}
+                  for url in images),
+            ]
         messages: list[dict[str, Any]] = [
             {'role': 'system', 'content': request.system},
-            {'role': 'user', 'content': request.user},
+            {'role': 'user', 'content': user_content},
         ]
         total_input = 0
         total_output = 0
@@ -232,10 +342,15 @@ class OpenAICompatibleModel:
         if remaining <= 0:
             raise ModelProviderError('budget_exhausted')
 
+        model_override = getattr(request, 'model', None)
+        reasoning_effort = getattr(request, 'reasoning_effort', None)
         for _ in range(MAX_TOOL_ROUNDS):
             if total_input >= request.max_input_tokens:
                 raise ModelProviderError('budget_exhausted')
-            payload = self._build_payload(messages, tool_names, remaining)
+            payload = self._build_payload(messages, tool_names, remaining,
+                                          model_override=model_override,
+                                          tool_schemas=tool_schemas,
+                                          reasoning_effort=reasoning_effort)
             response = await self._post(payload)
             choice, usage, version = self._parse_response(response)
             total_input += usage[0]
@@ -256,37 +371,65 @@ class OpenAICompatibleModel:
     # ---------------------------------------------------------------- payload
 
     def _build_payload(self, messages: list[dict[str, Any]], tool_names: tuple[str, ...],
-                       remaining: int) -> dict[str, Any]:
+                       remaining: int, *, model_override: str | None = None,
+                       tool_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+                       reasoning_effort: str | None = None) -> dict[str, Any]:
+        target_model = model_override or self._config.model
         payload: dict[str, Any] = {
-            'model': self._config.model,
+            'model': target_model,
             'messages': messages,
             'max_tokens': remaining,
             'temperature': 0,
         }
+        if reasoning_effort in ('low', 'medium', 'high') and 'sol' in target_model.lower():
+            payload['reasoning_effort'] = reasoning_effort
+        if self._stream:
+            payload['response_format'] = {'type': 'json_object'}
+            payload['stream'] = True
+            payload['stream_options'] = {'include_usage': True}
         if tool_names:
-            payload['tools'] = [
-                {'type': 'function',
-                 'function': {'name': name, 'description': f'Application read-only tool {name}.',
-                              'parameters': dict(TOOL_PARAMETERS)}}
-                for name in tool_names
-            ]
+            tools = []
+            for name in tool_names:
+                spec = tool_schemas.get(name) if isinstance(tool_schemas, Mapping) else None
+                description = (
+                    spec.get('description')
+                    if isinstance(spec, Mapping) and isinstance(spec.get('description'), str) and spec.get('description')
+                    else f'Application read-only tool {name}.'
+                )
+                parameters = (
+                    dict(spec['parameters'])
+                    if isinstance(spec, Mapping) and isinstance(spec.get('parameters'), Mapping)
+                    else dict(TOOL_PARAMETERS)
+                )
+                tools.append({
+                    'type': 'function',
+                    'function': {
+                        'name': name,
+                        'description': description,
+                        'parameters': parameters,
+                    },
+                })
+            payload['tools'] = tools
         return payload
 
     # ------------------------------------------------------------------- http
 
     async def _post(self, payload: Mapping[str, Any]) -> ModelHttpResponse:
         body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        accept = 'text/event-stream, application/json' if self._stream else 'application/json'
         request = ModelHttpRequest(
             url=self._config.chat_completions_url,
             headers={'Authorization': f'Bearer {self._config.api_key.get_secret_value()}',
                      'Content-Type': 'application/json',
-                     'Accept': 'application/json'},
+                     'Accept': accept},
             body=body,
             timeout=self._config.timeout_seconds,
         )
         try:
             response = await asyncio.to_thread(self._transport, request)
-        except Exception:
+        except Exception as exc:
+            if _is_timeout_error(exc):
+                raise ModelProviderError('request_timeout') from None
             raise ModelProviderError('request_failed') from None
         if not isinstance(response, ModelHttpResponse):
             raise ModelProviderError('invalid_response')

@@ -7,7 +7,7 @@ test('shell remains usable while account request is pending', async ({ page }) =
   await page.goto('/');
   await expect(page.getByRole('heading', { name: '市場總覽' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'AAPL ↗', exact: true })).toBeVisible();
-  await expect(page.getByRole('searchbox', { name: '搜尋示範股票' })).toBeEditable();
+  await expect(page.getByTestId('stock-tab-add-input')).toBeEditable();
   await accountRequested;
   await expect(page.getByText('帳戶摘要載入中', { exact: true })).toBeVisible();
 });
@@ -32,7 +32,7 @@ test('late AAPL response never replaces selected MSFT', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'AAPL ↗', exact: true }).click();
   await requestStarted;
-  await page.getByRole('button', { name: /^MSFT Microsoft/ }).click();
+  await page.getByTestId('stock-tab-MSFT').click();
   await expect(page.getByTestId('selected-symbol')).toHaveText('MSFT');
   await expect(page.getByTestId('last-price')).toHaveText('420.00');
   release();

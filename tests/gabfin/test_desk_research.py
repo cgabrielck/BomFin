@@ -203,3 +203,135 @@ def test_desk_capture_refuses_an_unregistered_instrument(tmp_path):
     capture = desk.build_capture(desk.read_instrument(None), tmp_path / 'research.sqlite', None)
     with pytest.raises((KeyError, ValueError)):
         capture(UUID('22222222-2222-4222-8222-222222222222'))
+
+
+def test_research_account_preserves_cash_buying_power_and_positions():
+    desk = launcher()
+
+    class Bridge:
+        def snapshot(self, owner):
+            return {'broker_observation': {'quality': 'fresh', 'observation': {
+                'capture_id': 'capture-2', 'source': 'alpaca_paper_readonly',
+                'as_of': '2026-12-04T12:00:00Z', 'received_at': '2026-12-04T12:00:01Z',
+                'complete': True,
+                'account': {'equity': '1000', 'cash': '450', 'buying_power': '900'},
+                'positions': [{'symbol': 'AAPL', 'quantity': '2', 'market_value': '550', 'mapping': 'unmapped'}],
+                'max_weight': '0.55',
+            }}}
+
+    result = desk.research_account(Bridge(), 'owner')()
+    assert result['equity'] == '1000'
+    assert result['cash'] == '450'
+    assert result['buying_power'] == '900'
+    assert result['quality'] == 'fresh'
+    assert result['position_count'] == 1
+    assert result['positions'][0]['symbol'] == 'AAPL'
+
+
+def test_multi_fred_observations_merges_series_and_survives_single_failure():
+    from datetime import datetime, timezone
+
+    desk = launcher()
+
+    class PartialFred:
+        def observations(self, series_id):
+            if series_id == 'BROKEN':
+                raise RuntimeError('series unavailable')
+            return [{
+                'date': '2025-10-01',
+                'realtime_start': '2025-10-02',
+                'value': '4.5' if series_id == 'FEDFUNDS' else '4.1',
+                'units': 'Percent',
+                'frequency': 'Monthly',
+            }]
+
+    rows = desk.multi_fred_observations(PartialFred(), ('FEDFUNDS', 'BROKEN', 'DGS10'))(
+        datetime(2025, 11, 1, tzinfo=timezone.utc)
+    )
+    assert [row['series_id'] for row in rows] == ['DGS10', 'FEDFUNDS']
+
+
+def test_build_news_degrades_cleanly_on_storage_error(tmp_path):
+    desk = launcher()
+    blocker = tmp_path / 'file-not-dir'
+    blocker.write_text('x', encoding='utf-8')
+    assert desk.build_news(blocker) is None
+
+
+def test_build_research_forwards_enrichment_sources_to_directory_capture(tmp_path):
+    from datetime import datetime, timezone
+    from gabfin.universe.directory import InstrumentDirectory
+
+    desk = launcher()
+    directory = InstrumentDirectory(tmp_path / 'dir.sqlite', lookup=lambda _s: None)
+    directory.seed('AAPL', ID)
+    spy_tape = tmp_path / 'spy-tape'
+    playbooks = object()
+    breadth = lambda cutoff: {'cutoff_day': '2026-11-26', 'exposure_cap': 50}
+
+    class FakeNews:
+        def company_news(self, symbol):
+            return {'articles': []}
+
+        def earnings(self, symbol):
+            return {'configured': True}
+
+    news_service = FakeNews()
+    research = desk.build_research(
+        desk.read_instrument(None),
+        tmp_path,
+        None,
+        directory=directory,
+        playbooks=playbooks,
+        news_service=news_service,
+        breadth=breadth,
+        spy_tape_root=spy_tape,
+    )
+    capture = research['jobs'].capture
+    assert capture.playbooks is playbooks
+    assert capture.news == news_service.company_news
+    assert capture.earnings == news_service.earnings
+    assert capture.breadth is breadth
+    assert capture.spy_tape_root == spy_tape
+
+
+def test_research_breadth_source_reads_causal_local_tape_and_degrades_when_empty(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from gabfin.storage.manifest import write_manifest
+    from gabfin.storage.tape import build_manifest, manifest_path, new_series, write_partitions
+
+    desk = launcher()
+    assert desk.research_breadth_source(()) is None
+    as_of = datetime(2026, 11, 27, 2, 0, tzinfo=timezone.utc)
+    assert desk.research_breadth_source((tmp_path / 'missing',))(as_of) is None
+
+    tape = tmp_path / 'tape'
+    now = as_of + timedelta(days=2)
+    series = new_series('SPY', {'count': 1, 'unit': 'trading_day'}, source='massive',
+                        venue_coverage='unknown', adjustment='adjusted', retention='rolling_2y')
+    rows = [
+        {'event_at': datetime(2026, 11, 25, 21, 0, tzinfo=timezone.utc),
+         'open': 500, 'high': 505, 'low': 499, 'close': 504, 'volume': 1000},
+        {'event_at': datetime(2026, 11, 27, 21, 0, tzinfo=timezone.utc),
+         'open': 600, 'high': 605, 'low': 599, 'close': 604, 'volume': 1000},
+    ]
+    written = write_partitions(tape, series, rows, now=now)
+    write_manifest(manifest_path(tape, written.series), build_manifest(written.series, written.partitions, written_at=now))
+
+    reader = desk.research_breadth_source((tape,))
+    breadth = reader(as_of)
+    assert breadth is not None
+    assert breadth['cutoff_day'] == '2026-11-25'
+    assert Decimal(breadth['track_a']['SPY']['close']) == Decimal('504')
+    assert breadth['degraded'] is True
+    assert breadth['execution_authority'] == 'none'
+
+
+def test_build_news_offline_returns_none_without_creating_cache(tmp_path, monkeypatch):
+    desk = launcher()
+    monkeypatch.setenv('FINNHUB_API_KEY', 'fixture-key')
+    assert desk.build_news(tmp_path, offline=True) is None
+    assert not (tmp_path / 'news-cache.sqlite').exists()
+    source = (ROOT / 'scripts' / 'desk-server.py').read_text(encoding='utf-8')
+    assert 'offline=args.offline' in source

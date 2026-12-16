@@ -121,3 +121,19 @@ def test_doctor_missing_directory_is_read_only_and_no_secrets(tmp_path):
     data=json.loads(result.stdout)
     assert data['state']=='unavailable' and data['entry_allowed'] is False
     assert 'Traceback' not in result.stderr
+
+
+def test_budget_authority_read_only_probe_reflects_funded_and_exhausted_caps(tmp_path):
+    from types import SimpleNamespace
+    from gabfin.ops.health import dependency_probes
+
+    now = datetime(2026, 12, 9, 3, 15, tzinfo=timezone.utc)
+    jobs = SimpleNamespace(configured=True, deadline_seconds=60, health_records=lambda: [])
+    funded = SimpleNamespace(policy=None, calendar=None, budget=lambda: True)
+    exhausted = SimpleNamespace(policy=None, calendar=None, budget=lambda: False)
+    unconfigured = SimpleNamespace(policy=None, calendar=None, budget=lambda: None)
+
+    assert dependency_probes(None, jobs, funded, clock=lambda: now)['research']() is True
+    assert dependency_probes(None, jobs, funded, clock=lambda: now)['market']() is None
+    assert dependency_probes(None, jobs, exhausted, clock=lambda: now)['research']() is False
+    assert dependency_probes(None, jobs, unconfigured, clock=lambda: now)['research']() is None

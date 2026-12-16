@@ -93,7 +93,8 @@ class DiscoveryComposition:
                  requests: Callable[[], Sequence[UUID]] | None = None,
                  ttl: timedelta | None = None,
                  max_enqueues: int | None = None,
-                 model: str | None = None):
+                 model: str | None = None,
+                 offload_ingest: bool = False):
         if not callable(resolve):
             raise ValueError('An instrument resolver is required')
         if enqueue is not None and not callable(enqueue):
@@ -109,6 +110,7 @@ class DiscoveryComposition:
         self.holdings = holdings
         self.requests = requests
         self.model = model
+        self._offload_ingest = bool(offload_ingest)
         options: dict[str, Any] = {}
         if ttl is not None:
             options['ttl'] = ttl
@@ -149,7 +151,11 @@ class DiscoveryComposition:
         if as_of.tzinfo is None or as_of.utcoffset() != timedelta(0):
             raise ValueError('Aware UTC cutoff required')
         try:
-            discovered = self.discovery.ingest(as_of=as_of)
+            if self._offload_ingest:
+                import asyncio
+                discovered = await asyncio.to_thread(self.discovery.ingest, as_of=as_of)
+            else:
+                discovered = self.discovery.ingest(as_of=as_of)
         except Exception:  # noqa: BLE001 - a provider failure is a fact
             outcome = CompositionOutcome(
                 as_of=as_of, discovered=0, skipped=0,
@@ -314,7 +320,8 @@ def build_discovery_composition(*, client: Any, store: Any, directory: Any = Non
                                  requests: Callable[[], Sequence[UUID]] | None = None,
                                  ttl: timedelta | None = None,
                                  max_enqueues: int | None = None,
-                                 model: str | None = None) -> DiscoveryComposition:
+                                 model: str | None = None,
+                                 offload_ingest: bool = False) -> DiscoveryComposition:
     """Build the discovery composition from the parts the desk already has.
 
     This is the wiring the main entry point needs. It takes the
@@ -337,7 +344,8 @@ def build_discovery_composition(*, client: Any, store: Any, directory: Any = Non
     return DiscoveryComposition(
         source=client, store=store, resolve=resolve, budget=budget,
         enqueue=enqueue, owner=owner, holdings=holdings, requests=requests,
-        ttl=ttl, max_enqueues=max_enqueues, model=model)
+        ttl=ttl, max_enqueues=max_enqueues, model=model,
+        offload_ingest=offload_ingest)
 
 
 def _directory_resolver(directory: Any) -> Callable[[str], Any]:

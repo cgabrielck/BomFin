@@ -128,6 +128,32 @@ class RiskBasisStore:
             return self._save(db,account,RiskBasis(day,equity,state.high_water,old.equity,old.at,
                 old.halted or self._limited(state)))
 
+    def rollover_day_start(self,account,*,equity,at,owner_id):
+        """24/7 safe daily rollover: establishes new NY day_start while preserving HWM and halts.
+
+        - Same day with an existing day_start: behaves strictly like observe() (never resets mid-day).
+        - New NY trading day or missing day_start: establishes day_start=equity, keeps max(HWM, equity),
+          and NEVER clears an already latched halt.
+        """
+        self._owner(owner_id);at=timestamp(at)
+        if not positive(equity):raise ValueError('invalid_equity')
+        with self.db() as db:
+            old=self._read(db,account)
+            if old is None:raise ValueError('basis_missing')
+            if at<=old.at:raise ValueError('observation_not_newer')
+            day=at.astimezone(NY).date()
+            new_high=max(old.high_water,equity)
+            drawdown=(Fraction(new_high)-Fraction(equity)>=Fraction(new_high)*Fraction(self.drawdown))
+            if day==old.day and old.day_start is not None:
+                state=RiskBasis(day,old.day_start,new_high,equity,at,old.halted)
+                return self._save(db,account,RiskBasis(day,old.day_start,new_high,equity,at,
+                    old.halted or drawdown or self._limited(state)))
+            if day<old.day:
+                raise ValueError('observation_day_regressed')
+            state=RiskBasis(day,equity,new_high,equity,at,old.halted)
+            return self._save(db,account,RiskBasis(day,equity,new_high,equity,at,
+                old.halted or drawdown or self._limited(state)))
+
     def bind_context(self,account,context):
         """Bind only the exact observed account snapshot; RiskService checks freshness."""
         from gabfin.contracts.common import Money

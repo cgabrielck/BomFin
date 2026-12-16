@@ -15,6 +15,7 @@ class PositionLot:
     stop_price: Decimal
     strategy_version: str
     policy_version: str
+    entry_price: Decimal | None = None
 
 
 def closed_quantity(db,entry_id):
@@ -34,7 +35,8 @@ def positions_in(db,account_id):
         context=RiskContext.model_validate_json(row['context'])
         lots.append(PositionLot(UUID(row['id']),intent.instrument,
             remaining*(1 if intent.side=='long' else -1),context.stop_price,
-            intent.strategy_version,intent.policy_version))
+            intent.strategy_version,intent.policy_version,
+            Decimal(row['fill_price']) if row['fill_price'] is not None else None))
     return tuple(lots)
 
 

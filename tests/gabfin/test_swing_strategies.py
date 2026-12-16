@@ -422,3 +422,16 @@ def test_same_signal_cash_priority_uses_signal_day_rs_then_symbol(scores, winner
     assert cancel.symbol != winner and cancel.reason == 'insufficient_cash'
     if scores is not None:
         assert fill.order.entry_rank == scores[winner]
+
+
+def test_catalog_demotes_avwap_to_insight_while_retaining_every_strategy_id():
+    insight = SWING_STRATEGY_CATALOG[AVWAP_TRAP]
+    assert insight['role'] == 'insight_tag'
+    assert insight['standalone_entry'] is False
+    strategies = {strategy_id for strategy_id, row in SWING_STRATEGY_CATALOG.items()
+                  if row['role'] == 'strategy' and row['standalone_entry'] is True}
+    assert strategies == {
+        'stage2_vcp_breakout', 'qullamaggie_flag_breakout', 'donchian_trend_atr',
+        'rsi2_trend_pullback', 'dual_momentum_rotation',
+    }
+    assert set(SWING_STRATEGY_CATALOG) == strategies | {AVWAP_TRAP}

@@ -119,6 +119,26 @@ export function MoonIcon(props: IconProps) {
   );
 }
 
+export function MoonStarIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <path d="M11.6 10.8A4.8 4.8 0 0 1 5.2 4.4a4.8 4.8 0 1 0 6.4 6.4Z" />
+      <path d="M11.8 2.6v2.6" />
+      <path d="M10.5 3.9h2.6" />
+    </svg>
+  );
+}
+
+export function SunMoonIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <circle cx="6.2" cy="8" r="2.4" />
+      <path d="M6.2 3.2v1.1M6.2 11.7v1.1M1.4 8h1.1" />
+      <path d="M13.8 10.6a3.4 3.4 0 0 1-3.3-4.3 3.4 3.4 0 1 0 3.3 4.3Z" />
+    </svg>
+  );
+}
+
 export function CloseIcon(props: IconProps) {
   return (
     <svg {...BASE_PROPS} {...props}>
@@ -143,6 +163,89 @@ export function AlertIcon(props: IconProps) {
       <path d="M8 2.25 14 13H2L8 2.25Z" />
       <path d="M8 6.25v3.25" />
       <circle cx="8" cy="11.25" r="0.6" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function ExpandIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <path d="M9.5 2.5h4v4" />
+      <path d="M13.5 2.5 9 7" />
+      <path d="M6.5 13.5h-4v-4" />
+      <path d="M2.5 13.5 7 9" />
+    </svg>
+  );
+}
+
+export function CompressIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <path d="M13.5 6.5h-4v-4" />
+      <path d="M9.5 6.5 14 2" />
+      <path d="M2.5 9.5h4v4" />
+      <path d="M6.5 9.5 2 14" />
+    </svg>
+  );
+}
+
+export function RulerIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <path d="M2.5 11 11 2.5l2.5 2.5L5 13.5 2.5 11Z" />
+      <path d="m7.25 6.25 1.25 1.25" />
+      <path d="m5.5 8 1.25 1.25" />
+      <path d="m9 4.5 1.25 1.25" />
+    </svg>
+  );
+}
+
+export function PencilIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <path d="M10.75 2.75 13.25 5.25 5.5 13H3v-2.5l7.75-7.75Z" />
+      <path d="m9 4.5 2.5 2.5" />
+    </svg>
+  );
+}
+
+export function PinIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <path d="M8 13.75V9.5" />
+      <path d="M5 3.25h6l-.75 4 1.5 2.25H4.25l1.5-2.25-.75-4Z" />
+    </svg>
+  );
+}
+
+export function GlobeIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M2.5 8h11" />
+      <path d="M8 2.5c1.6 1.5 2.25 3.5 2.25 5.5S9.6 12 8 13.5C6.4 12 5.75 10 5.75 8S6.4 4 8 2.5Z" />
+    </svg>
+  );
+}
+
+export function TrashIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <path d="M3.25 4.5h9.5" />
+      <path d="M6 2.75h4" />
+      <path d="M4.5 4.5v8a1 1 0 0 0 1 1h5a1 1 0 0 0 1-1v-8" />
+      <path d="M6.75 7v4" />
+      <path d="M9.25 7v4" />
+    </svg>
+  );
+}
+
+export function AutoTradeIcon(props: IconProps) {
+  return (
+    <svg {...BASE_PROPS} {...props}>
+      <rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2" />
+      <path d="M4.75 9.5 7 7.25 8.75 9 11.25 5.75" />
+      <path d="M9.5 5.75h1.75V7.5" />
     </svg>
   );
 }

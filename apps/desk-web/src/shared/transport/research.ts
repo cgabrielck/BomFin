@@ -1,3 +1,5 @@
+import { tMsg, type Lang } from '../i18n/I18nContext';
+
 /**
  * The research surface, as the browser sees it.
  *
@@ -38,6 +40,12 @@ export interface ResearchStatus {
   configured: boolean;
   /** Why research cannot run, or null when it can. */
   reason: string | null;
+  /** True when on-demand translation of existing reports is supported. */
+  translation_supported?: boolean;
+  /** Allowlisted models selectable for new research jobs. */
+  available_models?: string[];
+  /** Server default model when no override is selected. */
+  default_model?: string | null;
 }
 
 /**
@@ -67,12 +75,52 @@ export interface ResearchJob {
    * assistant could start one.
    */
   origin?: ResearchJobOrigin;
+  /** Model requested for this job, when recorded by the server. */
+  model?: string | null;
   created_at?: string;
 }
 
 /** One finding of a role report, with the evidence it cites. */
 export interface ResearchFinding {
   text: string;
+  evidence_id: string;
+  evidence_label?: string;
+}
+
+export interface ResearchPlaybookRef {
+  card_id: string;
+  content_hash: string;
+  evidence_id: string;
+  status: 'aligned' | 'not_met' | 'insufficient_data';
+  note?: string;
+}
+
+export interface ResearchKeyLevel {
+  kind: 'pivot_entry' | 'support' | 'invalidation_stop' | 'resistance' | 'target';
+  price: string;
+  rationale: string;
+  evidence_id: string;
+  evidence_label?: string;
+}
+
+export interface ResearchScenario {
+  case: 'bull' | 'base' | 'bear';
+  trigger: string;
+  outcome: string;
+  risk_reward?: string;
+  evidence_id: string;
+  evidence_label?: string;
+}
+
+export interface ResearchSizingGuidance {
+  max_position_pct?: string | null;
+  suggested_r_fraction?: string | null;
+  one_r_usd?: string | null;
+  max_risk_usd?: string | null;
+  risk_per_share?: string | null;
+  est_shares_range?: string | null;
+  regime_multiplier?: string | null;
+  rationale: string;
   evidence_id: string;
 }
 
@@ -82,11 +130,89 @@ export interface ResearchRoleResult {
   snapshot_id: string;
   findings?: ResearchFinding[];
   missing_data?: string[];
+  verdict_summary?: string;
+  horizon?: string;
+  invalidation?: string;
+  counter_evidence?: ResearchFinding[];
+  gap_disclosures?: string[];
+  playbook_refs?: ResearchPlaybookRef[];
+  bias?: 'bullish' | 'neutral' | 'bearish';
+  setup_grade?: string;
+  action_stance?: string;
+  regime?: string;
+  event_risk?: string;
+  veto_flags?: string[];
+  valid_until_sessions?: number;
+  key_levels?: ResearchKeyLevel[];
+  scenarios?: ResearchScenario[];
+  sizing_guidance?: ResearchSizingGuidance;
 }
 
-/** What the whole graph produced: one report per role. */
+/** Chief Trader synthesizer output (Plan B Superstep 2). */
+export interface ResearchSynthesisResult {
+  role: 'synthesizer';
+  snapshot_id: string;
+  execution_authority?: 'none';
+  one_line_verdict?: string;
+  verdict_summary?: string;
+  bias?: 'bullish' | 'neutral' | 'bearish';
+  raw_technical_grade?: string;
+  final_setup_grade?: string;
+  action_stance?: string;
+  confidence?: number;
+  regime?: string;
+  event_risk?: string;
+  downgrade_reasons?: string[];
+  veto_flags?: string[];
+  bull_case?: string;
+  bear_case?: string;
+  conflict_resolution?: string;
+  chase_forbidden_above?: string | null;
+  hold_through_earnings_allowed?: boolean | null;
+  horizon?: string;
+  invalidation?: string;
+  valid_until_sessions?: number;
+  risk_reward?: string | null;
+  key_levels?: ResearchKeyLevel[];
+  sizing?: ResearchSizingGuidance | null;
+  findings?: ResearchFinding[];
+  counter_evidence?: ResearchFinding[];
+  missing_data?: string[];
+  gap_disclosures?: string[];
+}
+
+/** Machine-readable canonical decision packet for human & 24/7 AI consumers. */
+export interface ResearchDecisionPacket {
+  schema_version?: string;
+  symbol?: string | null;
+  snapshot_id?: string;
+  as_of?: string;
+  execution_authority?: 'none';
+  synthesis_mode?: string;
+  one_line_verdict?: string | null;
+  bias?: string;
+  raw_technical_grade?: string | null;
+  final_setup_grade?: string | null;
+  action_stance?: string | null;
+  confidence?: number | null;
+  regime?: string;
+  event_risk?: string;
+  downgrade_reasons?: string[];
+  veto_flags?: string[];
+  chase_forbidden_above?: string | null;
+  hold_through_earnings_allowed?: boolean | null;
+  risk_reward?: string | null;
+  key_levels?: ResearchKeyLevel[];
+  sizing?: ResearchSizingGuidance | null;
+  invalidation?: string | null;
+  valid_until_sessions?: number | null;
+}
+
+/** What the whole graph produced: one report per role plus Chief Trader synthesis. */
 export interface ResearchGraphResult {
   reports?: Record<string, ResearchRoleResult>;
+  synthesis?: ResearchSynthesisResult | null;
+  decision_packet?: ResearchDecisionPacket | null;
   status?: string;
 }
 
@@ -112,6 +238,12 @@ export interface ResearchSnapshotMeta {
 export interface ResearchJobDetail extends ResearchJob {
   /** The role result, or the graph object when the whole graph ran. */
   result?: ResearchRoleResult | ResearchGraphResult | null;
+  /** Languages already cached durably on the server for instant switching. */
+  available_translations?: Lang[];
+  /** Languages currently being translated or pre-translated in flight. */
+  translation_in_flight?: Lang[];
+  /** Cached translated report payloads returned alongside the detail read. */
+  translations?: Partial<Record<Lang, ResearchRoleResult | ResearchGraphResult>>;
   /** The harness verdicts for this job. */
   checks?: ResearchCheck[];
   /** The snapshot metadata, when the backend exposes it. */
@@ -121,7 +253,7 @@ export interface ResearchJobDetail extends ResearchJob {
 /** The session is gone; the desk has to treat this as an expiry. */
 export class ResearchSessionRequired extends Error {
   readonly status = 401;
-  constructor(message = '登入已過期') {
+  constructor(message = tMsg('登入已過期', 'Your session has expired')) {
     super(message);
     this.name = 'ResearchSessionRequired';
   }
@@ -139,7 +271,7 @@ export class ResearchInvalid extends Error {
 /** There is no such job. */
 export class ResearchMissing extends Error {
   readonly status = 404;
-  constructor(message = '找不到這個研究工作') {
+  constructor(message = tMsg('找不到這個研究工作', 'Research job not found')) {
     super(message);
     this.name = 'ResearchMissing';
   }
@@ -188,11 +320,11 @@ async function detailOf(response: Response): Promise<string | null> {
 async function readJson(response: Response): Promise<unknown> {
   const text = await response.text();
   if (text.length > MAX_BODY_BYTES)
-    throw new ResearchUnavailable('研究資料過大', 503);
+    throw new ResearchUnavailable(tMsg('研究資料過大', 'Research payload too large'), 503);
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    throw new ResearchUnavailable('研究回應格式無法解析', 503);
+    throw new ResearchUnavailable(tMsg('研究回應格式無法解析', 'Unable to parse research response'), 503);
   }
 }
 
@@ -210,18 +342,32 @@ export function csrfNonce(): string | null {
   }
 }
 
+export const csrfToken = csrfNonce;
+
 async function guard(response: Response): Promise<void> {
   if (response.status === 401)
-    throw new ResearchSessionRequired('研究請求被拒絕（登入狀態可能已失效）');
-  if (response.status === 400)
-    throw new ResearchInvalid((await detailOf(response)) ?? '研究請求不被接受');
+    throw new ResearchSessionRequired(
+      tMsg('研究請求被拒絕（登入狀態可能已失效）', 'Research request refused (session may have expired)'),
+    );
+  if (response.status === 400 || response.status === 422)
+    throw new ResearchInvalid((await detailOf(response)) ?? tMsg('研究請求不被接受', 'Research request was rejected'));
   if (response.status === 404) throw new ResearchMissing();
+  if (response.status === 429) {
+    const detail = await detailOf(response);
+    throw new ResearchUnavailable(
+      detail ?? tMsg('研究服務配額或預算暫時受限', 'Research quota or budget limit reached'),
+      429,
+    );
+  }
   if (response.status === 503) {
     const detail = await detailOf(response);
-    throw new ResearchUnavailable(detail ?? '研究服務尚未設定或暫時不可用', 503);
+    throw new ResearchUnavailable(
+      detail ?? tMsg('研究服務尚未設定或暫時不可用', 'Research service is unconfigured or temporarily unavailable'),
+      503,
+    );
   }
   if (!response.ok)
-    throw new ResearchUnavailable('研究服務暫時不可用', response.status);
+    throw new ResearchUnavailable(tMsg('研究服務暫時不可用', 'Research service is temporarily unavailable'), response.status);
 }
 
 /** Read the research plane's own readiness. */
@@ -237,10 +383,22 @@ export async function fetchResearchStatus(
   await guard(response);
   const body = await readJson(response);
   if (!isRecord(body))
-    throw new ResearchUnavailable('研究狀態格式無法解析', 503);
+    throw new ResearchUnavailable(tMsg('研究狀態格式無法解析', 'Unable to parse research status response'), 503);
+  const availableModels = Array.isArray(body.available_models)
+    ? body.available_models.filter(
+        (item): item is string => typeof item === 'string' && item.length > 0,
+      )
+    : undefined;
   return {
     configured: body.configured === true,
     reason: textOf(body.reason),
+    ...(typeof body.translation_supported === 'boolean'
+      ? { translation_supported: body.translation_supported }
+      : {}),
+    ...(availableModels ? { available_models: availableModels } : {}),
+    ...(body.default_model !== undefined
+      ? { default_model: textOf(body.default_model) }
+      : {}),
   };
 }
 
@@ -257,7 +415,7 @@ export async function fetchResearchJobs(
   await guard(response);
   const body = await readJson(response);
   if (!isRecord(body) || !Array.isArray(body.jobs))
-    throw new ResearchUnavailable('研究工作清單格式無法解析', 503);
+    throw new ResearchUnavailable(tMsg('研究工作清單格式無法解析', 'Unable to parse research job list'), 503);
   return body.jobs.filter(isRecord).map(parseJob);
 }
 
@@ -298,6 +456,7 @@ function parseJob(value: Record<string, unknown>): ResearchJob {
     instrument_id: textOf(value.instrument_id) ?? undefined,
     reason: textOf(value.reason),
     origin: parseOrigin(value.origin),
+    model: textOf(value.model),
     created_at: textOf(value.created_at) ?? undefined,
   };
 }
@@ -312,9 +471,14 @@ export async function createResearchJob(
   instrumentId: string,
   role: ResearchRole | null,
   signal?: AbortSignal,
+  language?: Lang,
+  model?: string | null,
 ): Promise<ResearchJob> {
   const nonce = csrfNonce();
-  if (!nonce) throw new ResearchSessionRequired('請重新配對登入');
+  if (!nonce) throw new ResearchSessionRequired(tMsg('請重新配對登入', 'Please pair and sign in again'));
+  const payload: Record<string, unknown> = { instrument_id: instrumentId, role };
+  if (language) payload.language = language;
+  if (model) payload.model = model;
   const response = await fetch('/v1/research/jobs', {
     method: 'POST',
     credentials: 'same-origin',
@@ -325,22 +489,72 @@ export async function createResearchJob(
       Accept: 'application/json',
       'X-CSRF-Token': nonce,
     },
-    body: JSON.stringify({ instrument_id: instrumentId, role }),
+    body: JSON.stringify(payload),
   });
   await guard(response);
   const body = await readJson(response);
   if (!isRecord(body))
-    throw new ResearchUnavailable('研究工作格式無法解析', 503);
+    throw new ResearchUnavailable(tMsg('研究工作格式無法解析', 'Unable to parse research job response'), 503);
   return parseJob(body);
+}
+
+export const startResearchJob = createResearchJob;
+
+export interface TranslateResearchJobResponse {
+  job_id: string;
+  target_lang: Lang;
+  result: ResearchRoleResult | ResearchGraphResult;
+  cached: boolean;
+}
+
+/** Translate an existing completed research report into `targetLang`. */
+export async function translateResearchJob(
+  jobId: string,
+  targetLang: Lang,
+  signal?: AbortSignal,
+): Promise<TranslateResearchJobResponse> {
+  const nonce = csrfToken();
+  if (!nonce) throw new ResearchSessionRequired(tMsg('請重新配對登入', 'Please pair and sign in again'));
+  const response = await fetch(
+    `/v1/research/jobs/${encodeURIComponent(jobId)}/translate`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-CSRF-Token': nonce,
+      },
+      body: JSON.stringify({ target_lang: targetLang }),
+    },
+  );
+  await guard(response);
+  const body = await readJson(response);
+  if (!isRecord(body) || !isRecord(body.result)) {
+    throw new ResearchUnavailable(
+      tMsg('研究翻譯回應格式無法解析', 'Unable to parse research translation response'),
+      503,
+    );
+  }
+  return {
+    job_id: textOf(body.job_id) ?? jobId,
+    target_lang: body.target_lang === 'en' ? 'en' : 'zh-TW',
+    result: body.result as unknown as ResearchRoleResult | ResearchGraphResult,
+    cached: body.cached === true,
+  };
 }
 
 /** Read one job, including its result, checks and snapshot metadata. */
 export async function fetchResearchJob(
   jobId: string,
   signal?: AbortSignal,
+  lang?: Lang,
 ): Promise<ResearchJobDetail> {
+  const query = lang ? `?lang=${encodeURIComponent(lang)}` : '';
   const response = await fetch(
-    `/v1/research/jobs/${encodeURIComponent(jobId)}`,
+    `/v1/research/jobs/${encodeURIComponent(jobId)}${query}`,
     {
       credentials: 'same-origin',
       cache: 'no-store',
@@ -351,13 +565,40 @@ export async function fetchResearchJob(
   await guard(response);
   const body = await readJson(response);
   if (!isRecord(body))
-    throw new ResearchUnavailable('研究工作格式無法解析', 503);
+    throw new ResearchUnavailable(tMsg('研究工作格式無法解析', 'Unable to parse research job response'), 503);
   const job = parseJob(body);
+  const availableTranslations = Array.isArray(body.available_translations)
+    ? body.available_translations.filter(
+        (item): item is Lang => item === 'zh-TW' || item === 'en',
+      )
+    : undefined;
+  const translationInFlight = Array.isArray(body.translation_in_flight)
+    ? body.translation_in_flight.filter(
+        (item): item is Lang => item === 'zh-TW' || item === 'en',
+      )
+    : undefined;
+  let translations: Partial<Record<Lang, ResearchRoleResult | ResearchGraphResult>> | undefined;
+  if (isRecord(body.translations)) {
+    const parsedTranslations: Partial<Record<Lang, ResearchRoleResult | ResearchGraphResult>> = {};
+    for (const key of ['zh-TW', 'en'] as const) {
+      if (isRecord(body.translations[key])) {
+        parsedTranslations[key] = body.translations[key] as unknown as
+          | ResearchRoleResult
+          | ResearchGraphResult;
+      }
+    }
+    if (Object.keys(parsedTranslations).length > 0) {
+      translations = parsedTranslations;
+    }
+  }
   return {
     ...job,
     result: isRecord(body.result)
       ? (body.result as ResearchJobDetail['result'])
       : null,
+    ...(availableTranslations ? { available_translations: availableTranslations } : {}),
+    ...(translationInFlight ? { translation_in_flight: translationInFlight } : {}),
+    ...(translations ? { translations } : {}),
     checks: Array.isArray(body.checks)
       ? body.checks.filter(isRecord).map((check) => ({
           role: textOf(check.role) ?? undefined,

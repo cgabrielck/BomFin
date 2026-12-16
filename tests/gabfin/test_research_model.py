@@ -176,6 +176,29 @@ def test_tool_definitions_only_for_whitelisted_role_tools():
             'type': 'object', 'properties': {}, 'additionalProperties': False}
 
 
+@pytest.mark.parametrize('images', [(), ('data:image/png;base64,example', 'data:image/jpeg;base64,example')])
+def test_user_content_preserves_text_and_attaches_images_across_tool_rounds(images):
+    requests = []
+
+    def transport(request):
+        requests.append(json.loads(request.body))
+        if len(requests) == 1:
+            return completion(None, tool_calls=[tool_call('read_bars')])
+        return completion('{"role":"technical"}')
+
+    request = ModelRequest('technical', 'system', '原始圖表文字\n', 100, images=images)
+    run(OpenAICompatibleModel(config(), transport=transport), request)
+    expected = request.user if not images else [
+        {'type': 'text', 'text': request.user},
+        {'type': 'image_url', 'image_url': {'url': images[0], 'detail': 'auto'}},
+        {'type': 'image_url', 'image_url': {'url': images[1], 'detail': 'auto'}},
+    ]
+    assert [body['messages'][1] for body in requests] == [
+        {'role': 'user', 'content': expected},
+        {'role': 'user', 'content': expected},
+    ]
+
+
 def test_unknown_role_gets_no_tools_and_no_fabricated_capability():
     seen = []
 

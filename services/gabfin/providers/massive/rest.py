@@ -131,7 +131,13 @@ class MassiveRestClient:
             raise MassiveRestError('retry_after_exceeds_budget', status=503)
         return delay
 
-    def get(self, path: str, *, products=None) -> dict:
+    def get(self, path: str, *, products=None, max_attempts: int | None = None) -> dict:
+        if max_attempts is None:
+            attempts = 3
+        else:
+            if type(max_attempts) is not int or max_attempts < 1:
+                raise ValueError('Positive integer max_attempts required')
+            attempts = min(3, max_attempts)
         parts = urlsplit(path)
         if (parts.scheme or parts.netloc or not path.startswith('/') or path.startswith('//')
                 or parts.fragment or '\\' in path
@@ -147,14 +153,14 @@ class MassiveRestClient:
         request = Request(self._config.base_url + safe_path,
                           {'X-Proxy-Key': self._config.api_key.get_secret_value(),
                            'Accept': 'application/json'})
-        for attempt in range(3):
+        for attempt in range(attempts):
             with self._products.acquire(required):
                 self._reserve()
                 try:
                     response = self._transport(request)
                 except Exception:
                     raise MassiveRestError('transport_failed') from None
-            if response.status != 503 or attempt == 2:
+            if response.status != 503 or attempt == attempts - 1:
                 break
             self._sleeper(self._retry_delay(response, attempt))
         if response.status != 200:

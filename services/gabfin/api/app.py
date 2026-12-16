@@ -40,7 +40,8 @@ class ExactTlsOrigin:
 
 def create_market_app(store, *, allowed_origin, gateway, static_dir: Path | None = None,
                       analysis=None, research=None, universe=None, proposals=None, desk=None, options=None,
-                      chat=None, subscriptions=None, strategies=None):
+                      chat=None, subscriptions=None, strategies=None, news=None, swing=None, backtests=None,
+                      runtime_dir: Path | None = None, repo_root: Path | None = None):
     """The browser app: pairing, market, analysis and research routes.
 
     `analysis` is optional so that a deployment without a tape or a FRED
@@ -84,9 +85,10 @@ def create_market_app(store, *, allowed_origin, gateway, static_dir: Path | None
     from gabfin.api.desk import desk_router
     app.include_router(desk_router(store,allowed_origin=allowed_origin,desk=desk,
         directory=universe.get('directory') if universe else None,
-        jobs=research.get('jobs') if research else None,chat_service=chat))
+        jobs=research.get('jobs') if research else None,chat_service=chat,runtime_dir=runtime_dir))
     from gabfin.api.options import options_router
-    app.include_router(options_router(store,allowed_origin=allowed_origin,provider=options))
+    app.include_router(options_router(store,allowed_origin=allowed_origin,provider=options,
+        runtime_dir=runtime_dir,repo_root=repo_root))
     if subscriptions is not None:
         from gabfin.api.market_subscriptions import subscription_router
         app.include_router(subscription_router(store, allowed_origin=allowed_origin,
@@ -94,6 +96,33 @@ def create_market_app(store, *, allowed_origin, gateway, static_dir: Path | None
     if strategies is not None:
         from gabfin.api.strategies import strategies_router
         app.include_router(strategies_router(store, allowed_origin=allowed_origin, strategies=strategies))
+    if news is not None:
+        from gabfin.api.news import news_router
+        app.include_router(news_router(store, allowed_origin=allowed_origin, news_service=news))
+    if runtime_dir is not None or swing is not None:
+        from gabfin.api.swing import swing_router
+        swing_opts = dict(swing) if isinstance(swing, dict) else {}
+        swing_rt = swing_opts.pop('runtime_dir', runtime_dir)
+        if swing_rt is not None:
+            app.include_router(
+                swing_router(
+                    store,
+                    allowed_origin=allowed_origin,
+                    runtime_dir=swing_rt,
+                    repo_root=swing_opts.pop('repo_root', repo_root),
+                    desk=swing_opts.pop('desk', desk),
+                    directory=swing_opts.pop('directory', universe.get('directory') if universe else None),
+                    strategies=swing_opts.pop('strategies', strategies),
+                    news_service=swing_opts.pop('news_service', news),
+                    **swing_opts,
+                )
+            )
+    if runtime_dir is not None or backtests is not None:
+        from gabfin.api.backtests import backtests_router
+        backtest_opts = dict(backtests) if backtests is not None else {}
+        backtest_rt = backtest_opts.pop('runtime_dir', runtime_dir)
+        app.include_router(backtests_router(store, allowed_origin=allowed_origin,
+                                           runtime_dir=backtest_rt, **backtest_opts))
     if static_dir is not None:
         app.mount('/', StaticFiles(directory=static_dir, html=True), name='desk')
     return app

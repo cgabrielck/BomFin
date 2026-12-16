@@ -12,7 +12,9 @@ import tempfile
 import time
 import uuid
 
-from gabfin.ops.configuration import BROKER_NAMES, MARKET_NAMES, RESEARCH_NAMES, SUPPORTED, collect_environment
+from gabfin.ops.configuration import (
+    BROKER_NAMES, MARKET_NAMES, RESEARCH_NAMES, SUPPORTED, TELEGRAM_NAMES, collect_environment,
+)
 
 
 _spawn_lock = threading.RLock()
@@ -47,12 +49,16 @@ def _broker_name(name):
     return name.upper().startswith('APCA_') or name.upper() == 'APP_ENV'
 
 
+def _telegram_name(name):
+    return name.upper().startswith('TELEGRAM_')
+
+
 @contextmanager
 def _scrubbed_parent():
     # spawn inherits the OS environment before its Python target is called.
     with _spawn_lock:
         held = {name: os.environ[name] for name in os.environ
-                if name in SUPPORTED or _broker_name(name)}
+                if name in SUPPORTED or _broker_name(name) or _telegram_name(name)}
         for name in held:
             os.environ.pop(name, None)
         try:
@@ -63,7 +69,7 @@ def _scrubbed_parent():
 
 def _service_entry(component, target, arguments, environment, stop_event):
     for name in list(os.environ):
-        if name in SUPPORTED or _broker_name(name):
+        if name in SUPPORTED or _broker_name(name) or _telegram_name(name):
             os.environ.pop(name, None)
     os.environ.update(environment)
     finished = threading.Event()
@@ -93,8 +99,12 @@ def _service_entry(component, target, arguments, environment, stop_event):
 
 def spawn_service(component, target, arguments=(), *, environment, context=None, stop_event=None):
     """Start one service with allowlisted settings and a sanitized inherited env."""
-    allowed = {'api': MARKET_NAMES | RESEARCH_NAMES, 'account': BROKER_NAMES,
-               'executor': BROKER_NAMES | MARKET_NAMES}.get(component)
+    allowed = {
+        'api': MARKET_NAMES | RESEARCH_NAMES,
+        'account': BROKER_NAMES,
+        'executor': BROKER_NAMES | MARKET_NAMES,
+        'telegram': TELEGRAM_NAMES | MARKET_NAMES | RESEARCH_NAMES,
+    }.get(component)
     if allowed is None or not set(environment) <= allowed:
         raise ValueError('service_environment_invalid')
     context = context or multiprocessing.get_context('spawn')
@@ -166,7 +176,7 @@ def account_binding(runtime_dir, explicit):
     return value
 
 
-def serve(args, *, api_target=None, account_target=None):
+def serve(args, *, api_target=None, account_target=None, telegram_target=None):
     """Collect secrets in the operator process and supervise the API separately."""
     if args.mode != 'paper' or (args.offline and args.executor_factory):
         print(json.dumps(dict(status='rejected', reason='paper_bootstrap_mode_invalid')))
@@ -184,6 +194,7 @@ def serve(args, *, api_target=None, account_target=None):
     shutdown, api_stop, ready = context.Event(), context.Event(), context.Event()
     workers_stopped = context.Event()
     api_args = argparse.Namespace(**vars(args))
+    api_args.swing_sentinel_enabled = args.executor_factory == 'gabfin.ops.swing_setup:swing_executor_factory'
     api_args.executor_factory = None
     api_args.bootstrap = False
     api_args.bootstrap_shutdown = shutdown
@@ -195,6 +206,7 @@ def serve(args, *, api_target=None, account_target=None):
         from gabfin.ops.launcher import executor_process, supervise_executor
         executor = executor_stop = None
         account = account_stop = None
+        telegram = telegram_stop = None
         def start_account():
             nonlocal account, account_stop
             expected = account_binding(args.runtime, getattr(args, 'account_id', None))
@@ -207,6 +219,19 @@ def serve(args, *, api_target=None, account_target=None):
             account = spawn_service('account', account_target or account_process,
                 (args.runtime, expected, account_stop), environment=settings.for_component('account'),
                 context=context, stop_event=account_stop)
+        def start_telegram():
+            nonlocal telegram, telegram_stop
+            if args.offline or shutdown.is_set():
+                return
+            tg_env = settings.for_component('telegram')
+            if (not tg_env.get('TELEGRAM_BOT_TOKEN') or not tg_env.get('TELEGRAM_CHAT_ID')
+                    or tg_env.get('TELEGRAM_INTERACTIVE_ENABLED', 'true').strip().lower() == 'false'):
+                return
+            from gabfin.ops.telegram_bot import telegram_process
+            telegram_stop = context.Event()
+            telegram = spawn_service('telegram', telegram_target or telegram_process,
+                (args.runtime, telegram_stop), environment=tg_env,
+                context=context, stop_event=telegram_stop)
         signal_dir = Path(tempfile.gettempdir()) / f'gabfin-bootstrap-{os.getpid()}-{uuid.uuid4().hex[:8]}'
         def start_executor():
             nonlocal executor, executor_stop
@@ -231,6 +256,7 @@ def serve(args, *, api_target=None, account_target=None):
                 if ready.is_set() and not started:
                     start_account()
                     start_executor()
+                    start_telegram()
                     started = True
                 if account is not None and not account.is_alive():
                     raise RuntimeError('account_reader_stopped')
@@ -253,7 +279,15 @@ def serve(args, *, api_target=None, account_target=None):
                 if account.is_alive() or account.exitcode not in (None, 0):
                     clean = False
                     print(json.dumps(dict(status='degraded', reason='account_stop_unconfirmed')))
-            if (executor is None or not executor.is_alive()) and (account is None or not account.is_alive()):
+            if telegram is not None:
+                telegram_stop.set()
+                await asyncio.to_thread(telegram.join, 15)
+                if telegram.is_alive() or telegram.exitcode not in (None, 0):
+                    clean = False
+                    print(json.dumps(dict(status='degraded', reason='telegram_stop_unconfirmed')))
+            if ((executor is None or not executor.is_alive())
+                    and (account is None or not account.is_alive())
+                    and (telegram is None or not telegram.is_alive())):
                 workers_stopped.set()
             api_stop.set()
             if signal_dir.exists():

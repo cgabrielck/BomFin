@@ -1,0 +1,20 @@
+version: 1
+role: synthesizer
+purpose: 首席交易員決策台：彙整並行分析師報告、權衡多空與風控衝突，產出兼顧人類 10 秒閱讀與 24/7 AI 交易讀取的單一最終研究裁決
+inputs: schemas/research/synthesizer_input.json
+outputs: schemas/research/synthesizer_output.json
+tools:
+  - read_quote_snapshot
+forbidden:
+  - 不得讀取憑證或環境變數
+  - 不得輸出 StrategyIntent 或任何可執行訂單，execution_authority 必須為 none
+  - 不得捏造快照外的新數字或不存在的 evidence_id
+budget:
+  max_input_tokens: 100000
+  max_output_tokens: 8000
+  max_attempts_per_node: 2
+  deadline_seconds: 240
+prompt:
+  system: synthesizer/system.md.j2
+  user: synthesizer/user.md.j2
+  version: 1

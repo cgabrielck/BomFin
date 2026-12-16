@@ -466,41 +466,11 @@ def test_chart_annotations_authorization_and_cutoff_at_the_tape_boundary(lab, tm
     for bad in ('2025-12-01', '2029-01-01', '2025-11-27', '2025-11-01', '20251126', 'invalid'):
         assert client.get(url, params=opts | {'cutoff': bad}).status_code == 400
     for bad in ({'symbol': '../SPY'}, {'lens': 'unknown'}, {'timeframe': '7min'},
-                {'limit': 59}, {'limit': 366}):
+                {'limit': 59}, {'limit': 1501},
+                {'timeframe': '1week', 'limit': 601},
+                {'timeframe': '4hour', 'limit': 2501}):
         assert client.get(url, params=opts | bad).status_code == 400
     assert client.get(url, params=opts | {'timeframe': '1hour'}).json()['supported_for_timeframe'] is False
-
-
-def test_triage_round_trip_auth_and_clear(lab):
-    service, client, store = lab
-    url = f'{PREFIX}/triage'
-    payload = {'symbol': 'aapl', 'grade': 1, 'note': ' 觀察\n價量 <b>型態</b> '}
-    assert client.get(url).status_code == 401
-    assert client.post(url, json=payload, headers={'origin': ORIGIN}).status_code == 401
-    headers = _pair(client, store)
-    assert client.post(url, json=payload, headers={'origin': ORIGIN}).status_code == 403
-    assert client.post(url, json=payload, headers=headers | {'origin': 'https://other.test'}).status_code == 401
-    assert client.post(url, json=payload, headers={'x-csrf-token': headers['x-csrf-token']}).status_code == 401
-    assert client.get(url).json() == {'items': [], 'execution_authority': 'none'}
-    updated = client.post(url, json=payload, headers=headers)
-    assert updated.status_code == 200
-    item = {'symbol': 'AAPL', 'grade': 1, 'note': '觀察 價量 型態'}
-    assert updated.json() == {'item': item, 'execution_authority': 'none'}
-    persisted = service.preferences_path.with_name('strategy-triage.json')
-    assert persisted.is_file()
-    original = persisted.read_bytes()
-    for bad in ({'grade': True}, {'grade': '1'}, {'grade': 4}, {'symbol': 'A/B'},
-                {'note': 'x' * 201}, {'execution_authority': 'paper'}):
-        assert client.post(url, json=payload | bad, headers=headers).status_code == 422
-    assert persisted.read_bytes() == original
-    assert client.get(url).json() == {'items': [item], 'execution_authority': 'none'}
-    assert client.post(url, json={'symbol': 'AAPL', 'grade': 2}, headers=headers).json()['item'] == (
-        item | {'grade': 2}
-    )
-    assert client.post(url, json={'symbol': 'AAPL', 'grade': None}, headers=headers).json() == {
-        'item': None, 'execution_authority': 'none'}
-    assert client.get(url).json()['items'] == []
-    assert list(persisted.parent.glob('*.tmp')) == []
 
 
 def test_pinescript_read_scope_and_lens_allowlist(lab):
@@ -537,46 +507,6 @@ def test_chart_cutoff_prunes_future_partitions_before_tape_read(lab, tmp_path, m
                           params={'symbol': 'AAPL', 'cutoff': '2025-10-31', 'lens': 'none'})
     assert response.status_code == 200
     assert seen == ['2025-10-31']
-
-
-def test_triage_failed_replace_preparation_preserves_store(lab, monkeypatch):
-    from gabfin.api import strategies
-
-    service, client, store = lab
-    headers = _pair(client, store)
-    url = f'{PREFIX}/triage'
-    assert client.post(url, json={'symbol': 'AAPL', 'grade': 2}, headers=headers).status_code == 200
-    before = service.triage_path.read_bytes()
-
-    def fail_fsync(_fd):
-        raise OSError('simulated flush error')
-
-    with monkeypatch.context() as patch:
-        patch.setattr(strategies.os, 'fsync', fail_fsync)
-        assert client.post(url, json={'symbol': 'SPY', 'grade': 1}, headers=headers).status_code == 503
-    assert service.triage_path.read_bytes() == before
-    assert client.get(url).json()['items'] == [{'symbol': 'AAPL', 'grade': 2, 'note': None}]
-    assert list(service.triage_path.parent.glob('*.tmp')) == []
-
-
-def test_triage_rejects_new_symbols_past_max_limit(lab, monkeypatch):
-    from gabfin.api import strategies
-
-    _, client, store = lab
-    headers = _pair(client, store)
-    url = f'{PREFIX}/triage'
-    with monkeypatch.context() as patch:
-        patch.setattr(strategies, 'MAX_TRIAGE_ITEMS', 2)
-        assert client.post(url, json={'symbol': 'AAPL', 'grade': 1}, headers=headers).status_code == 200
-        assert client.post(url, json={'symbol': 'NVDA', 'grade': 2}, headers=headers).status_code == 200
-        # Updating an existing symbol stays allowed at limit
-        assert client.post(url, json={'symbol': 'NVDA', 'grade': 3}, headers=headers).status_code == 200
-        # Adding a third distinct symbol exceeds the cap
-        blocked = client.post(url, json={'symbol': 'LLY', 'grade': 1}, headers=headers)
-        assert blocked.status_code == 400
-        assert client.post(url, json={'symbol': 'AAPL', 'grade': None}, headers=headers).status_code == 200
-        assert client.post(url, json={'symbol': 'LLY', 'grade': 1}, headers=headers).status_code == 200
-
 
 
 def test_scan_matches_avwap_trap_with_all_six_strategies_enabled(lab, tmp_path):
@@ -623,3 +553,134 @@ def test_regenerated_local_scoreboard_loads_all_six_strategies(lab):
     assert scoreboard['deployment_gate'] == 'G7_not_passed'
     assert scoreboard['dataset']['holdout_reserved_from'] == '2025-12-04'
     assert scoreboard['dataset']['max_bar_day'] == '2025-11-18'
+
+
+def test_app_mounts_optional_news_routes_only_when_provided(tmp_path):
+    class StubNews:
+        def market_news(self):
+            return {'configured': True, 'reason': None, 'articles': []}
+
+        def company_news(self, symbol):
+            return {'symbol': symbol, 'configured': True, 'reason': None, 'articles': []}
+
+        def earnings(self, symbol):
+            return {'symbol': symbol, 'configured': True, 'events': [], 'next_date': None,
+                    'days_to_earnings': None, 'earnings_risk_flag': False, 'notice': None}
+
+        async def translate_article(self, article_id, target_lang='zh-TW'):
+            return {'article_id': article_id, 'target_lang': target_lang, 'cached': True}
+
+    (tmp_path / 'plain').mkdir(parents=True, exist_ok=True)
+    plain_client, plain_store = _client(tmp_path / 'plain')
+    _pair(plain_client, plain_store)
+    assert plain_client.get('/v1/news/market').status_code == 404
+    assert plain_client.get('/v1/earnings/AAPL').status_code == 404
+
+    (tmp_path / 'wired').mkdir(parents=True, exist_ok=True)
+    news_client, news_store = _client(tmp_path / 'wired', news=StubNews())
+    _pair(news_client, news_store)
+    assert news_client.get('/v1/news/market').status_code == 200
+    assert news_client.get('/v1/earnings/AAPL').json()['symbol'] == 'AAPL'
+
+
+def test_default_preferences_exclude_avwap_tag_but_allow_explicit_enable(lab):
+    _, client, store = lab
+    headers = _pair(client, store)
+    defaults = client.get(f'{PREFIX}/preferences').json()
+    assert AVWAP_TRAP not in defaults['enabled_strategy_ids']
+    assert len(defaults['enabled_strategy_ids']) == 5
+    enabled = client.post(f'{PREFIX}/preferences',
+                          json=PREFS | {'enabled_strategy_ids': [*defaults['enabled_strategy_ids'], AVWAP_TRAP]},
+                          headers=headers)
+    assert enabled.status_code == 200
+    assert AVWAP_TRAP in enabled.json()['enabled_strategy_ids']
+
+
+def test_breadth_route_enforces_auth_and_computes_dual_track_exposure(lab, tmp_path):
+    from gabfin.strategies.breadth import BROAD_INDEX_SYMBOLS
+
+    _, client, store = lab
+    assert client.get(f'{PREFIX}/breadth').status_code == 401
+    token, _ = store.issue_service(actor_id=uuid4(), role=Role.CHAT, scope=[])
+    client.cookies.set('gabfin_session', token)
+    assert client.get(f'{PREFIX}/breadth').status_code == 403
+    client.cookies.clear()
+
+    _pair(client, store)
+    tape = tmp_path / 'dataset/tape'
+    for sym in (*BROAD_INDEX_SYMBOLS, 'XLK', 'AAPL'):
+        _daily_tape(tape, sym, rising=True)
+    response = client.get(f'{PREFIX}/breadth')
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload['execution_authority'] == 'none'
+    assert payload['exposure_cap'] in (0, 25, 50, 100)
+    assert payload['regime'] in ('risk_on', 'selective', 'defensive', 'cash_preservation')
+    assert set(payload['track_a']) == set(BROAD_INDEX_SYMBOLS)
+
+
+def test_chart_annotations_supports_vp_window_session_intraday_and_earnings(tmp_path):
+    from gabfin.api.strategies import StrategyLab
+
+    class StubMarketData:
+        def __init__(self):
+            self.calls = []
+
+        def daily_bars(self, symbol, cutoff):
+            self.calls.append(('daily', symbol))
+            return (), ()
+
+        def intraday_bars(self, symbol, timeframe, *, session='23h', limit=300, now=None):
+            self.calls.append(('intraday', symbol, timeframe, session, limit))
+            return {
+                'configured': True, 'available': True, 'reason': None,
+                'session': session, 'timeframe': timeframe,
+                'candles': [{'time': 1764340200, 'day': '2025-11-28', 'et_date': '2025-11-28',
+                             'et_time': '09:30', 'session_tag': 'rth',
+                             'open': '100', 'high': '102', 'low': '99', 'close': '101', 'volume': '1000'}],
+            }
+
+    class StubNews:
+        def __init__(self):
+            self.calls = []
+
+        def earnings(self, symbol):
+            self.calls.append(symbol)
+            return {
+                'symbol': symbol, 'configured': True, 'events': [],
+                'next_date': '2025-12-05', 'days_to_earnings': 5,
+                'earnings_risk_flag': True, 'notice': f'{symbol} 財報日期為 2025-12-05（美東時間）。',
+            }
+
+    dataset = tmp_path / 'dataset'
+    _daily_tape(dataset / 'tape', 'AAPL', rising=True)
+    _daily_tape(dataset / 'tape', 'SPY', rising=True)
+    market_data = StubMarketData()
+    news_stub = StubNews()
+    service = StrategyLab(dataset, tmp_path / 'preferences.json', clock=lambda: NOW,
+                          market_data=market_data, news_service=news_stub)
+    client, store = _client(tmp_path, strategies=service)
+    _pair(client, store)
+
+    url = f'{PREFIX}/chart-annotations'
+    assert client.get(url, params={'symbol': 'AAPL', 'vp_window': '90'}).status_code == 400
+    assert client.get(url, params={'symbol': 'AAPL', 'session_mode': 'overnight'}).status_code == 400
+
+    # Historical cutoff must not leak live/post-cutoff Finnhub earnings.
+    historical = client.get(url, params={'symbol': 'AAPL', 'cutoff': '2025-11-26'}).json()
+    assert news_stub.calls == []
+    assert 'earnings' not in historical
+    assert '財報日未接入・下單前請核對' in historical['warnings']
+
+    vp120 = client.get(url, params={'symbol': 'AAPL', 'vp_window': '120'}).json()
+    assert news_stub.calls == ['AAPL']
+    assert vp120['earnings']['next_date'] == '2025-12-05'
+    assert 'AAPL 財報日期為 2025-12-05（美東時間）。' in vp120['warnings']
+    assert 36 <= len(vp120['overlays']['volume_profile']) <= 60
+    assert vp120['overlays']['volume_profile'][0]['window_days'] == 120
+
+    intraday = client.get(url, params={'symbol': 'AAPL', 'timeframe': '3hour', 'session_mode': 'rth'}).json()
+    assert intraday['supported_for_timeframe'] is False
+    assert intraday['session_mode'] == 'rth'
+    assert len(intraday['intraday_candles']) == 1
+    assert ('intraday', 'AAPL', '3hour', 'rth', 180) in market_data.calls

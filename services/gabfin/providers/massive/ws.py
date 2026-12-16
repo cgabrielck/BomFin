@@ -18,7 +18,9 @@ class MassiveWebSocketError(RuntimeError):
 def _connect(url: str, key: str):
     import websockets
     return websockets.connect(url + '?' + urlencode({'key': key}),
-                              open_timeout=10, close_timeout=5, max_size=2**22, compression=None)
+                              open_timeout=10, close_timeout=5,
+                              ping_interval=30, ping_timeout=60,
+                              max_size=2**22, compression=None)
 
 
 class MassiveWebSocket:
@@ -28,12 +30,14 @@ class MassiveWebSocket:
         self._config = config
         self._connect = connect or _connect
         self._connection = self._socket = self._reader = None
+        self._last_transport: asyncio.BaseTransport | None = None
         self._used = False
         self._parameters = set()
-        self._pending = asyncio.Queue(maxsize=1000)
+        self._pending = asyncio.Queue(maxsize=16384)
         self._control = asyncio.Lock()
         self._ack = None
         self._awaited = set()
+        self._unconfirmed = set()
         self._terminal = None
         self._ended = asyncio.Event()
         self.closed = False
@@ -51,6 +55,9 @@ class MassiveWebSocket:
             entering = asyncio.ensure_future(self._connection.__aenter__())
             try:
                 self._socket = await asyncio.shield(entering)
+                transport = getattr(self._socket, 'transport', None)
+                if isinstance(transport, asyncio.BaseTransport):
+                    self._last_transport = transport
             except asyncio.CancelledError:
                 # Acquisition may finish after cancellation. Its owner must still
                 # close an acquired context before the supervisor can release it.
@@ -59,11 +66,20 @@ class MassiveWebSocket:
                 except Exception:
                     self.closed = True
                 else:
-                    await self._connection.__aexit__(None, None, None)
+                    transport = getattr(self._socket, 'transport', None)
+                    if isinstance(transport, asyncio.BaseTransport):
+                        self._last_transport = transport
+                    try:
+                        await asyncio.wait_for(self._connection.__aexit__(None, None, None), 5.0)
+                    except BaseException:
+                        self.force_abort()
+                        raise
                     self._socket = None
                     self.closed = True
                 raise
         except Exception:
+            if self._socket is None:
+                self.closed = True
             raise MassiveWebSocketError('connect_failed') from None
         self._reader = asyncio.create_task(self._read())
         return self
@@ -86,22 +102,27 @@ class MassiveWebSocket:
                     if not isinstance(item, dict):
                         continue
                     status, message = item.get('status'), str(item.get('message', '')).lower()
-                    if status in ('error', 'auth_failed', 'not_authorized'):
-                        if self._ack is not None and not self._ack.done():
-                            self._ack.set_result('subscription_rejected')
-                        else:
+                    if status == 'auth_failed':
+                        self._fail('provider_rejected')
+                        return
+                    if status in ('error', 'not_authorized'):
+                        if self._unconfirmed or self._ack is None or self._ack.done():
                             self._fail('provider_rejected')
                             return
-                    elif (self._ack is not None and not self._ack.done()
-                          and status in ('ok', 'success')
-                          and (message == 'subscribed' or message.startswith('subscribed to:'))):
-                        if message == 'subscribed':
-                            self._ack.set_result(None)
-                        else:
-                            confirmed = {part.strip().upper() for part in message.split(':', 1)[1].split(',')}
+                        self._ack.set_result('subscription_rejected')
+                    elif status in ('ok', 'success') and message.startswith('subscribed to:'):
+                        confirmed = {part.strip().upper() for part in message.split(':', 1)[1].split(',')}
+                        self._unconfirmed -= confirmed
+                        if self._ack is not None and not self._ack.done():
                             self._awaited -= confirmed
                             if not self._awaited:
                                 self._ack.set_result(None)
+                    elif (self._ack is not None and not self._ack.done()
+                          and status in ('ok', 'success')
+                          and message in ('subscribed', 'subscription accepted')):
+                        if message == 'subscription accepted':
+                            self._unconfirmed.update(self._awaited)
+                        self._ack.set_result(None)
         except asyncio.CancelledError:
             raise
         except asyncio.QueueFull:
@@ -109,39 +130,83 @@ class MassiveWebSocket:
         except Exception:
             self._fail('receive_failed')
 
+    def force_abort(self) -> bool:
+        """Synchronously abort a real asyncio transport if graceful close failed."""
+        transport = self._last_transport
+        if isinstance(transport, asyncio.BaseTransport):
+            try:
+                transport.abort()
+            except Exception:
+                pass
+            self.closed = True
+            return True
+        return self.closed
+
     async def __aexit__(self, exc_type, exc, tb):
         self._fail('session_closed')
-        if self._reader is not None:
-            self._reader.cancel()
-            await asyncio.gather(self._reader, return_exceptions=True)
+        socket = self._socket
         self._socket = None
+        transport = getattr(socket, 'transport', None)
+        if isinstance(transport, asyncio.BaseTransport):
+            self._last_transport = transport
+        try:
+            if self._reader is not None:
+                self._reader.cancel()
+                await asyncio.gather(self._reader, return_exceptions=True)
+        except BaseException:
+            self.force_abort()
+            raise
         if self._connection is not None:
+            closing = asyncio.ensure_future(self._connection.__aexit__(None, None, None))
             try:
-                await self._connection.__aexit__(None, None, None)
-            except Exception:
+                await asyncio.wait_for(asyncio.shield(closing), 5.0)
+            except BaseException as close_exc:
+                aborted = self.force_abort()
+                closing.cancel()
+                try:
+                    await asyncio.gather(closing, return_exceptions=True)
+                except BaseException:
+                    pass
+                if aborted:
+                    if isinstance(close_exc, asyncio.CancelledError):
+                        raise
+                    return False
+                if isinstance(close_exc, asyncio.CancelledError):
+                    raise
                 raise MassiveWebSocketError('close_failed') from None
         self.closed = True
         return False
+
+    def drain_pending(self, max_frames: int = 16) -> list[str]:
+        """Non-blockingly drain buffered raw JSON event batches."""
+        frames: list[str] = []
+        limit = max(0, int(max_frames))
+        while len(frames) < limit and not self._pending.empty():
+            try:
+                frames.append(self._pending.get_nowait())
+            except asyncio.QueueEmpty:
+                break
+        return frames
 
     async def subscribe(self, parameters: list[str]):
         if any(not isinstance(item, str) or not _PARAMETER.fullmatch(item) for item in parameters):
             raise ValueError('Invalid Massive subscription parameter')
         async with self._control:
+            if self._socket is None or self._terminal:
+                raise MassiveWebSocketError(self._terminal or 'not_connected')
             added = set(parameters) - self._parameters
             if len(self._parameters | added) > self._config.max_subscriptions:
                 raise ValueError('Massive subscription capacity exceeded')
             if not added:
                 return
-            if self._socket is None or self._terminal:
-                raise MassiveWebSocketError(self._terminal or 'not_connected')
             self._awaited = set(added)
             self._ack = asyncio.get_running_loop().create_future()
             try:
                 await self._socket.send(json.dumps({'action': 'subscribe', 'params': ','.join(sorted(added))}))
                 async with asyncio.timeout(10):
                     reason = await self._ack
-                if reason:
-                    raise MassiveWebSocketError(reason)
+                if reason or self._terminal:
+                    raise MassiveWebSocketError(reason or self._terminal)
                 self._parameters.update(added)
             except (asyncio.CancelledError, TimeoutError):
                 # A late ACK must never be attributed to the next command.

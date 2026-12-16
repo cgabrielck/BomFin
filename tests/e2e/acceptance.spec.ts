@@ -5,14 +5,15 @@ test.use({ignoreHTTPSErrors:true,trace:'off'});
 const folder=resolve('../../docs/audit/artifacts/s04-04e');
 async function save(name:string,value:unknown){await mkdir(folder,{recursive:true});await writeFile(resolve(folder,name),JSON.stringify(value,null,2));}
 
-test('keyboard dialog escape restores focus and search remains usable',async({page})=>{
+test('keyboard dialog escape restores focus and topbar ticker add navigates to stock',async({page})=>{
   await page.goto('/');
   const research=page.getByRole('button',{name:'＋ 分析清單',exact:true});await research.focus();await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog')).toBeVisible();await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).not.toBeVisible();await expect(research).toBeFocused();
-  await page.getByRole('searchbox').focus();await page.keyboard.type('MSFT');
-  await expect(page.getByRole('button',{name:'MSFT ↗',exact:true})).toBeVisible();
-  await expect(page.getByRole('button',{name:'AAPL ↗',exact:true})).toHaveCount(0);
+  await page.getByTestId('stock-tab-add-input').focus();await page.keyboard.type('MSFT');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/#stock\/MSFT$/);
+  await expect(page.getByTestId('selected-symbol')).toHaveText('MSFT');
 });
 
 test('quote trace correlates receive, state, consumer and render without credentials',async({page,market})=>{

@@ -50,7 +50,7 @@ def _run(harness, card, **overrides):
 
 def test_all_three_role_cards_load():
     cards = load_all_role_cards(ROLES_DIR)
-    assert set(cards) == {"discovery", "portfolio", "technical", "postmortem"}
+    assert set(cards) == {"discovery", "portfolio", "technical", "postmortem", "synthesizer"}
 
 
 def test_role_card_rejects_execution_capable_tool(tmp_path):
@@ -142,16 +142,16 @@ def test_unknown_snapshot_fails_closed(technical):
 # --- harness: budget ------------------------------------------------------
 
 @pytest.mark.parametrize(
-    "overrides",
+    "make_overrides",
     [
-        {"input_tokens": 20001},
-        {"output_tokens": 4001},
-        {"attempts": 3},
-        {"elapsed_seconds": 121.0},
+        lambda card: {"input_tokens": card.budget.max_input_tokens + 1},
+        lambda card: {"output_tokens": card.budget.max_output_tokens + 1},
+        lambda card: {"attempts": card.budget.max_attempts_per_node + 1},
+        lambda card: {"elapsed_seconds": float(card.budget.deadline_seconds) + 1.0},
     ],
 )
-def test_budget_overrun_is_flagged(harness, technical, overrides):
-    result = _run(harness, technical, **overrides)
+def test_budget_overrun_is_flagged(harness, technical, make_overrides):
+    result = _run(harness, technical, **make_overrides(technical))
     assert result.execution_result is ExecutionResult.budget_exceeded
 
 
@@ -172,7 +172,7 @@ def test_first_failure_wins_but_all_reasons_recorded(harness, technical):
         harness,
         technical,
         tools_called=("submit_order",),
-        input_tokens=99999,
+        input_tokens=technical.budget.max_input_tokens + 1,
     )
     assert result.execution_result is ExecutionResult.tool_forbidden
     assert len(result.reasons) == 2

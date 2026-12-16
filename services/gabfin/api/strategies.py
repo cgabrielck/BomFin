@@ -1,5 +1,6 @@
 """Authenticated research views over local swing data and playbook artifacts."""
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
@@ -8,12 +9,11 @@ import json
 import os
 from pathlib import Path
 import re
-import unicodedata
 from tempfile import NamedTemporaryFile
-from threading import RLock
+from threading import Lock, RLock
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, TypeAdapter, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from gabfin.api.analysis import _guarded_query
@@ -25,15 +25,20 @@ from gabfin.indicators.swing import SWING_CONTEXT, SwingBar, SwingIndicatorEngin
 from gabfin.market.session import NEW_YORK
 from gabfin.research.playbooks import EpisodeNote, PlaybookIndex, RuleCard
 from gabfin.storage.manifest import read_manifest
+from gabfin.strategies.breadth import BROAD_INDEX_SYMBOLS, SECTOR_ETF_SYMBOLS, compute_market_breadth
 from gabfin.strategies.chart_annotations import (
     LENS_STRATEGIES, PINE_CAVEAT, SWING_TIMEFRAMES, TIMEFRAMES, build_chart_annotations, export_pinescript,
 )
+from gabfin.strategies.options_events import (
+    load_verified_event_calendar,
+    load_xnys_calendar_snapshot,
+)
+from gabfin.strategies.premarket_radar import build_premarket_radar
 from gabfin.strategies.swing_replay import ReplayConfig, size_shares
 from gabfin.strategies.swing_strategies import AVWAP_TRAP, SWING_STRATEGY_CATALOG, evaluate_swing_checklist
 
 PREFIX = '/v1/strategies'
 MODE = 'semi_auto_copilot'
-MAX_TRIAGE_ITEMS = 500
 NO_AUTHORITY = 'none'
 G7_PENDING = 'G7_not_passed'
 G7_REJECTED = 'G7_rejected_research_only'
@@ -86,35 +91,6 @@ class StrategyPreferences(BaseModel):
 
     def view(self) -> dict:
         return self.model_dump(mode='json') | {'execution_authority': NO_AUTHORITY, 'mode': MODE}
-
-
-class StrategyTriage(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-
-    symbol: StrictStr
-    grade: StrictInt | None = Field(ge=1, le=3)
-    note: StrictStr | None = Field(default=None, max_length=200)
-
-    @field_validator('symbol')
-    @classmethod
-    def valid_symbol(cls, value: str) -> str:
-        return _normalized_symbol(value)
-
-    @field_validator('note')
-    @classmethod
-    def sanitize_note(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        text = re.sub(r'<[^<>]*>', '', value).replace('<', '').replace('>', '')
-        text = ''.join(c if unicodedata.category(c) not in ('Cc', 'Cf') else ' ' for c in text)
-        return ' '.join(text.split()) or None
-
-
-_TRIAGE_ROWS = TypeAdapter(dict[str, StrategyTriage])
-
-
-class TriageLimitError(ValueError):
-    """Raised when stored triage symbols exceed MAX_TRIAGE_ITEMS."""
 
 
 def _playbook_summary(document: EpisodeNote | RuleCard) -> dict:
@@ -251,60 +227,39 @@ def _atomic_write(path: Path, payload: bytes) -> None:
 class StrategyLab:
     def __init__(self, dataset_root: Path, preferences_path: Path, *,
                  playbooks: StrategyPlaybooks | None = None,
-                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
+                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 market_data=None, news_service=None,
+                 event_calendar_root: Path | None = None):
         self.tape_root = dataset_root / 'tape'
         self.scoreboard_path = dataset_root / 'scoreboard-v1/scoreboard.json'
         self.preferences_path = preferences_path
         self.playbooks = playbooks
         self.clock = clock
+        self.market_data = market_data
+        self.news_service = news_service
+        self.event_calendar_root = Path(event_calendar_root) if event_calendar_root is not None else Path(__file__).resolve().parents[3]
         self._preferences_lock = RLock()
-        self._triage_lock = RLock()
+        self._universe_lock = RLock()
+        self._universe_cache: dict[tuple, tuple[datetime, dict]] = {}
+        self._radar_lock = RLock()
+        self._radar_cache: dict[tuple, tuple[datetime, dict]] = {}
 
     def preferences(self) -> StrategyPreferences:
         with self._preferences_lock:
             try:
                 return StrategyPreferences.model_validate_json(self.preferences_path.read_bytes())
             except FileNotFoundError:
-                return StrategyPreferences(enabled_strategy_ids=list(SWING_STRATEGY_CATALOG),
+                default_ids = [
+                    strategy_id for strategy_id, meta in SWING_STRATEGY_CATALOG.items()
+                    if meta.get('standalone_entry', True)
+                ]
+                return StrategyPreferences(enabled_strategy_ids=default_ids,
                                            chart_preset='jlaw_vcp', playbook_lens='standard',
                                            risk_per_trade_pct=Decimal('1.0'))
 
     def save(self, preferences: StrategyPreferences) -> None:
         with self._preferences_lock:
             _atomic_write(self.preferences_path, preferences.model_dump_json(indent=2).encode('utf-8'))
-
-    @property
-    def triage_path(self) -> Path:
-        return self.preferences_path.with_name('strategy-triage.json')
-
-    def _triage_rows(self) -> dict[str, StrategyTriage]:
-        try:
-            rows = _TRIAGE_ROWS.validate_json(self.triage_path.read_bytes())
-        except FileNotFoundError:
-            return {}
-        if any(symbol != item.symbol or item.grade is None for symbol, item in rows.items()):
-            raise ValueError('Invalid stored triage flags')
-        return rows
-
-    def triage(self) -> list[dict]:
-        with self._triage_lock:
-            return [item.model_dump() for _, item in sorted(self._triage_rows().items())]
-
-    def save_triage(self, item: StrategyTriage) -> dict | None:
-        with self._triage_lock:
-            rows = self._triage_rows()
-            if item.grade is None:
-                if rows.pop(item.symbol, None) is None:
-                    return None
-            else:
-                if item.symbol not in rows and len(rows) >= MAX_TRIAGE_ITEMS:
-                    raise TriageLimitError('Strategy triage limit reached')
-                previous = rows.get(item.symbol)
-                if previous is not None and 'note' not in item.model_fields_set:
-                    item = item.model_copy(update={'note': previous.note})
-                rows[item.symbol] = item
-            _atomic_write(self.triage_path, _TRIAGE_ROWS.dump_json(dict(sorted(rows.items())), indent=2))
-            return item.model_dump() if item.grade is not None else None
 
     def holdout_reserved_from(self) -> date | None:
         raw = self.scoreboard()
@@ -357,13 +312,25 @@ class StrategyLab:
             raise ValueError('Invalid daily series')
         if series.coverage_start is None or series.coverage_start > cutoff:
             return _DailyTape()
-        first = series.coverage_start.astimezone(NEW_YORK).date()
+        first = series.coverage_start.astimezone(timezone.utc).date()
         last = cutoff.astimezone(NEW_YORK).date()
-        calendar = _calendar(first.year, last.year)
-        labels = calendar.sessions_in_range(first.isoformat(), last.isoformat())
-        sessions = tuple(label.date() for label in labels)
-        if len(labels) and calendar.session_close(labels[-1]) > cutoff:
-            sessions = sessions[:-1]
+        snap = load_xnys_calendar_snapshot(self.event_calendar_root)
+        if (snap is not None
+                and snap.coverage_start <= datetime.combine(first, time.min, tzinfo=NEW_YORK)
+                and snap.coverage_end >= datetime.combine(last + timedelta(days=1), time.min, tzinfo=NEW_YORK)):
+            raw_wins = [
+                w for w in snap.windows
+                if w.session == 'regular' and first <= w.start.astimezone(NEW_YORK).date() <= last
+            ]
+            if raw_wins and raw_wins[-1].end > cutoff:
+                raw_wins = raw_wins[:-1]
+            sessions = tuple(w.start.astimezone(NEW_YORK).date() for w in raw_wins)
+        else:
+            calendar = _calendar(first.year, last.year)
+            labels = calendar.sessions_in_range(first.isoformat(), last.isoformat())
+            sessions = tuple(label.date() for label in labels)
+            if len(labels) and calendar.session_close(labels[-1]) > cutoff:
+                sessions = sessions[:-1]
         if not sessions:
             return _DailyTape()
         last_day_end = datetime.combine(sessions[-1] + timedelta(days=1), time.min, tzinfo=NEW_YORK)
@@ -383,10 +350,165 @@ class StrategyLab:
         bars = []
         prefix = manifest.model_copy(update={'partitions': partitions})
         for row in read_rows(self.tape_root, series, end=effective_end, manifest=prefix):
-            day = row['event_at'].astimezone(NEW_YORK).date()
+            day = row['event_at'].astimezone(timezone.utc).date()
             if day in allowed:
                 bars.append(SwingBar(day, row['open'], row['high'], row['low'], row['close'], row['volume'], scale))
         return _DailyTape(tuple(bars), sessions)
+
+    def radar_universe(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(
+            (*BROAD_INDEX_SYMBOLS, *SECTOR_ETF_SYMBOLS, *(self.symbols() or DATASET_SYMBOLS))
+        ))
+
+    def load_universe_bars(
+        self,
+        universe: tuple[str, ...],
+        end: datetime,
+        *,
+        live: bool = True,
+        max_workers: int = 8,
+        ttl_seconds: int = 300,
+        force_refresh: bool = False,
+    ) -> dict:
+        from concurrent.futures import ThreadPoolExecutor
+
+        if live:
+            with self._universe_lock:
+                if not force_refresh:
+                    cached = self._universe_cache.get(universe)
+                    if cached is not None and timedelta(0) <= end - cached[0] < timedelta(seconds=ttl_seconds):
+                        return dict(cached[1])
+
+            def _one(sym: str):
+                try:
+                    tape = self.chart_daily_bars(sym, end)
+                    return sym, (tape.bars if tape.bars else None)
+                except (OSError, ValueError, ImportError):
+                    return sym, None
+
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                pairs = list(pool.map(_one, universe))
+            loaded = {sym: bars for sym, bars in pairs if bars}
+            with self._universe_lock:
+                self._universe_cache.clear()
+                self._universe_cache[universe] = (end, loaded)
+            return dict(loaded)
+
+        def _hist_one(sym: str):
+            try:
+                tape = self.chart_daily_bars(sym, end)
+                return sym, (tape.bars if tape.bars else None)
+            except (OSError, ValueError, ImportError):
+                return sym, None
+
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            pairs = list(pool.map(_hist_one, universe))
+        return {sym: bars for sym, bars in pairs if bars}
+
+    def compute_live_radar(
+        self,
+        *,
+        account_equity: Decimal = Decimal('100000'),
+        enabled_strategy_ids: Sequence[str] | None = None,
+        risk_per_trade_pct: Decimal = Decimal('1.0'),
+        cutoff_day_override: date | None = None,
+        end: datetime | None = None,
+        ttl_seconds: int = 300,
+        force_refresh: bool = False,
+    ) -> dict:
+        from concurrent.futures import ThreadPoolExecutor
+
+        now_end = end if end is not None else self.clock()
+        universe = self.radar_universe()
+        enabled_tuple = tuple(enabled_strategy_ids) if enabled_strategy_ids is not None else ()
+        if cutoff_day_override is None:
+            radar_key = (
+                str(account_equity),
+                enabled_tuple,
+                str(risk_per_trade_pct),
+                universe,
+            )
+            if not force_refresh:
+                with self._radar_lock:
+                    cached = self._radar_cache.get(radar_key)
+                    if cached is not None and timedelta(0) <= now_end - cached[0] < timedelta(seconds=ttl_seconds):
+                        return cached[1]
+            loaded = self.load_universe_bars(
+                universe, now_end, live=True, ttl_seconds=ttl_seconds, force_refresh=force_refresh,
+            )
+            cutoff_day = max(
+                (bars[-1].day for bars in loaded.values()),
+                default=now_end.astimezone(NEW_YORK).date(),
+            )
+            earnings_map: dict[str, dict] = {}
+            if self.news_service is not None:
+                earn_syms = [
+                    sym for sym in loaded
+                    if sym not in BROAD_INDEX_SYMBOLS and sym not in SECTOR_ETF_SYMBOLS
+                ]
+                if earn_syms:
+                    def _earn_one(sym: str):
+                        try:
+                            info = self.news_service.earnings(sym)
+                            return sym, (info if isinstance(info, dict) else None)
+                        except Exception:
+                            return sym, None
+
+                    with ThreadPoolExecutor(max_workers=8) as pool:
+                        for sym, info in pool.map(_earn_one, earn_syms):
+                            if info is not None:
+                                earnings_map[sym] = info
+            cal_snap = load_xnys_calendar_snapshot(self.event_calendar_root)
+            event_feed = load_verified_event_calendar(self.event_calendar_root)
+            event_day = now_end.astimezone(NEW_YORK).date()
+            payload = build_premarket_radar(
+                cutoff_day=cutoff_day,
+                series_by_symbol=loaded,
+                calendar=cal_snap,
+                event_feed=event_feed,
+                account_equity=account_equity,
+                risk_per_trade_pct=risk_per_trade_pct,
+                playbooks=self.playbooks.index if self.playbooks else None,
+                earnings_by_symbol=earnings_map,
+                enabled_strategy_ids=enabled_tuple or None,
+                event_day=event_day,
+            )
+            with self._radar_lock:
+                self._radar_cache.clear()
+                self._radar_cache[radar_key] = (now_end, payload)
+            return payload
+
+        loaded = self.load_universe_bars(universe, now_end, live=False)
+        cal_snap = load_xnys_calendar_snapshot(self.event_calendar_root)
+        event_feed = load_verified_event_calendar(self.event_calendar_root)
+        return build_premarket_radar(
+            cutoff_day=cutoff_day_override,
+            series_by_symbol=loaded,
+            calendar=cal_snap,
+            event_feed=event_feed,
+            account_equity=account_equity,
+            risk_per_trade_pct=risk_per_trade_pct,
+            playbooks=self.playbooks.index if self.playbooks else None,
+            earnings_by_symbol={},
+            enabled_strategy_ids=enabled_tuple or None,
+            event_day=cutoff_day_override,
+        )
+
+    def chart_daily_bars(self, symbol: str, cutoff: datetime, *, history_days: int | None = None,
+                         backfill: bool = False) -> _DailyTape:
+        if self.market_data is not None:
+            if history_days is not None or backfill:
+                try:
+                    bars, sessions = self.market_data.daily_bars(
+                        symbol, cutoff, history_days=history_days, backfill=backfill,
+                    )
+                except TypeError:
+                    bars, sessions = self.market_data.daily_bars(symbol, cutoff)
+            else:
+                bars, sessions = self.market_data.daily_bars(symbol, cutoff)
+            if bars:
+                return _DailyTape(tuple(bars), tuple(sessions))
+        return self.bars(symbol, cutoff)
 
     def symbols(self) -> list[str]:
         directory = self.tape_root / 'equity'
@@ -608,56 +730,161 @@ def strategies_router(store, *, allowed_origin: str, strategies: StrategyLab) ->
                 'price_scale': checklist['price_scale'], 'series': _indicator_series(stock, spy_bars, count),
                 'checklist': checklist, 'execution_authority': NO_AUTHORITY}
 
+    _annotations_lock = Lock()
+    _annotations_cache: OrderedDict[tuple, tuple[datetime, dict]] = OrderedDict()
+
     @router.get('/chart-annotations', dependencies=[Depends(read_guard)])
     def chart_annotations(symbol: str = '', lens: str = 'jlaw_vcp', timeframe: str = '1day',
-                          limit: str = '180', cutoff: str | None = None):
-        key, count = _symbol(symbol), _limit(limit, floor=60, ceiling=365)
+                          limit: str = '180', cutoff: str | None = None,
+                          session_mode: str = '23h', vp_window: str = '60'):
+        key = _symbol(symbol)
         _chart_lens(lens)
         if timeframe not in TIMEFRAMES:
             raise HTTPException(400, 'Invalid chart timeframe')
+        limit_ceiling = 1500 if timeframe == '1day' else (600 if timeframe == '1week' else 2500)
+        count = _limit(limit, floor=60, ceiling=limit_ceiling)
+        if session_mode not in ('23h', 'rth'):
+            raise HTTPException(400, 'Invalid chart session')
+        if vp_window not in ('60', '120'):
+            raise HTTPException(400, 'Invalid volume profile window')
         day, end = _chart_cutoff(cutoff, strategies.clock())
-        if timeframe not in SWING_TIMEFRAMES and day is None:
-            return build_chart_annotations(key, (), lens=lens, timeframe=timeframe, limit=count)
-        stock = daily(key, end)
+        ann_key = (key, lens, timeframe, count, session_mode, vp_window)
+        if day is None:
+            with _annotations_lock:
+                hit = _annotations_cache.get(ann_key)
+                if hit is not None and timedelta(0) <= end - hit[0] < timedelta(seconds=30):
+                    _annotations_cache.move_to_end(ann_key)
+                    return hit[1]
+
+        def chart_earnings(ticker: str) -> tuple[str | None, dict | None]:
+            if strategies.news_service is None:
+                return None, None
+            try:
+                info = strategies.news_service.earnings(ticker)
+            except Exception:
+                return None, None
+            if not isinstance(info, dict) or not info.get('configured'):
+                return None, None
+            next_date = info.get('next_date')
+            days = info.get('days_to_earnings')
+            if isinstance(info.get('notice'), str) and info['notice']:
+                notice = info['notice']
+            elif isinstance(next_date, str) and next_date:
+                notice = (
+                    f'{ticker} 下次財報日 {next_date}（距今 {days} 交易日）'
+                    if days is not None else f'{ticker} 下次財報日 {next_date}'
+                )
+            else:
+                notice = f'{ticker} 未來 90 日無已公布財報日（Finnhub）'
+            return notice, info
+
+        if timeframe not in SWING_TIMEFRAMES:
+            if day is not None:
+                stock = daily(key, end)
+                if not stock.bars or stock.bars[-1].day != day:
+                    raise HTTPException(400, 'Cutoff must name a local finalized session')
+                return build_chart_annotations(key, (), lens=lens, timeframe=timeframe, limit=count, cutoff_day=day)
+            _, earnings_event = chart_earnings(key)
+            if strategies.market_data is not None:
+                try:
+                    intraday = strategies.market_data.intraday_bars(
+                        key, timeframe, session=session_mode, limit=count, now=strategies.clock())
+                except (OSError, ValueError):
+                    raise HTTPException(503, 'Chart intraday data unavailable') from None
+                built = build_chart_annotations(
+                    key, (), lens=lens, timeframe=timeframe, limit=count,
+                    intraday_candles=intraday.get('candles', []), session_mode=session_mode,
+                    earnings_event=earnings_event)
+                with _annotations_lock:
+                    _annotations_cache[ann_key] = (end, built)
+                    _annotations_cache.move_to_end(ann_key)
+                    while len(_annotations_cache) > 64:
+                        _annotations_cache.popitem(last=False)
+                return built
+            return build_chart_annotations(key, (), lens=lens, timeframe=timeframe, limit=count,
+                                           earnings_event=earnings_event)
+
+        history_days = 3650 if timeframe == '1week' else 1825
+
+        def chart_daily(ticker: str, until: datetime) -> _DailyTape:
+            try:
+                return strategies.chart_daily_bars(
+                    ticker, until, history_days=history_days, backfill=True,
+                )
+            except (OSError, ValueError, ImportError):
+                raise HTTPException(503, 'Local daily tape unavailable') from None
+
+        stock = chart_daily(key, end) if day is None else daily(key, end)
         if day is not None and (not stock.bars or stock.bars[-1].day != day):
             raise HTTPException(400, 'Cutoff must name a local finalized session')
-        if timeframe not in SWING_TIMEFRAMES:
-            return build_chart_annotations(key, (), lens=lens, timeframe=timeframe, limit=count, cutoff_day=day)
         if not stock.bars:
             raise HTTPException(404, 'No finalized daily bars')
         benchmark = ()
         if lens != 'none':
-            spy = stock if key == 'SPY' else daily('SPY', end)
+            spy = stock if key == 'SPY' else (chart_daily('SPY', end) if day is None else daily('SPY', end))
             benchmark = _spy_bars(stock, spy)
+        # Finnhub does not serve point-in-time historical earnings; suppress live earnings when cutoff is pinned.
+        earnings_notice, earnings_event = (None, None) if day is not None else chart_earnings(key)
         try:
             calendar = _calendar(stock.bars[0].day.year, stock.bars[-1].day.year)
-            return build_chart_annotations(key, stock.bars, benchmark, lens=lens, timeframe=timeframe,
-                                           limit=count, cutoff_day=day,
-                                           replay_end_before=strategies.holdout_reserved_from(),
-                                           calendar=calendar)
+            built = build_chart_annotations(key, stock.bars, benchmark, lens=lens, timeframe=timeframe,
+                                            limit=count, cutoff_day=day,
+                                            replay_end_before=strategies.holdout_reserved_from(),
+                                            calendar=calendar, vp_window=int(vp_window),
+                                            earnings_notice=earnings_notice, earnings_event=earnings_event)
+            if day is None:
+                with _annotations_lock:
+                    _annotations_cache[ann_key] = (end, built)
+                    _annotations_cache.move_to_end(ann_key)
+                    while len(_annotations_cache) > 64:
+                        _annotations_cache.popitem(last=False)
+            return built
         except (ImportError, ValueError):
             raise HTTPException(503, 'Local chart annotations unavailable') from None
 
-    @router.get('/triage', dependencies=[Depends(read_guard)])
-    def get_triage():
-        try:
-            return {'items': strategies.triage(), 'execution_authority': NO_AUTHORITY}
-        except (OSError, ValueError):
-            raise HTTPException(503, 'Strategy triage unavailable') from None
+    import threading as _threading
+    _breadth_lock = _threading.Lock()
+    _breadth_cache: dict[tuple, tuple[datetime, dict]] = {}
 
-    @router.post('/triage', dependencies=[Depends(write_guard)])
-    async def set_triage(request: Request):
-        try:
-            item = StrategyTriage.model_validate(await request.json())
-        except ValueError:
-            raise HTTPException(422, 'Invalid strategy triage') from None
-        try:
-            written = await run_in_threadpool(strategies.save_triage, item)
-        except TriageLimitError:
-            raise HTTPException(400, 'Strategy triage limit reached') from None
-        except (OSError, ValueError):
-            raise HTTPException(503, 'Strategy triage unavailable') from None
-        return {'item': written, 'execution_authority': NO_AUTHORITY}
+    @router.get('/breadth', dependencies=[Depends(read_guard)])
+    def breadth(cutoff: str | None = None):
+        day, end = _chart_cutoff(cutoff, strategies.clock())
+        universe = strategies.radar_universe()
+        if day is None:
+            cache_key = universe
+            with _breadth_lock:
+                cached = _breadth_cache.get(cache_key)
+                if cached is not None and timedelta(0) <= end - cached[0] < timedelta(seconds=300):
+                    return cached[1]
+            loaded = strategies.load_universe_bars(universe, end, live=True)
+            with _breadth_lock:
+                cached = _breadth_cache.get(cache_key)
+                if cached is not None and timedelta(0) <= end - cached[0] < timedelta(seconds=300):
+                    return cached[1]
+                cutoff_day = max(
+                    (bars[-1].day for bars in loaded.values()), default=end.astimezone(NEW_YORK).date()
+                )
+                result = compute_market_breadth(loaded, cutoff_day=cutoff_day)
+                _breadth_cache.clear()
+                _breadth_cache[cache_key] = (end, result)
+                return result
+        loaded = strategies.load_universe_bars(universe, end, live=False)
+        return compute_market_breadth(loaded, cutoff_day=day)
+
+    @router.get('/radar', dependencies=[Depends(read_guard)])
+    def radar(account_equity: str = '100000', cutoff: str | None = None):
+        from starlette.responses import JSONResponse
+        equity = _account_equity(account_equity)
+        day, end = _chart_cutoff(cutoff, strategies.clock())
+        current = preferences()
+        payload = strategies.compute_live_radar(
+            account_equity=equity,
+            enabled_strategy_ids=current.enabled_strategy_ids,
+            risk_per_trade_pct=current.risk_per_trade_pct,
+            cutoff_day_override=day,
+            end=end,
+        )
+        return JSONResponse(payload, headers={'cache-control': 'no-store'})
 
     @router.get('/pinescript', dependencies=[Depends(read_guard)])
     def pinescript(lens: str = 'jlaw_vcp'):

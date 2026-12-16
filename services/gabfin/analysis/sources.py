@@ -10,8 +10,10 @@ actually has. Three sources, three honesty rules:
 - The capability source reports the feeds that were actually probed. It
   never reports a feed it did not measure.
 """
-from datetime import datetime, timezone
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Callable, Iterable, Sequence
 from uuid import UUID
 
@@ -45,6 +47,10 @@ UNVENUED_SOURCES: frozenset[str] = frozenset({'massive'})
 #: the contract. A vendor provenance counts: it names where the bars
 #: came from, which is what the indicator needs to say.
 ACCEPTED_COVERAGES: frozenset[str] = frozenset(SourceCoverage.__args__)
+
+_TAPE_CACHE_LOCK = Lock()
+_TAPE_BARS_CACHE: OrderedDict[tuple, tuple[PriceBar, ...]] = OrderedDict()
+_TAPE_CACHE_MAX = 64
 
 
 class TapeBarSource(BarSource):
@@ -112,7 +118,27 @@ class TapeBarSource(BarSource):
             raise ValueError('Tape partitions do not match the manifest')
 
     def bars(self, instrument_id: UUID, timeframe: Timeframe) -> Sequence[PriceBar]:
-        from gabfin.storage.tape import read_rows
+        from gabfin.storage.tape import manifest_path, read_rows, stored_partition_paths
+
+        series = self._series(timeframe)
+        mpath = manifest_path(self._root, series)
+        stat = mpath.stat()
+        on_disk = tuple(sorted(stored_partition_paths(self._root, series)))
+        cache_key = (
+            str(self._root.resolve()),
+            self._symbol,
+            timeframe.count,
+            timeframe.unit.value,
+            self._source,
+            stat.st_mtime_ns,
+            stat.st_size,
+            on_disk,
+        )
+        with _TAPE_CACHE_LOCK:
+            hit = _TAPE_BARS_CACHE.get(cache_key)
+            if hit is not None:
+                _TAPE_BARS_CACHE.move_to_end(cache_key)
+                return hit
 
         manifest = self._manifest(timeframe)
         from hashlib import sha256
@@ -121,8 +147,8 @@ class TapeBarSource(BarSource):
                 raise ValueError('Tape partition checksum mismatch')
         self._refuse_inconsistent_partitions(manifest, timeframe)
         self._check_coverage(manifest.series.venue_coverage)
-        rows = read_rows(self._root, self._series(timeframe), manifest=manifest)
-        return tuple(
+        rows = read_rows(self._root, series, manifest=manifest)
+        parsed = tuple(
             PriceBar(
                 event_at=row['event_at'],
                 open=row['open'],
@@ -133,6 +159,12 @@ class TapeBarSource(BarSource):
             )
             for row in rows
         )
+        with _TAPE_CACHE_LOCK:
+            _TAPE_BARS_CACHE[cache_key] = parsed
+            _TAPE_BARS_CACHE.move_to_end(cache_key)
+            while len(_TAPE_BARS_CACHE) > _TAPE_CACHE_MAX:
+                _TAPE_BARS_CACHE.popitem(last=False)
+        return parsed
 
     def coverage_of(self, timeframe: Timeframe) -> SourceCoverage:
         """The coverage the stored series was written with.
@@ -153,12 +185,58 @@ class TapeBarSource(BarSource):
 class FredMacroSource(MacroSource):
     """FRED observations, with the release date left exactly as FRED said."""
 
-    def __init__(self, client, *, clock: Callable[[], datetime] | None = None):
+    def __init__(self, client, *, clock: Callable[[], datetime] | None = None,
+                 ttl_seconds: float = 900.0):
         self._client = client
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._ttl = timedelta(seconds=max(0.0, float(ttl_seconds)))
+        self._lock = Lock()
+        self._series_locks: dict[str, Lock] = {}
+        self._cache: OrderedDict[str, tuple[datetime, tuple[dict, ...]]] = OrderedDict()
+
+    def _lock_for(self, series_id: str) -> Lock:
+        with self._lock:
+            lock = self._series_locks.get(series_id)
+            if lock is None:
+                lock = Lock()
+                self._series_locks[series_id] = lock
+            return lock
 
     def observations(self, series_id: str) -> list[dict]:
-        return list(self._client.observations(series_id))
+        if self._ttl <= timedelta(0):
+            return list(self._client.observations(series_id))
+        now = self._clock()
+        with self._lock:
+            cached = self._cache.get(series_id)
+            if cached is not None and timedelta(0) <= now - cached[0] < self._ttl:
+                self._cache.move_to_end(series_id)
+                if isinstance(cached[1], Exception):
+                    raise cached[1]
+                return list(cached[1])
+        series_lock = self._lock_for(series_id)
+        with series_lock:
+            now = self._clock()
+            with self._lock:
+                cached = self._cache.get(series_id)
+                if cached is not None and timedelta(0) <= now - cached[0] < self._ttl:
+                    self._cache.move_to_end(series_id)
+                    if isinstance(cached[1], Exception):
+                        raise cached[1]
+                    return list(cached[1])
+            try:
+                fresh = tuple(dict(row) for row in self._client.observations(series_id))
+            except Exception as exc:
+                if 'returned 400' in str(exc) or 'returned 404' in str(exc):
+                    with self._lock:
+                        self._cache[series_id] = (self._clock(), exc)
+                        self._cache.move_to_end(series_id)
+                raise
+            with self._lock:
+                self._cache[series_id] = (self._clock(), fresh)
+                self._cache.move_to_end(series_id)
+                while len(self._cache) > 32:
+                    self._cache.popitem(last=False)
+            return list(fresh)
 
 
 class MeasuredCapabilities:

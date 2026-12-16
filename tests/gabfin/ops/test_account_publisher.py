@@ -400,7 +400,8 @@ def test_real_reader_output_is_accepted_by_the_publisher(tmp_path):
     import json
     account = dict(id='paper-1', status='ACTIVE', currency='USD', equity='100',
                    cash='50', buying_power='200', trading_blocked=False, account_blocked=False)
-    positions = [dict(symbol='EXTERNAL', side='short', qty='2', market_value='-150')]
+    positions = [dict(symbol='EXTERNAL', side='short', qty='2', market_value='-150',
+                      avg_entry_price='80', current_price='75', unrealized_pl='10')]
     orders = [dict(id='external-order', symbol='UNKNOWN', side='buy', qty='3',
                    filled_qty='1', status='new', limit_price='5')]
     def transport(request):
@@ -421,5 +422,8 @@ def test_real_reader_output_is_accepted_by_the_publisher(tmp_path):
     view = store.snapshot('owner')
     assert view['quality'] == 'fresh'
     assert view['observation']['positions'][0]['symbol'] == 'EXTERNAL'
+    assert view['observation']['positions'][0]['avg_entry_price'] == '80'
+    assert view['observation']['positions'][0]['current_price'] == '75'
+    assert view['observation']['positions'][0]['unrealized_pl'] == '10'
     assert view['observation']['orders'][0]['broker_id'] == 'external-order'
     assert view['observation']['max_weight'] == '1.5'

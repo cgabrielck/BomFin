@@ -25,10 +25,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from hashlib import sha256
+import ctypes
 import json
 import os
 from pathlib import Path
-from uuid import UUID
+import re
+import shutil
+import sqlite3
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -40,6 +45,9 @@ from gabfin.strategies.orb_data import ORBMarketEvidence
 
 #: The strategy this module installs. It is the only approved ORB design.
 STRATEGY_VERSION = 'spy-orb-paper-v1'
+
+#: The only underlying symbol approved for ORB paper execution.
+APPROVED_SYMBOL = 'SPY'
 
 #: The environment variable naming the deployment descriptor.
 DEPLOYMENT_ENV = 'GABFIN_ORB_DEPLOYMENT'
@@ -79,8 +87,52 @@ FORBIDDEN_FIELDS = frozenset((
 ))
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_VALID_SYMBOL = re.compile(r'[A-Z][A-Z0-9.-]{0,14}')
+
+
+def _parse_epoch_timestamp(stamp):
+    """Parse Massive nanosecond, microsecond, or millisecond epoch integers cleanly."""
+    if isinstance(stamp, bool):
+        return None
+    try:
+        raw = int(stamp)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if raw <= 0:
+        return None
+    try:
+        if raw >= 10**17:
+            return _EPOCH + timedelta(microseconds=raw // 1000)
+        if raw >= 10**14:
+            return _EPOCH + timedelta(microseconds=raw)
+        return _EPOCH + timedelta(milliseconds=raw)
+    except OverflowError:
+        return None
+
+
+def _pinned_strategy_symbol() -> str:
+    """Read the pinned ORB symbol from config/spy-orb-paper.json and enforce SPY-only execution."""
+    config_path = Path(__file__).resolve().parents[3] / 'config' / 'spy-orb-paper.json'
+    try:
+        payload = json.loads(config_path.read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, ValueError):
+        raise ORBSetupError('orb_strategy_config_unreadable') from None
+    if not isinstance(payload, dict) or payload.get('symbol') != APPROVED_SYMBOL:
+        raise ORBSetupError('orb_deployment_symbol_mismatch')
+    return APPROVED_SYMBOL
+
+
 class ORBSetupError(ValueError):
     """A stable refusal reason; never carries a secret or provider payload."""
+
+
+def _open_readonly_sqlite(path: Path) -> sqlite3.Connection:
+    """Open SQLite read-only without creating -wal/-shm sidecars when no WAL exists."""
+    resolved = path.resolve()
+    wal = resolved.with_name(resolved.name + '-wal')
+    query = '?mode=ro' if wal.exists() else '?mode=ro&immutable=1'
+    return sqlite3.connect(resolved.as_uri() + query, uri=True)
 
 
 # --- deployment descriptor -------------------------------------------------
@@ -152,8 +204,8 @@ class ORBDeployment(BaseModel):
             raise ORBSetupError('orb_deployment_strategy_mismatch')
         if self.broker_environment != 'alpaca_paper':
             raise ORBSetupError('orb_deployment_broker_environment_invalid')
-        if not self.symbol.isalpha() or not self.symbol.isupper():
-            raise ORBSetupError('orb_deployment_invalid')
+        if self.symbol != _pinned_strategy_symbol():
+            raise ORBSetupError('orb_deployment_symbol_mismatch')
         if self.source != 'massive':
             raise ORBSetupError('orb_deployment_source_unsupported')
         for name in ('account_id', 'broker_account_id', 'policy_version', 'calendar_id',
@@ -170,12 +222,17 @@ class ORBDeployment(BaseModel):
             raise ORBSetupError('orb_deployment_path_outside_runtime')
         if root.parts and (root.drive or root.anchor):
             raise ORBSetupError('orb_deployment_path_outside_runtime')
+        seen_paths: set[str] = set()
         for name in ('governance_db', 'oms_db', 'risk_basis_db', 'orb_state_db', 'desk_db',
                      'policy_file'):
             value = Path(getattr(self, name))
             if value.is_absolute() or value.drive or value.anchor \
                     or '..' in value.parts or not value.parts:
                 raise ORBSetupError('orb_deployment_path_outside_runtime')
+            normalized = os.path.normcase(os.path.normpath(str(value)))
+            if normalized in seen_paths:
+                raise ORBSetupError('orb_deployment_duplicate_paths')
+            seen_paths.add(normalized)
         return self
 
     def resolve(self, base):
@@ -190,10 +247,22 @@ class ORBDeployment(BaseModel):
         root = candidate if candidate.is_absolute() else base / candidate
         root = root.resolve()
         values = {}
+        resolved_targets: set[str] = set()
+        existing_resolved: list[Path] = []
         for name in ('governance_db', 'oms_db', 'risk_basis_db', 'orb_state_db', 'desk_db',
                      'policy_file'):
             target = Path(getattr(self, name))
-            values[name] = (root / target).resolve() if not target.is_absolute() else target
+            resolved = (root / target).resolve() if not target.is_absolute() else target.resolve()
+            key = os.path.normcase(str(resolved))
+            if key in resolved_targets:
+                raise ORBSetupError('orb_deployment_duplicate_paths')
+            if resolved.exists():
+                for prior in existing_resolved:
+                    if os.path.samefile(resolved, prior):
+                        raise ORBSetupError('orb_deployment_duplicate_paths')
+                existing_resolved.append(resolved)
+            resolved_targets.add(key)
+            values[name] = resolved
         values['runtime_dir'] = root
         return values
 
@@ -224,21 +293,34 @@ class GovernanceApprovalLookup:
         return connection
 
     def register(self, policy):
-        """Record an owner-approved policy. Draft policies are refused."""
+        """Record an owner-approved policy without silently overwriting conflicting approvals."""
         policy = PolicyVersion.model_validate_json(policy.model_dump_json())
-        if policy.status != 'approved' or policy.approval_hash is None:
+        if (policy.status != 'approved' or policy.approval_hash is None
+                or len(policy.approval_hash) != 64 or policy.approved_at is None):
             raise ORBSetupError('orb_policy_approval_required')
         if policy.version != self.policy_version:
             raise ORBSetupError('orb_policy_version_mismatch')
         connection = self._connect()
         try:
             connection.execute('BEGIN IMMEDIATE')
-            connection.execute('''INSERT OR REPLACE INTO orb_policy_approvals(
+            existing = connection.execute(
+                'SELECT approval_hash FROM orb_policy_approvals WHERE policy_version=?',
+                (policy.version,),
+            ).fetchone()
+            if existing is not None:
+                if existing[0] != policy.approval_hash:
+                    connection.rollback()
+                    raise ORBSetupError('orb_policy_approval_conflict')
+                connection.commit()
+                return policy.approval_hash
+            connection.execute('''INSERT INTO orb_policy_approvals(
                 policy_version,approval_hash,approved_at,owner_id) VALUES(?,?,?,?)''',
                 (policy.version, policy.approval_hash,
-                 policy.approved_at.isoformat() if policy.approved_at else '',
+                 policy.approved_at.isoformat(),
                  str(policy.version)))
             connection.commit()
+        except ORBSetupError:
+            raise
         except Exception:
             connection.rollback()
             raise ORBSetupError('orb_policy_approval_unavailable') from None
@@ -249,8 +331,10 @@ class GovernanceApprovalLookup:
     def __call__(self, policy_version):
         if policy_version != self.policy_version:
             return None
+        if self.path.is_symlink() or not self.path.is_file():
+            return None
         try:
-            connection = self._connect()
+            connection = _open_readonly_sqlite(self.path)
             try:
                 row = connection.execute('''SELECT approval_hash FROM orb_policy_approvals
                     WHERE policy_version=?''', (str(policy_version),)).fetchone()
@@ -315,43 +399,55 @@ class MassiveORBIngress:
     def _quote(self, now):
         """Read one live quote, or None when the provider cannot be trusted.
 
-        The stock snapshot route answers with the ticker object itself
-        (``{"ticker": "SPY", "last_quote": {...}}``); the single-entity
-        reference route answers with ``{"results": {...}}``. Both shapes are
-        accepted, but a price pair without its own provider time is not a
-        fact about the market, so it is dropped.
+        Live Massive stock snapshots return ``{"ticker": {"ticker": "SPY",
+        "updated": <ns>, "lastQuote": {"p": bid, "P": ask, "t": <ns>}}}``;
+        single-entity test fixtures may return ``results`` / ``last_quote``
+        with millisecond timestamps. Either shape is validated strictly, and
+        quotes older than ``QUOTE_MAX_AGE_SECONDS`` fail closed.
         """
         payload = self.rest(self.paths.snapshot)
         if not isinstance(payload, dict):
             return None
-        body = payload.get('results')
-        if body is None:
-            body = payload
-        if isinstance(body, list):
-            if len(body) != 1:
-                return None
-            body = body[0]
+        if isinstance(payload.get('ticker'), dict):
+            body = payload['ticker']
+        else:
+            body = payload.get('results')
+            if body is None:
+                body = payload
+            if isinstance(body, list):
+                if len(body) != 1:
+                    return None
+                body = body[0]
         if not isinstance(body, dict):
             return None
         if body.get('ticker') not in (None, self.symbol):
             return None
-        quote = body.get('last_quote')
-        if not isinstance(quote, dict):
+        nested_quote = body.get('lastQuote')
+        if not isinstance(nested_quote, dict):
+            nested_quote = body.get('last_quote')
+        if isinstance(nested_quote, dict):
+            quote = nested_quote
+            candidates = (
+                quote.get('t'),
+                quote.get('updated'),
+                quote.get('last_updated'),
+                quote.get('timestamp'),
+            )
+        else:
             quote = body
-        bid = quote.get('bid')
-        ask = quote.get('ask')
+            candidates = (
+                body.get('t'),
+                body.get('updated'),
+                body.get('last_updated'),
+                body.get('timestamp'),
+            )
+        bid = quote.get('bid') if quote.get('bid') is not None else quote.get('p')
+        ask = quote.get('ask') if quote.get('ask') is not None else quote.get('P')
         if bid is None or ask is None:
             return None
-        stamp = quote.get('updated')
-        if stamp is None:
-            stamp = quote.get('last_updated')
-        if stamp is None:
-            stamp = body.get('timestamp')
-        if stamp is None:
-            return None
-        try:
-            event_at = datetime.fromtimestamp(int(stamp) / 1000, tz=timezone.utc)
-        except (TypeError, ValueError, OverflowError, OSError):
+        stamp = next((candidate for candidate in candidates if candidate is not None), None)
+        event_at = _parse_epoch_timestamp(stamp)
+        if event_at is None:
             return None
         if event_at > now:
             return None
@@ -368,7 +464,8 @@ class MassiveORBIngress:
             return None
         if bid_point is None or ask_point is None:
             return None
-        if bid_point.price <= 0 or ask_point.price <= 0:
+        if (not bid_point.price.is_finite() or not ask_point.price.is_finite()
+                or bid_point.price <= 0 or ask_point.price <= 0):
             return None
         return bid_point, ask_point, event_at
 
@@ -488,6 +585,27 @@ def _require(condition, reason):
         raise ORBSetupError(reason)
 
 
+def _validate_orb_policy_document(policy: PolicyVersion, *, now: datetime,
+                                  trusted_approval_hash: str | None) -> tuple[bool, tuple[str, ...]]:
+    """Verify full content digest, past approval timestamp, and pinned ORB bounds."""
+    from gabfin.risk.policy import validate_policy
+
+    result = validate_policy(policy, now=now, trusted_approval_hash=trusted_approval_hash)
+    reasons = list(result.reason_codes)
+    if policy.approved_at is None:
+        reasons.append('approval_timestamp_missing')
+    bounds = policy.risk_bounds
+    if (tuple(policy.allowed_strategies) != (STRATEGY_VERSION,)
+            or tuple(policy.allowed_sessions) != ('regular',)
+            or tuple(policy.allowed_assets) != ('equity',)
+            or bounds.per_trade_risk != Decimal('.0025')
+            or bounds.daily_loss != Decimal('.01')
+            or bounds.runtime_drawdown != Decimal('.05')
+            or bounds.gross_exposure_leverage != Decimal('1')):
+        reasons.append('orb_policy_bounds_mismatch')
+    return len(reasons) == 0, tuple(reasons)
+
+
 def load_policy(deployment, path):
     """Load the approved policy document; a draft or missing policy refuses."""
     path = Path(path)
@@ -537,17 +655,19 @@ def build_calendar_reader(deployment, *, clock):
 
 def compose_orb_executor(deployment, *, policy, approval_lookup, basis, state, store,
                           broker, desk_bridge, governance, instrument, clock, ingress,
-                          owner, session_id):
+                          owner, session_id, instrument_lookup=None):
     """Compose the pinned ORB composition with trusted dependencies only."""
     from gabfin.strategies.orb_factory import compose_orb_paper
 
+    _require(deployment.symbol == _pinned_strategy_symbol(), 'orb_deployment_symbol_mismatch')
     adapter = _market_adapter(instrument, deployment)
     runtime, flush = compose_orb_paper(
         store=store, governance=governance, policy=policy,
         approval_lookup=approval_lookup, basis=basis, state=state, broker=broker,
         account_id=deployment.account_id, broker_account_id=deployment.broker_account_id,
         owner=owner, session_id=session_id, instrument=instrument, clock=clock,
-        market_adapter=adapter, market_source=ingress, desk_bridge=desk_bridge)
+        market_adapter=adapter, market_source=ingress, desk_bridge=desk_bridge,
+        instrument_lookup=instrument_lookup)
     return runtime, flush
 
 
@@ -588,6 +708,41 @@ def _install_registry(governance, deployment, policy, *, owner_id, clock):
     return selection
 
 
+def build_instrument_lookup(deployment, runtime_dir):
+    """Read-only position lookup so existing non-SPY holdings reconcile honestly without trading."""
+    known = {deployment.symbol: deployment.instrument_id}
+    instruments_db = Path(runtime_dir) / 'instruments.sqlite'
+    if instruments_db.is_file() and not instruments_db.is_symlink():
+        con = None
+        try:
+            con = _open_readonly_sqlite(instruments_db)
+            for sym, instrument_id in con.execute('SELECT symbol, id FROM research_instruments'):
+                if isinstance(sym, str):
+                    cleaned = sym.strip().upper()
+                    if cleaned and cleaned not in known:
+                        try:
+                            known[cleaned] = UUID(str(instrument_id))
+                        except ValueError:
+                            continue
+        except sqlite3.Error:
+            pass
+        finally:
+            if con is not None:
+                con.close()
+
+    def lookup(symbol):
+        if not isinstance(symbol, str):
+            return None
+        cleaned = symbol.strip().upper()
+        if cleaned in known:
+            return known[cleaned]
+        if _VALID_SYMBOL.fullmatch(cleaned):
+            return uuid5(NAMESPACE_URL, f'external-position:{cleaned}')
+        return None
+
+    return lookup
+
+
 def build_dependencies(deployment, *, base, environ=None):
     """Assemble the trusted dependency set from the local environment.
 
@@ -616,6 +771,8 @@ def build_dependencies(deployment, *, base, environ=None):
     runtime_dir = paths['runtime_dir']
     runtime_dir.mkdir(parents=True, exist_ok=True)
 
+    pinned_symbol = _pinned_strategy_symbol()
+    _require(deployment.symbol == pinned_symbol, 'orb_deployment_symbol_mismatch')
     policy = load_policy(deployment, paths['policy_file'])
     clock = lambda: datetime.now(timezone.utc)
     governance = Governance(paths['governance_db'], owner_id=deployment.owner_id, clock=clock)
@@ -623,8 +780,10 @@ def build_dependencies(deployment, *, base, environ=None):
 
     approval_lookup = GovernanceApprovalLookup(paths['governance_db'],
                                                policy_version=deployment.policy_version)
-    _require(approval_lookup(deployment.policy_version) is not None,
-             'orb_policy_approval_missing')
+    trusted_hash = approval_lookup(deployment.policy_version)
+    _require(trusted_hash is not None, 'orb_policy_approval_missing')
+    valid_policy, _ = _validate_orb_policy_document(policy, now=clock(), trusted_approval_hash=trusted_hash)
+    _require(valid_policy, 'orb_policy_invalid')
 
     basis = RiskBasisStore(paths['risk_basis_db'], owner_id=str(deployment.owner_id),
                            daily_loss=policy.risk_bounds.daily_loss,
@@ -633,11 +792,13 @@ def build_dependencies(deployment, *, base, environ=None):
     store = OutboxStore(paths['oms_db'])
     desk_bridge = DeskBridge(paths['desk_db'], owner_id=deployment.owner_id, clock=clock)
     broker = AlpacaPaperBroker(paper, clock=clock,
-                               symbol_lookup=lambda symbol: deployment.instrument_id
-                               if symbol == deployment.symbol else None)
+                               symbol_lookup=lambda instrument_id: pinned_symbol
+                               if instrument_id == deployment.instrument_id and deployment.symbol == pinned_symbol
+                               else None)
+    instrument_lookup = build_instrument_lookup(deployment, runtime_dir)
     return dict(policy=policy, approval_lookup=approval_lookup, basis=basis, state=state,
                 store=store, desk_bridge=desk_bridge, broker=broker, governance=governance,
-                clock=clock, paths=paths)
+                instrument_lookup=instrument_lookup, clock=clock, paths=paths)
 
 
 def build_ingress(deployment, *, clock, environ=None):
@@ -659,7 +820,8 @@ def build_ingress(deployment, *, clock, environ=None):
         except Exception:
             return None
 
-    return MassiveORBIngress(symbol=deployment.symbol, instrument_id=deployment.instrument_id,
+    _require(deployment.symbol == _pinned_strategy_symbol(), 'orb_deployment_symbol_mismatch')
+    return MassiveORBIngress(symbol=APPROVED_SYMBOL, instrument_id=deployment.instrument_id,
                               source=deployment.source, rest=client.get,
                               license_probe=license_probe,
                               calendar=build_calendar_reader(deployment, clock=clock),
@@ -725,8 +887,378 @@ def orb_executor_factory():
         broker=parts['broker'], desk_bridge=parts['desk_bridge'],
         governance=parts['governance'], instrument=deployment.instrument_id,
         clock=parts['clock'], ingress=ingress, owner=deployment.executor_owner,
-        session_id=deployment.executor_session_id)
+        session_id=deployment.executor_session_id,
+        instrument_lookup=parts['instrument_lookup'])
     return runtime, flush
+
+
+def _governance_needs_archive(path: Path, expected_owner: UUID, expected_artifact: bytes, expected_policy: str) -> bool:
+    if not path.is_file():
+        return False
+    con = None
+    try:
+        con = _open_readonly_sqlite(path)
+        owners = con.execute('SELECT owner FROM gov_identity').fetchall()
+        if len(owners) != 1 or owners[0][0] != str(expected_owner):
+            return True
+        state = con.execute('SELECT version, policy FROM gov_state WHERE id=1').fetchone()
+        if state is None:
+            return True
+        version, policy = state
+        if version == STRATEGY_VERSION:
+            if policy != expected_policy:
+                return True
+            row = con.execute(
+                "SELECT artifact FROM gov_deployments d JOIN gov_proposals p ON p.id=d.proposal "
+                "WHERE d.version=? AND d.action='activate' ORDER BY d.seq DESC LIMIT 1",
+                (version,),
+            ).fetchone()
+            if row is None or row[0] != expected_artifact:
+                return True
+        elif version != 'initial':
+            return True
+        return False
+    except sqlite3.Error:
+        return True
+    finally:
+        if con is not None:
+            con.close()
+
+
+def _risk_basis_needs_archive(path: Path, expected_owner: UUID, daily_loss: Decimal, drawdown: Decimal) -> bool:
+    if not path.is_file():
+        return False
+    con = None
+    try:
+        con = _open_readonly_sqlite(path)
+        row = con.execute('SELECT owner, daily_loss, drawdown FROM risk_basis_identity WHERE id=1').fetchone()
+        if row is None:
+            return True
+        return tuple(row) != (str(expected_owner), str(daily_loss), str(drawdown))
+    except sqlite3.Error:
+        return True
+    finally:
+        if con is not None:
+            con.close()
+
+
+def _acquire_win32_move_lock(path: Path) -> int:
+    """Acquire an OS-level handle allowing only delete/rename on Windows while blocking external writers/readers."""
+    k32 = ctypes.windll.kernel32
+    k32.CreateFileW.restype = ctypes.c_void_p
+    handle = k32.CreateFileW(
+        str(path),
+        0x80000000 | 0x40000000,  # GENERIC_READ | GENERIC_WRITE
+        0x00000004,               # FILE_SHARE_DELETE only
+        None,
+        3,                        # OPEN_EXISTING
+        0x80,                     # FILE_ATTRIBUTE_NORMAL
+        None,
+    )
+    if handle in (None, 0, -1, 0xFFFFFFFFFFFFFFFF):
+        raise ORBSetupError('orb_database_in_use')
+    return int(handle)
+
+
+def _close_win32_handle(handle: int) -> None:
+    try:
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+    except Exception:
+        pass
+
+
+def _archive_sqlite_bundles(db_paths: list[Path], archive_root: Path) -> list[str]:
+    """Hold exclusive locks across WAL checkpoint, collision preflight, move, and rollback."""
+    if not db_paths:
+        return []
+    archive_root = archive_root.resolve()
+    unique_dbs: list[Path] = []
+    seen_dbs: set[str] = set()
+    existing_dbs: list[Path] = []
+    for db_path in db_paths:
+        resolved = db_path.resolve()
+        key = os.path.normcase(str(resolved))
+        if key in seen_dbs:
+            raise ORBSetupError('orb_archive_conflict')
+        if resolved.exists():
+            for prior in existing_dbs:
+                if os.path.samefile(resolved, prior):
+                    raise ORBSetupError('orb_archive_conflict')
+            existing_dbs.append(resolved)
+        seen_dbs.add(key)
+        if db_path.is_symlink() or resolved.parent == archive_root:
+            raise ORBSetupError('orb_archive_conflict')
+        unique_dbs.append(resolved)
+
+    planned_dsts: set[str] = set()
+    for db_path in unique_dbs:
+        for suffix in ('', '-wal', '-shm'):
+            src = db_path.with_name(db_path.name + suffix)
+            if src.is_symlink():
+                raise ORBSetupError('orb_archive_conflict')
+            if src.exists():
+                dst = archive_root / src.name
+                dst_key = os.path.normcase(str(dst))
+                if dst.exists() or dst_key in planned_dsts:
+                    raise ORBSetupError('orb_archive_conflict')
+                planned_dsts.add(dst_key)
+
+    open_conns: list[tuple[Path, sqlite3.Connection]] = []
+    win_handles: list[int] = []
+    try:
+        # Hold exclusive SQLite locks simultaneously across ALL DBs while folding WALs.
+        for db_path in unique_dbs:
+            if not db_path.is_file():
+                continue
+            con = None
+            try:
+                con = sqlite3.connect(str(db_path), timeout=0.0, isolation_level=None)
+                con.execute('PRAGMA locking_mode=EXCLUSIVE')
+                con.execute('BEGIN EXCLUSIVE')
+                con.execute('COMMIT')
+                row = con.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+                if row is not None and row[0] != 0:
+                    raise ORBSetupError('orb_database_in_use')
+                con.execute('BEGIN EXCLUSIVE')
+                open_conns.append((db_path, con))
+                con = None
+            except sqlite3.OperationalError:
+                raise ORBSetupError('orb_database_in_use') from None
+            except sqlite3.DatabaseError:
+                pass
+            finally:
+                if con is not None:
+                    con.close()
+
+        conn_map = {id_path: con for id_path, con in open_conns}
+        moves: list[tuple[Path, Path]] = []
+        final_dsts: set[str] = set()
+
+        if os.name == 'nt':
+            # Acquire exclusive Win32 FILE_SHARE_DELETE handles per DB & sidecar while closing SQLite handle,
+            # keeping every remaining DB locked and holding all move locks through completion/rollback.
+            remaining = list(open_conns)
+            open_conns.clear()
+            try:
+                for idx, (db_path, con) in enumerate(remaining):
+                    con.close()
+                    win_handles.append(_acquire_win32_move_lock(db_path))
+                    for suffix in ('-wal', '-shm'):
+                        sidecar = db_path.with_name(db_path.name + suffix)
+                        if sidecar.exists():
+                            win_handles.append(_acquire_win32_move_lock(sidecar))
+                # Also lock any non-SQLite DB entries without open_conns entries
+                locked_paths = {p for p, _ in remaining}
+                for db_path in unique_dbs:
+                    if db_path in locked_paths:
+                        continue
+                    for suffix in ('', '-wal', '-shm'):
+                        src = db_path.with_name(db_path.name + suffix)
+                        if src.exists():
+                            win_handles.append(_acquire_win32_move_lock(src))
+            except Exception:
+                for _, c in remaining:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+                raise
+            del conn_map
+
+        for db_path in unique_dbs:
+            for suffix in ('', '-wal', '-shm'):
+                src = db_path.with_name(db_path.name + suffix)
+                if not src.exists():
+                    continue
+                dst = archive_root / src.name
+                dst_key = os.path.normcase(str(dst))
+                if dst.exists() or dst_key in final_dsts:
+                    raise ORBSetupError('orb_archive_conflict')
+                final_dsts.add(dst_key)
+                moves.append((src, dst))
+
+        if not moves:
+            return []
+
+        archive_root.mkdir(parents=True, exist_ok=True)
+        moved_pairs: list[tuple[Path, Path]] = []
+        try:
+            for src, dst in moves:
+                shutil.move(str(src), str(dst))
+                moved_pairs.append((src, dst))
+        except Exception:
+            for src, dst in reversed(moved_pairs):
+                try:
+                    if dst.exists() and not src.exists():
+                        shutil.move(str(dst), str(src))
+                except Exception:
+                    pass
+            raise ORBSetupError('orb_archive_failed') from None
+        return [src.name for src, _ in moved_pairs]
+    finally:
+        for _, con in open_conns:
+            try:
+                con.close()
+            except Exception:
+                pass
+        for h in win_handles:
+            _close_win32_handle(h)
+
+
+def _verify_clean_oms_ledger(oms_path: Path, account_id: str) -> bool:
+    """Return True only when the local OMS ledger has no active orders or open strategy lots."""
+    if not oms_path.exists():
+        return True
+    if oms_path.is_symlink() or not oms_path.is_file():
+        return False
+    from gabfin.oms.book import positions_in
+
+    con = None
+    try:
+        con = _open_readonly_sqlite(oms_path)
+        con.row_factory = sqlite3.Row
+        has_orders = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='oms_orders'"
+        ).fetchone()
+        if has_orders is None:
+            return True
+        active = con.execute(
+            "SELECT 1 FROM oms_orders WHERE status NOT IN ('FILLED', 'CANCELED', 'REJECTED', 'EXPIRED') LIMIT 1"
+        ).fetchone()
+        if active is not None:
+            return False
+        accounts = {account_id}
+        accounts.update(row[0] for row in con.execute('SELECT DISTINCT account_id FROM oms_orders').fetchall()
+                        if isinstance(row[0], str) and row[0])
+        for acct in accounts:
+            if positions_in(con, acct):
+                return False
+        return True
+    except Exception:
+        return False
+    finally:
+        if con is not None:
+            con.close()
+
+
+def provision_orb_runtime(descriptor_path, *, confirm_owner_id, equity=None, equity_as_of=None,
+                          archive_dir=None, clock=None, reconcile=None):
+    """Explicit opt-in provisioning of real-owner governance & risk basis for orb-deployment."""
+    from gabfin.contracts.support import HarnessProposal
+    from gabfin.experiments.governance import Governance
+    from gabfin.risk.basis import RiskBasisStore, timestamp as aware_timestamp
+    from gabfin.strategies.orb_factory import strategy_artifact
+
+    descriptor = Path(descriptor_path).resolve()
+    deployment = ORBDeployment.load(descriptor)
+    try:
+        confirmed = UUID(str(confirm_owner_id))
+    except (TypeError, ValueError):
+        raise ORBSetupError('orb_owner_confirmation_mismatch') from None
+    if confirmed != deployment.owner_id:
+        raise ORBSetupError('orb_owner_confirmation_mismatch')
+    if reconcile is not None and not callable(reconcile):
+        raise ORBSetupError('orb_reconcile_callable_required')
+
+    paths = deployment.resolve(descriptor.parent)
+    policy = load_policy(deployment, paths['policy_file'])
+    now_clock = clock or (lambda: datetime.now(timezone.utc))
+    policy_now = now_clock()
+    valid_policy, policy_reasons = _validate_orb_policy_document(
+        policy, now=policy_now, trusted_approval_hash=policy.approval_hash,
+    )
+    if not valid_policy:
+        raise ORBSetupError('orb_policy_invalid:' + ','.join(policy_reasons))
+    reconcile_ok = (reconcile() is True) if reconcile is not None else _verify_clean_oms_ledger(
+        paths['oms_db'], deployment.account_id
+    )
+    if not reconcile_ok:
+        from gabfin.experiments.governance import GovernanceRejected
+        raise GovernanceRejected('reconciliation_required')
+    artifact = strategy_artifact()
+
+    archived = []
+    archive_root = Path(archive_dir).resolve() if archive_dir is not None else None
+    to_archive: list[Path] = []
+    if _governance_needs_archive(paths['governance_db'], deployment.owner_id, artifact, deployment.policy_version):
+        to_archive.append(paths['governance_db'])
+    if _risk_basis_needs_archive(paths['risk_basis_db'], deployment.owner_id,
+                                 policy.risk_bounds.daily_loss, policy.risk_bounds.runtime_drawdown):
+        to_archive.append(paths['risk_basis_db'])
+    if to_archive:
+        if archive_root is None:
+            raise ORBSetupError('orb_existing_runtime_mismatch')
+        archived.extend(_archive_sqlite_bundles(to_archive, archive_root))
+
+    governance = Governance(paths['governance_db'], owner_id=deployment.owner_id, clock=now_clock)
+    if governance.current() == 'initial':
+        proposal = HarnessProposal(
+            schema_version='1.0',
+            proposal_id=uuid4(),
+            artifact_hash=sha256(artifact).hexdigest(),
+            base_version='initial',
+            deploy_version=STRATEGY_VERSION,
+            diff='Owner-approved SPY ORB paper deployment (runtime provisioned)',
+            experiment_ids=[uuid4()],
+            metrics={'paper_only': '1'},
+            rollback_version='initial',
+            approval=None,
+        )
+        governance.propose(proposal, artifact, kind='config',
+                           failures=['requires_live_rth_reconciliation_and_g2_evidence'],
+                           policy_version=deployment.policy_version)
+        governance.approve(proposal.proposal_id, governance.get(proposal.proposal_id)['approval_digest'],
+                           deployment.owner_id, ttl=timedelta(minutes=10))
+
+        class _PausedProvisioning:
+            pause_entries = True
+
+            def reconcile(self):
+                if reconcile is not None:
+                    return reconcile() is True
+                return _verify_clean_oms_ledger(paths['oms_db'], deployment.account_id)
+
+        governance.activate(proposal.proposal_id, runtime=_PausedProvisioning())
+
+    if (governance.current() != STRATEGY_VERSION
+            or governance.strategy_approved(STRATEGY_VERSION, policy.version) is not True):
+        raise ORBSetupError('orb_registry_not_installed')
+    with governance.db() as db:
+        selection = governance._selection(db, STRATEGY_VERSION)
+    if selection.get('artifact') != artifact:
+        raise ORBSetupError('orb_registry_artifact_mismatch')
+
+    lookup = GovernanceApprovalLookup(paths['governance_db'], policy_version=deployment.policy_version)
+    policy_digest = lookup.register(policy)
+
+    basis = RiskBasisStore(paths['risk_basis_db'], owner_id=str(deployment.owner_id),
+                           daily_loss=policy.risk_bounds.daily_loss,
+                           drawdown=policy.risk_bounds.runtime_drawdown)
+    basis_state = basis.read(deployment.account_id)
+    if equity is not None:
+        if equity_as_of is None:
+            raise ORBSetupError('orb_equity_timestamp_required')
+        eq = Decimal(str(equity))
+        at = aware_timestamp(equity_as_of)
+        if basis_state is None:
+            basis_state = basis.establish(
+                deployment.account_id, day=at.astimezone(NY).date(),
+                day_start=eq, high_water=eq, at=at, owner_id=deployment.owner_id,
+            )
+        elif at > basis_state.at:
+            basis_state = basis.observe(deployment.account_id, equity=eq, at=at)
+
+    return {
+        'status': 'provisioned',
+        'owner_id': str(deployment.owner_id),
+        'strategy_version': STRATEGY_VERSION,
+        'policy_version': deployment.policy_version,
+        'artifact_sha256': sha256(artifact).hexdigest()[:12],
+        'policy_digest': policy_digest[:12],
+        'archived_files': archived,
+        'risk_basis_day': basis_state.day.isoformat() if basis_state is not None else None,
+        'risk_basis_equity': str(basis_state.equity) if basis_state is not None else None,
+    }
 
 
 # --- operator utilities ------------------------------------------------------
@@ -761,7 +1293,71 @@ def write_deployment_template(path, *, owner_id, instrument_id, account_id,
     return path
 
 
-def preflight(search_roots=None, *, environ=None):
+def _read_governance_preflight(path: Path, *, owner_id: UUID, policy_version: str) -> tuple[str, bool, bytes | None]:
+    """Read governance registry state strictly read-only without creating files."""
+    if path.is_symlink():
+        raise ORBSetupError('orb_registry_unreadable')
+    if not path.is_file():
+        return 'missing', False, None
+    con = None
+    try:
+        con = _open_readonly_sqlite(path)
+        con.row_factory = sqlite3.Row
+        owners = con.execute('SELECT owner FROM gov_identity').fetchall()
+        if owners and owners[0]['owner'] != str(owner_id):
+            raise PermissionError('Owner mismatch')
+        if not owners:
+            raise ORBSetupError('orb_registry_owner_missing')
+        state = con.execute('SELECT version, policy FROM gov_state WHERE id=1').fetchone()
+        if state is None:
+            return 'missing', False, None
+        current = state['version']
+        approved = current != 'initial' and current == STRATEGY_VERSION and state['policy'] == policy_version
+        row = con.execute(
+            "SELECT p.payload, p.artifact FROM gov_deployments d JOIN gov_proposals p ON p.id=d.proposal "
+            "WHERE d.version=? AND d.action='activate' ORDER BY d.seq DESC LIMIT 1",
+            (STRATEGY_VERSION,),
+        ).fetchone()
+        installed = None
+        if row is not None:
+            payload = json.loads(row['payload'])
+            if sha256(row['artifact']).hexdigest() != payload['proposal']['artifact_hash']:
+                raise ORBSetupError('artifact_changed')
+            installed = row['artifact']
+        return current, approved, installed
+    except sqlite3.Error as error:
+        raise ORBSetupError(str(error)) from None
+    finally:
+        if con is not None:
+            con.close()
+
+
+def _read_risk_basis_preflight(path: Path, *, owner_id: str, daily_loss: Decimal,
+                               drawdown: Decimal, account_id: str) -> tuple[str, str | None]:
+    """Read risk basis state strictly read-only without creating files."""
+    if path.is_symlink():
+        raise ORBSetupError('orb_risk_basis_unreadable')
+    if not path.is_file():
+        return 'missing', None
+    con = None
+    try:
+        con = _open_readonly_sqlite(path)
+        con.row_factory = sqlite3.Row
+        old = con.execute('SELECT owner, daily_loss, drawdown FROM risk_basis_identity WHERE id=1').fetchone()
+        if old is not None and tuple(old) != (str(owner_id), str(daily_loss), str(drawdown)):
+            raise ValueError('risk_basis_configuration_mismatch')
+        row = con.execute('SELECT day FROM account_risk_basis WHERE account=?', (str(account_id),)).fetchone()
+        if row is None:
+            return 'missing', None
+        return 'established', row['day']
+    except sqlite3.Error as error:
+        raise ORBSetupError(str(error)) from None
+    finally:
+        if con is not None:
+            con.close()
+
+
+def preflight(search_roots=None, *, environ=None, clock=None):
     """Report which resume prerequisites are satisfied, and which are not.
 
     The report is evidence, not a decision. It never contacts a broker, it
@@ -770,6 +1366,7 @@ def preflight(search_roots=None, *, environ=None):
     instead of a generic refusal.
     """
     environ = os.environ if environ is None else environ
+    now = (clock or (lambda: datetime.now(timezone.utc)))()
     checks = []
 
     def record(name, ok, detail=None):
@@ -806,14 +1403,18 @@ def preflight(search_roots=None, *, environ=None):
     record('market_settings_present', not missing_market,
            None if not missing_market else f'missing:{",".join(missing_market)}')
 
+    policy = None
     policy_state = 'unread'
     if deployment is not None:
         try:
             paths = deployment.resolve(Path(descriptor).resolve().parent)
             policy = load_policy(deployment, paths['policy_file'])
             policy_state = policy.status
-            record('policy_approved', policy.status == 'approved',
-                    f'status={policy.status}')
+            valid_policy, policy_reasons = _validate_orb_policy_document(
+                policy, now=now, trusted_approval_hash=policy.approval_hash,
+            )
+            record('policy_approved', valid_policy,
+                   f'status={policy.status}' if valid_policy else ','.join(policy_reasons))
         except (ORBSetupError, ValueError) as error:
             record('policy_approved', False, str(error))
     else:
@@ -823,21 +1424,17 @@ def preflight(search_roots=None, *, environ=None):
     if deployment is not None:
         try:
             paths = deployment.resolve(Path(descriptor).resolve().parent)
-            clock = lambda: datetime.now(timezone.utc)
-            governance = Governance(paths['governance_db'],
-                                    owner_id=deployment.owner_id, clock=clock)
-            current = governance.current()
+            current, approved, installed = _read_governance_preflight(
+                paths['governance_db'],
+                owner_id=deployment.owner_id,
+                policy_version=deployment.policy_version,
+            )
             registry_state = current
             record('registry_installed', current == STRATEGY_VERSION,
-                    f'current={current}')
-            approved = governance.strategy_approved(STRATEGY_VERSION,
-                                                     deployment.policy_version)
+                   f'current={current}')
             record('registry_approved', approved is True, f'approved={approved}')
-            with governance.db() as db:
-                selection = governance._selection(db, STRATEGY_VERSION)
             from gabfin.strategies.orb_factory import strategy_artifact
 
-            installed = selection.get('artifact')
             current_artifact = strategy_artifact()
             matches = installed == current_artifact
             detail = 'pinned artifact identity'
@@ -857,24 +1454,30 @@ def preflight(search_roots=None, *, environ=None):
             record('artifact_matches', matches, detail)
         except (ORBSetupError, ValueError, PermissionError) as error:
             record('registry_installed', False, str(error))
+            record('registry_approved', False, str(error))
             # The registry could not be read. The artifact identity is
             # reported separately so the operator sees both facts.
             record('artifact_matches', False, f'registry_unreadable:{error}')
     else:
         record('registry_installed', False, 'descriptor_unavailable')
+        record('registry_approved', False, 'descriptor_unavailable')
         record('artifact_matches', False, 'descriptor_unavailable')
 
     basis_state = 'unavailable'
     if deployment is not None:
         try:
             paths = deployment.resolve(Path(descriptor).resolve().parent)
-            basis = RiskBasisStore(paths['risk_basis_db'],
-                                   owner_id=str(deployment.owner_id),
-                                   daily_loss=Decimal('.01'), drawdown=Decimal('.05'))
-            state = basis.read(deployment.account_id)
-            basis_state = 'established' if state is not None else 'missing'
-            record('risk_basis_established', state is not None,
-                    None if state is None else f'day={state.day}')
+            daily_loss = policy.risk_bounds.daily_loss if policy is not None else Decimal('.01')
+            drawdown = policy.risk_bounds.runtime_drawdown if policy is not None else Decimal('.05')
+            basis_state, established_day = _read_risk_basis_preflight(
+                paths['risk_basis_db'],
+                owner_id=str(deployment.owner_id),
+                daily_loss=daily_loss,
+                drawdown=drawdown,
+                account_id=deployment.account_id,
+            )
+            record('risk_basis_established', established_day is not None,
+                   None if established_day is None else f'day={established_day}')
         except (ORBSetupError, ValueError) as error:
             record('risk_basis_established', False, str(error))
     else:
@@ -883,11 +1486,29 @@ def preflight(search_roots=None, *, environ=None):
     if deployment is not None:
         try:
             paths = deployment.resolve(Path(descriptor).resolve().parent)
+            oms_clean = _verify_clean_oms_ledger(paths['oms_db'], deployment.account_id)
+            record('oms_ledger_clean', oms_clean, 'clean' if oms_clean else 'oms_active_orders_or_positions')
+        except (ORBSetupError, ValueError) as error:
+            record('oms_ledger_clean', False, str(error))
+    else:
+        record('oms_ledger_clean', False, 'descriptor_unavailable')
+
+    if deployment is not None:
+        try:
+            paths = deployment.resolve(Path(descriptor).resolve().parent)
             lookup = GovernanceApprovalLookup(paths['governance_db'],
                                                policy_version=deployment.policy_version)
             digest = lookup(deployment.policy_version)
-            record('policy_approval_registered', digest is not None,
-                    None if digest is None else f'digest={digest[:12]}')
+            if digest is None:
+                record('policy_approval_registered', False, 'approval_not_registered')
+            elif policy is None:
+                record('policy_approval_registered', False, 'policy_unavailable')
+            else:
+                valid_registered, reg_reasons = _validate_orb_policy_document(
+                    policy, now=now, trusted_approval_hash=digest,
+                )
+                record('policy_approval_registered', valid_registered,
+                       f'digest={digest[:12]}' if valid_registered else ','.join(reg_reasons))
         except (ORBSetupError, ValueError) as error:
             record('policy_approval_registered', False, str(error))
     else:

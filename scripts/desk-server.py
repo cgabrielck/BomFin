@@ -34,7 +34,7 @@ from contextlib import asynccontextmanager
 import json
 from pathlib import Path
 import sys
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / 'services') not in sys.path:
@@ -96,7 +96,8 @@ class MeasuredCapabilities:
             sources=(self._capabilities,))
 
 
-def build_analysis(instrument: Instrument, tape_root: Path | None, *, catalog=None):
+def build_analysis(instrument: Instrument, tape_root: Path | None, *, catalog=None,
+                   fallback_tape_root: Path | None = None):
     """The three analysis planes, wired to whatever this build actually has.
 
     A plane that cannot answer says so. An absent tape or an absent
@@ -112,7 +113,26 @@ def build_analysis(instrument: Instrument, tape_root: Path | None, *, catalog=No
 
         resolver = InstrumentResolver(catalog if catalog is not None else InstrumentCatalog([instrument]),
                                       namespace='massive')
-        history = TapeHistory(tape_root, resolver, namespace='massive')
+        primary = TapeHistory(tape_root, resolver, namespace='massive')
+        if fallback_tape_root is not None and Path(fallback_tape_root).is_dir():
+            secondary = TapeHistory(Path(fallback_tape_root), resolver, namespace='massive')
+
+            class _LayeredHistory:
+                def bars(self, instrument_id, timeframe):
+                    try:
+                        return primary.bars(instrument_id, timeframe)
+                    except FileNotFoundError:
+                        return secondary.bars(instrument_id, timeframe)
+
+                def coverage(self, instrument_id, timeframe):
+                    cov = primary.coverage(instrument_id, timeframe)
+                    if cov != 'unknown':
+                        return cov
+                    return secondary.coverage(instrument_id, timeframe)
+
+            history = _LayeredHistory()
+        else:
+            history = primary
         planes['indicators'] = IndicatorPlane(
             history,
             coverage_resolver=lambda instrument_id, timeframe: history.coverage(
@@ -202,14 +222,28 @@ def research_account(bridge, owner):
             return None
         if observation.get('max_weight') is None:
             return None
-        return dict(equity=observation['account']['equity'],
-            position_count=len(observation['positions']), max_weight=observation['max_weight'],
+        acct = observation['account']
+        positions = observation['positions']
+        return dict(equity=acct['equity'],
+            cash=acct.get('cash'),
+            buying_power=acct.get('buying_power'),
+            positions=positions,
+            position_count=len(positions), max_weight=observation['max_weight'],
+            quality=broker.get('quality'),
             evidence_id=observation['capture_id'], source=observation['source'],
             as_of=observation['as_of'], received_at=observation['received_at'])
     return read
 
 
-def build_chat(*, jobs=None, directory=None, desk=None, playbooks=None):
+def _vision_enabled(value: bool | None = None) -> bool:
+    if value is not None:
+        return bool(value)
+    import os
+    return os.environ.get('CHAT_VISION_ENABLED', '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def build_chat(*, jobs=None, directory=None, desk=None, playbooks=None,
+               stock_reader=None, budget=None, vision_enabled: bool | None = None):
     """Build the chat service from what this host already owns.
 
     The chat path is optional in exactly the same way research is: a
@@ -231,14 +265,15 @@ def build_chat(*, jobs=None, directory=None, desk=None, playbooks=None):
     from gabfin.research.chat import build_chat as build_chat_service
     from gabfin.research.model import load_model_config
 
-    budget = None
-    try:
-        # The ledger path comes from `LLM_BUDGET_LEDGER`; the config file
-        # comes from `LLM_BUDGET_CONFIG`. The research path opens the
-        # same two files, so both paths spend out of one allowance.
-        budget = budget_from_environment()
-    except BudgetConfigError:
-        budget = None
+    vision = _vision_enabled(vision_enabled)
+    if budget is None:
+        try:
+            # The ledger path comes from `LLM_BUDGET_LEDGER`; the config file
+            # comes from `LLM_BUDGET_CONFIG`. The research path opens the
+            # same two files, so both paths spend out of one allowance.
+            budget = budget_from_environment()
+        except BudgetConfigError:
+            budget = None
     model_config = None
     try:
         model_config = load_model_config()
@@ -256,12 +291,133 @@ def build_chat(*, jobs=None, directory=None, desk=None, playbooks=None):
         from gabfin.research.chat import ChatService
         reason = 'budget_not_configured' if budget is None else 'model_not_configured'
         return ChatService(model=None, budget=None, model_name=None,
-                           unconfigured_reason=reason)
+                           unconfigured_reason=reason, vision_enabled=vision)
     return build_chat_service(budget=budget, jobs=jobs, directory=directory,
-                              desk=desk, model_config=model_config, playbooks=playbooks)
+                              desk=desk, model_config=model_config,
+                              playbooks=playbooks, stock_reader=stock_reader,
+                              vision_enabled=vision)
 
 
-def build_strategy_lab(runtime: Path, resources: AsyncExitStack):
+def build_swing_options(*, snapshot_client=None, budget=None, offline: bool = False) -> dict:
+    """Build optional market prices and budgeted premarket audit callbacks."""
+    options = {'tier1_llm_call': None, 'tier2_llm_call': None}
+    if snapshot_client is not None:
+        options['latest_trade_prices'] = snapshot_client.latest_trade_prices
+    if offline or budget is None or budget.cap is None:
+        return options
+
+    from functools import partial
+
+    from pydantic import ValidationError
+
+    from gabfin.research.budget import BudgetedModel
+    from gabfin.research.model import OpenAICompatibleModel, load_model_config
+    from gabfin.research.nodes import ModelRequest, ToolDenied
+
+    try:
+        config = load_model_config()
+    except ValidationError:
+        return options
+    if budget.resolve_price_key(config.model) is None:
+        return options
+
+    provider = OpenAICompatibleModel(config)
+    call_model = partial(provider.call_with_tools, tool_names=())
+    max_input_tokens = 20_000
+
+    async def deny_tool(_name, _args):
+        raise ToolDenied('swing_audit_tools_disabled')
+
+    def make_audit_call(reasoning_effort: str, max_output_tokens: int):
+        guarded_model = BudgetedModel(
+            call_model, budget, model_name=config.model,
+            reserve_input_tokens=max_input_tokens, reserve_output_tokens=max_output_tokens,
+        )
+
+        def audit(system: str, user: str) -> str:
+            request = ModelRequest(
+                role='swing_audit', system=system, user=user,
+                max_input_tokens=max_input_tokens, max_output_tokens=max_output_tokens,
+                reasoning_effort=reasoning_effort,
+            )
+            # The synchronous scan route runs in a FastAPI worker thread.
+            reply = asyncio.run(guarded_model(request, deny_tool))
+            return json.dumps(reply.output, ensure_ascii=False)
+
+        return audit
+
+    options['tier1_llm_call'] = make_audit_call('low', 1024)
+    options['tier2_llm_call'] = make_audit_call('medium', 2048)
+    return options
+
+
+def build_news(runtime: Path, *, budget=None, calendar=None, offline: bool = False):
+    """Build Finnhub news/earnings service with WAL cache and shared model budget."""
+    if offline:
+        return None
+    from sqlite3 import Error as SqliteError
+    from gabfin.providers.finnhub.cache import NewsCacheStore
+    from gabfin.providers.finnhub.service import NewsService
+
+    try:
+        cache = NewsCacheStore(runtime / 'news-cache.sqlite')
+        return NewsService(
+            cache, budget=budget, config_path=REPO / 'config/news.json', calendar=calendar,
+        )
+    except (OSError, ValueError, SqliteError):
+        emit({'kind': 'notice', 'message': 'News service unavailable'})
+        return None
+
+
+def multi_fred_observations(source, series_ids=('FEDFUNDS', 'DGS10', 'T10Y2Y', 'CPIAUCSL', 'UNRATE'),
+                            *, cache_ttl_seconds: float = 900.0):
+    """Merge finalized point-in-time FRED observations across multiple macro series."""
+    from concurrent.futures import ThreadPoolExecutor
+    from copy import deepcopy
+    import threading
+    import time
+    from gabfin.research.capture import fred_observations
+
+    readers = [fred_observations(source, series_id) for series_id in series_ids]
+    cache_lock = threading.Lock()
+    cache: dict[str, tuple[float, list[dict]]] = {}
+
+    def _read_one(reader, as_of):
+        try:
+            rows = reader(as_of)
+            return list(rows[-12:]) if rows else []
+        except Exception:
+            return []
+
+    def read(as_of):
+        day_key = as_of.date().isoformat() if hasattr(as_of, 'date') else str(as_of)
+        now_mono = time.monotonic()
+        if cache_ttl_seconds > 0:
+            with cache_lock:
+                hit = cache.get(day_key)
+                if hit is not None and (now_mono - hit[0]) < cache_ttl_seconds:
+                    return deepcopy(hit[1])
+        merged = []
+        if len(readers) > 1:
+            with ThreadPoolExecutor(max_workers=min(len(readers), 5)) as pool:
+                for rows in pool.map(lambda r: _read_one(r, as_of), readers):
+                    merged.extend(rows)
+        else:
+            for reader in readers:
+                merged.extend(_read_one(reader, as_of))
+        merged.sort(key=lambda row: (row.get('release_date', ''), row.get('observation_date', ''),
+                                     row.get('series_id', '')))
+        if cache_ttl_seconds > 0 and merged:
+            with cache_lock:
+                if len(cache) >= 8:
+                    cache.clear()
+                cache[day_key] = (time.monotonic(), deepcopy(merged))
+        return merged
+
+    return read
+
+
+def build_strategy_lab(runtime: Path, resources: AsyncExitStack, *, market_data=None, news_service=None):
     from sqlite3 import Error as SqliteError
     from gabfin.api.strategies import StrategyLab, StrategyPlaybooks
 
@@ -274,12 +430,67 @@ def build_strategy_lab(runtime: Path, resources: AsyncExitStack):
                 notes, cards if cards.is_dir() else None))
         except (OSError, ValueError, SqliteError):
             emit({'kind': 'notice', 'message': 'Trader playbook index unavailable'})
-    return StrategyLab(runtime / 'swing-dataset-v1', runtime / 'strategy-preferences.json', playbooks=playbooks)
+    return StrategyLab(runtime / 'swing-dataset-v1', runtime / 'strategy-preferences.json',
+                       playbooks=playbooks, market_data=market_data, news_service=news_service)
+
+
+def research_breadth_source(tape_roots, *, calendar=None, cache_ttl_seconds: float = 120.0):
+    """Build a strictly causal local-tape breadth reader for snapshot capture."""
+    roots = tuple(Path(root) for root in tape_roots if root is not None)
+    if not roots:
+        return None
+    from concurrent.futures import ThreadPoolExecutor
+    from copy import deepcopy
+    import threading
+    import time
+    from gabfin.analysis.chart_market_data import ChartMarketDataService
+    from gabfin.api.strategies import DATASET_SYMBOLS
+    from gabfin.strategies.breadth import BROAD_INDEX_SYMBOLS, SECTOR_ETF_SYMBOLS, compute_market_breadth
+
+    market_data = ChartMarketDataService(tape_roots=roots, massive_client=None, calendar=calendar)
+    universe = tuple(dict.fromkeys((*BROAD_INDEX_SYMBOLS, *SECTOR_ETF_SYMBOLS, *DATASET_SYMBOLS)))
+    cache_lock = threading.Lock()
+    cache: dict[str, tuple[float, object]] = {}
+
+    def _load_one(symbol, as_of):
+        try:
+            bars, _sessions = market_data.daily_bars(symbol, as_of)
+            return symbol, bars
+        except (OSError, ValueError, ImportError):
+            return symbol, None
+
+    def read(as_of):
+        day_key = as_of.date().isoformat() if hasattr(as_of, 'date') else str(as_of)
+        now_mono = time.monotonic()
+        if cache_ttl_seconds > 0:
+            with cache_lock:
+                hit = cache.get(day_key)
+                if hit is not None and (now_mono - hit[0]) < cache_ttl_seconds:
+                    return deepcopy(hit[1])
+        loaded = {}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for symbol, bars in pool.map(lambda s: _load_one(s, as_of), universe):
+                if bars:
+                    loaded[symbol] = bars
+        if not loaded:
+            return None
+        cutoff_day = max(bars[-1].day for bars in loaded.values())
+        result = compute_market_breadth(loaded, cutoff_day=cutoff_day)
+        if cache_ttl_seconds > 0 and result is not None:
+            with cache_lock:
+                if len(cache) >= 8:
+                    cache.clear()
+                cache[day_key] = (time.monotonic(), deepcopy(result))
+        return result
+
+    return read
 
 
 def build_research(instrument: Instrument, runtime: Path, tape_root: Path | None,
                    *, directory=None, history=None, learning_account=None, learning_oms=None,
-                   account=None, limits=None, quote=None, observations=None, calendar=None):
+                   account=None, limits=None, quote=None, observations=None, calendar=None,
+                   budget=None, playbooks=None, news_service=None, breadth=None,
+                   spy_tape_root: Path | None = None):
     """Always expose research readiness; only configured models can run jobs."""
     from pydantic import ValidationError
     from gabfin.research.jobs import ResearchJobs
@@ -293,11 +504,12 @@ def build_research(instrument: Instrument, runtime: Path, tape_root: Path | None
         from gabfin.research.model import load_model_config
         load_model_config()
         from gabfin.research.budget import budget_from_environment, BudgetConfigError
-        try:
-            budget = budget_from_environment()
-        except BudgetConfigError:
-            budget = None
-            disabled_reason = 'budget_not_configured'
+        if budget is None:
+            try:
+                budget = budget_from_environment()
+            except BudgetConfigError:
+                budget = None
+                disabled_reason = 'budget_not_configured'
         service = (configured_service(research_store, roles_dir=REPO / 'config/agents',
                                      schema_dir=REPO / 'schemas/research', budget=budget)
                    if budget is not None else None)
@@ -305,18 +517,34 @@ def build_research(instrument: Instrument, runtime: Path, tape_root: Path | None
         service = None
     capture = build_capture(instrument, db, tape_root)
     if directory is not None:
+        from datetime import datetime, timezone
         from gabfin.research.directory_capture import DirectoryCapture
+        earnings = getattr(news_service, 'earnings', None) if news_service is not None else None
         capture = DirectoryCapture(directory, research_store, tape_root or runtime / 'research-tape',
             history=history, calendar=calendar, account=account, limits=limits,
-            quote=quote, observations=observations)
+            quote=quote, observations=observations, spy_tape_root=spy_tape_root,
+            breadth=breadth, news=news_service, earnings=earnings, playbooks=playbooks,
+            live_clock=lambda: datetime.now(timezone.utc))
     postmortem = None
     if learning_account is not None and learning_oms is not None:
         from gabfin.research.wiki import LearningBinding, WikiStore
         postmortem = LearningBinding(service,research_store,WikiStore(runtime / 'wiki.sqlite'),
             owner=runtime_owner(runtime),account=learning_account,oms_path=learning_oms)
+    from gabfin.api.research import pretranslate_job_background
+    jobs_holder: dict[str, Any] = {}
+
+    async def _pretranslate_on_complete(job_id: str, record: dict[str, Any]) -> None:
+        owner_jobs = jobs_holder.get('jobs')
+        if owner_jobs is not None:
+            await pretranslate_job_background(
+                owner_jobs, job_id, source_lang=record.get('language'),
+            )
+
     jobs = ResearchJobs(store=research_store, service=service, postmortem=postmortem,
                         capture=capture, instrument_directory=directory,
-                        instrument_ids=[instrument.instrument_id], db_path=db)
+                        instrument_ids=[instrument.instrument_id], db_path=db,
+                        on_completed=_pretranslate_on_complete)
+    jobs_holder['jobs'] = jobs
     jobs.disabled_reason = disabled_reason
     return {'jobs': jobs}
 
@@ -408,9 +636,52 @@ def dynamic_feed_factory(catalog, provider_config, observation, *, source='massi
             symbols[record.instrument_id] = symbol
         if not symbols:
             raise ValueError('Massive equity symbol required')
+        def _lookup_symbol(instrument_id):
+            record = catalog.get(instrument_id)
+            if record is None:
+                return None
+            return record.vendor_symbols.get('massive')
         return MassiveMarketAdapter(symbols=symbols, config=provider_config,
-                                    license_observation=observation)
+                                    license_observation=observation,
+                                    symbol_lookup=_lookup_symbol)
     return create
+
+
+def _collect_preseed_instrument_ids(candidate_store, directory, *, excluded_ids, now_utc, limit: int = 20):
+    """Collect up to `limit` unique equity UUIDs from candidates and registered directory."""
+    from uuid import NAMESPACE_URL, UUID, uuid5
+    seen = set(excluded_ids)
+    ordered = []
+    if candidate_store is not None:
+        for obs in candidate_store.universe_at(now_utc):
+            if len(ordered) >= limit:
+                return ordered
+            inst_id = obs.instrument
+            if inst_id in seen:
+                continue
+            if directory is not None:
+                try:
+                    directory.by_id(inst_id)
+                except KeyError:
+                    head = (obs.reason.split()[0].strip(',;:()').upper()
+                            if isinstance(obs.reason, str) and obs.reason.strip() else '')
+                    if head and head.isascii() and uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:' + head) == inst_id:
+                        directory.seed(head, inst_id)
+            seen.add(inst_id)
+            ordered.append(inst_id)
+    if directory is not None and len(ordered) < limit:
+        for raw_id in directory.instrument_ids:
+            if len(ordered) >= limit:
+                break
+            try:
+                inst_id = raw_id if isinstance(raw_id, UUID) else UUID(str(raw_id))
+            except ValueError:
+                continue
+            if inst_id in seen:
+                continue
+            seen.add(inst_id)
+            ordered.append(inst_id)
+    return ordered
 
 
 def massive_quota(observation, capabilities, provider_config, *, source='massive'):
@@ -569,6 +840,13 @@ async def offline_market(market, sessions):
 
 
 async def serve(args) -> int:
+    try:
+        import anyio.to_thread
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        if limiter.total_tokens < 96:
+            limiter.total_tokens = 96
+    except Exception:
+        pass
     instrument = read_instrument(args.instrument)
     instruments = [instrument]
     for path in getattr(args, 'market_instrument', ()) or ():
@@ -576,9 +854,32 @@ async def serve(args) -> int:
         if candidate.instrument_id in {i.instrument_id for i in instruments}:
             raise ValueError('Duplicate market instrument')
         instruments.append(candidate)
-    # One process owns every explicit equity/option quote subscription.
-    keys = [SubscriptionKey(instrument_id=i.instrument_id, channel='quote', timeframe=None)
-            for i in instruments]
+    swing_sentinel_enabled = not args.offline and (
+        getattr(args, 'swing_sentinel_enabled', False)
+        or getattr(args, 'executor_factory', None) == 'gabfin.ops.swing_setup:swing_executor_factory'
+    )
+    sentinel_benchmarks = {}
+    sentinel_catalog = []
+    if swing_sentinel_enabled:
+        from gabfin.swing.black_swan_sentinel import BENCHMARKS
+
+        for symbol in sorted(BENCHMARKS):
+            benchmark = next((item for item in instruments if item.asset_class == AssetClass.EQUITY
+                              and item.vendor_symbols.get('massive') == symbol), None)
+            if benchmark is None:
+                benchmark = Instrument.model_validate(DEFAULT_INSTRUMENT | {
+                    'instrument_id': uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:' + symbol),
+                    'vendor_symbols': {'massive': symbol},
+                })
+                sentinel_catalog.append(benchmark)
+            sentinel_benchmarks[benchmark.instrument_id] = symbol
+    # One process owns every explicit equity/option quote and trade subscription.
+    if args.offline:
+        keys = [SubscriptionKey(instrument_id=i.instrument_id, channel='quote', timeframe=None)
+                for i in instruments]
+    else:
+        keys = [SubscriptionKey(instrument_id=i.instrument_id, channel=channel, timeframe=None)
+                for i in instruments for channel in ('quote', 'trade')]
     client = provider_config = observation = None
     if not args.offline:
         from datetime import datetime, timezone
@@ -594,6 +895,59 @@ async def serve(args) -> int:
         except Exception:
             emit({'kind': 'notice', 'message': 'License observation unavailable'})
 
+    # The market session, measured from the trusted exchange calendar.
+    # The planner asks whether the market is in a session the source
+    # serves, and a hardcoded "regular" is not an answer. When the
+    # calendar is unavailable the session is unknown, and an unknown
+    # session is not one a plan may be applied to.
+    session_clock = None
+    bar_builder_factory = None
+    if not args.offline:
+        try:
+            from datetime import datetime, timedelta, timezone
+            import exchange_calendars
+            from importlib.metadata import version
+            from gabfin.contracts.market import Timeframe
+            from gabfin.market.bars import BarBuilder
+            from gabfin.market.session import calendar_snapshot_from_exchange
+            if version('exchange-calendars') != '4.13.3':
+                raise ValueError('calendar_version_unverified')
+            xnys_cal = exchange_calendars.get_calendar('XNYS')
+            session_clock = CalendarSession(xnys_cal)
+            today_utc = datetime.now(timezone.utc).date()
+            cal_snapshot = calendar_snapshot_from_exchange(
+                xnys_cal,
+                start_day=today_utc - timedelta(days=2),
+                end_day=today_utc + timedelta(days=60),
+            )
+            one_min = Timeframe(count=1, unit='minute')
+
+            def _make_bar_builder(instrument_id):
+                return BarBuilder(
+                    instrument_id,
+                    source='massive',
+                    calendar=cal_snapshot,
+                    timeframe=one_min,
+                    max_bars=120,
+                    max_trades=200_000,
+                    corporate_action_policy='unadjusted',
+                )
+
+            bar_builder_factory = _make_bar_builder
+        except Exception:
+            emit({'kind': 'notice', 'message': 'Market session calendar unavailable'})
+
+    def derived_bar_keys(owned_keys):
+        if bar_builder_factory is None:
+            return ()
+        from gabfin.contracts.market import Timeframe
+        one_min = Timeframe(count=1, unit='minute')
+        return tuple(
+            SubscriptionKey(instrument_id=k.instrument_id, channel='bar', timeframe=one_min)
+            for k in owned_keys
+            if k.channel == 'trade'
+        )
+
     runtime = Path(args.runtime).resolve()
     runtime.mkdir(parents=True, exist_ok=True)
     store = SessionStore(runtime / 'sessions.sqlite', owner_id=runtime_owner(runtime),
@@ -601,7 +955,8 @@ async def serve(args) -> int:
                          pairing_seconds=args.pairing_seconds, max_failures=10)
 
     market = MarketCoordinator([i.instrument_id for i in instruments], source='massive',
-                                replay_capacity=1000, max_bars=500,
+                                replay_capacity=8192, max_bars=500,
+                                builder_factory=bar_builder_factory,
                                 required_keys=keys)
 
     factory = feed_factory(instrument, instruments, provider_config, observation)
@@ -624,8 +979,9 @@ async def serve(args) -> int:
         except Exception:
             emit({'kind': 'notice', 'message': 'Capability probe cleanup failed'})
 
-    from gabfin.storage.events import EventLedger
+    from gabfin.storage.events import AsyncEventBatcher, EventLedger
     ledger = EventLedger(runtime / 'market-events.sqlite')
+    event_batcher = AsyncEventBatcher(ledger)
     # The dynamic owner is the single owner of the feed. One generation
     # is live at a time, and a replacement only happens after the
     # previous generation released.
@@ -650,22 +1006,7 @@ async def serve(args) -> int:
     directory.seed(instrument.vendor_symbols['massive'], instrument.instrument_id)
     universe = {'candidates': CandidateStore(runtime / 'candidates.sqlite'),
                 'lookup': directory.resolve, 'directory': directory}
-    catalog = _DirectoryCatalog(directory, instruments)
-    # The market session, measured from the trusted exchange calendar.
-    # The planner asks whether the market is in a session the source
-    # serves, and a hardcoded "regular" is not an answer. When the
-    # calendar is unavailable the session is unknown, and an unknown
-    # session is not one a plan may be applied to.
-    session_clock = None
-    if not args.offline:
-        try:
-            import exchange_calendars
-            from importlib.metadata import version
-            if version('exchange-calendars') != '4.13.3':
-                raise ValueError('calendar_version_unverified')
-            session_clock = CalendarSession(exchange_calendars.get_calendar('XNYS'))
-        except Exception:
-            emit({'kind': 'notice', 'message': 'Market session calendar unavailable'})
+    catalog = _DirectoryCatalog(directory, instruments + sentinel_catalog)
     # The on-demand subscription surface. It is only built when the
     # desk has a measured capability and quota to plan against; a
     # desk that never measured them keeps the fixed key set.
@@ -683,14 +1024,16 @@ async def serve(args) -> int:
             factory=lambda keys: dynamic_feed_factory(
                 catalog, provider_config, measurements.current[0])(keys),
             heartbeat_timeout=25, retry_delay=2, backfill_timeout=20,
-            event_sink=ledger.append)
+            event_sink=event_batcher.sink)
         subscriptions = DynamicSubscriptions(
             owner=owner, registry=default_registry(), catalog=catalog,
             capabilities=lambda: measurements.current[1], quota=lambda: measurements.current[2],
             session=(session_clock or (lambda: 'unknown')),
-            supported=[ChannelSupport('quote', asset_class=asset, session=session)
+            supported=[ChannelSupport(channel, asset_class=asset, session=session)
+                       for channel in ('quote', 'trade')
                        for asset in capabilities.asset_classes
-                       for session in capabilities.sessions])
+                       for session in capabilities.sessions],
+            derived_keys=derived_bar_keys)
         # The desk's own keys are held as demands. Without them the
         # first plan would drop the key the desk was started to serve.
         # A key the desk cannot hold is a misconfiguration, not a
@@ -709,20 +1052,75 @@ async def serve(args) -> int:
     if subscriptions is not None:
         market_context = serve_dynamic_market(
             market, store, owner.factory, keys, heartbeat_timeout=25, retry_delay=2,
-            backfill_timeout=20, host='127.0.0.1', port=0, event_sink=ledger.append,
+            backfill_timeout=20, host='127.0.0.1', port=0, event_sink=event_batcher.sink,
             owner=owner)
     else:
         market_context = (offline_market(market, store) if args.offline else
             serve_market(market, store, factory, keys,
                          heartbeat_timeout=25, retry_delay=2, backfill_timeout=20,
-                         host='127.0.0.1', port=0, event_sink=ledger.append))
+                         host='127.0.0.1', port=0, event_sink=event_batcher.sink))
     async with market_context as served, AsyncExitStack() as strategy_resources:
         address = served[0] if subscriptions is not None else served
+        gateway_keys = list(keys) + list(derived_bar_keys(keys))
         gateway = MarketGateway.from_store(
             host=address[0], port=address[1], store=store,
-            registered_keys=keys, source='massive')
+            registered_keys=gateway_keys, source='massive',
+            max_registered_keys=256)
+        if subscriptions is not None:
+            try:
+                from datetime import datetime, timedelta, timezone
+                from gabfin.contracts.subscriptions import Demand
+                from gabfin.market.dynamic import SubscriptionRefused
+
+                now_utc = datetime.now(timezone.utc)
+                desk_owner = runtime_owner(runtime)
+                seeded_ids = {k.instrument_id for k in keys}
+                recorded_any = False
+                for inst_id in _collect_preseed_instrument_ids(
+                    universe['candidates'], directory, excluded_ids=seeded_ids, now_utc=now_utc, limit=20
+                ):
+                    if catalog.get(inst_id) is None:
+                        continue
+                    expires_at = now_utc + timedelta(hours=24)
+                    quote_demand = Demand(
+                        schema_version='1.0',
+                        demand_id=uuid4(),
+                        key=SubscriptionKey(instrument_id=inst_id, channel='quote', timeframe=None),
+                        priority='watchlist',
+                        owner=desk_owner,
+                        expires_at=expires_at,
+                    )
+                    trade_demand = Demand(
+                        schema_version='1.0',
+                        demand_id=uuid4(),
+                        key=SubscriptionKey(instrument_id=inst_id, channel='trade', timeframe=None),
+                        priority='watchlist',
+                        owner=desk_owner,
+                        expires_at=expires_at,
+                    )
+                    quote_rec = None
+                    try:
+                        quote_rec = subscriptions.record(quote_demand, owner=desk_owner)
+                        subscriptions.record(trade_demand, owner=desk_owner)
+                    except SubscriptionRefused as exc:
+                        if quote_rec is not None:
+                            try:
+                                subscriptions.release(quote_rec.demand_id, owner=desk_owner)
+                            except Exception:
+                                pass
+                        if exc.reason == 'quota_exhausted':
+                            break
+                        continue
+                    recorded_any = True
+                if recorded_any:
+                    await subscriptions.apply()
+                    subscriptions.publish(gateway)
+            except Exception:
+                emit({'kind': 'notice', 'message': 'Candidate watchlist market pre-seed skipped'})
         tape_root = Path(args.tape) if args.tape else runtime / 'research-tape'
-        planes = build_analysis(instrument, tape_root, catalog=catalog)
+        fallback_tape = None if args.tape else (runtime / 'swing-dataset-v1' / 'tape')
+        planes = build_analysis(instrument, tape_root, catalog=catalog,
+                                fallback_tape_root=fallback_tape)
         planes['capabilities'] = (measurements if measurements is not None else
                                   MeasuredCapabilities(capabilities if capabilities is not None
                                                        else _no_capabilities()))
@@ -738,36 +1136,98 @@ async def serve(args) -> int:
         desk_bridge=DeskBridge(runtime/'desktop.sqlite',owner_id=runtime_owner(runtime),
                                clock=lambda:datetime.now(timezone.utc))
         calendar = session_clock.calendar if session_clock is not None else None
+        snapshot_client = None
+        if client is not None:
+            from gabfin.providers.massive.snapshot import MassiveSnapshotClient
+            snapshot_client = MassiveSnapshotClient(client)
         def research_quote(identity):
             try:
                 snapshot = market.snapshot([identity])
             except ValueError:
+                snapshot = None
+            quotes = snapshot.quotes if snapshot is not None else ()
+            if quotes:
+                event = quotes[0]
+                return event.payload.model_dump(mode='json') | {
+                    'evidence_id':str(event.event_id), 'event_at':event.event_at.isoformat(),
+                    'available_at':event.available_at.isoformat(), 'source':event.source}
+            if snapshot_client is None or directory is None:
                 return None
-            quotes = snapshot.quotes
-            if not quotes:
+            try:
+                entry = directory.by_id(identity)
+                symbol = entry.get('symbol') if isinstance(entry, dict) else None
+                return snapshot_client.latest_quote(symbol) if symbol else None
+            except Exception:
                 return None
-            event = quotes[0]
-            return event.payload.model_dump(mode='json') | {
-                'evidence_id':str(event.event_id), 'event_at':event.event_at.isoformat(),
-                'available_at':event.available_at.isoformat(), 'source':event.source}
         observations = None
         if not args.offline:
             try:
                 from gabfin.providers.fred.client import FredClient
                 from gabfin.analysis.sources import FredMacroSource
-                from gabfin.research.capture import fred_observations
                 fred = FredClient(transport=_fred_transport())
                 if fred.configured:
-                    observations = fred_observations(FredMacroSource(fred), 'FEDFUNDS')
+                    observations = multi_fred_observations(FredMacroSource(fred))
             except Exception:
                 emit({'kind':'notice','message':'Research macro source unavailable'})
+        try:
+            from gabfin.research.budget import BudgetConfigError, budget_from_environment
+            shared_budget = budget_from_environment()
+        except BudgetConfigError:
+            shared_budget = None
+        news_service = build_news(runtime, budget=shared_budget, calendar=calendar, offline=args.offline)
+        from gabfin.analysis.chart_market_data import ChartMarketDataService
+        swing_tape_root = runtime / 'swing-dataset-v1' / 'tape'
+        market_data = ChartMarketDataService(
+            tape_roots=(swing_tape_root, tape_root),
+            massive_client=client, calendar=calendar)
+
+        async def publish_swing_market():
+            from gabfin.ops.swing_market_feed import (
+                FEED_FILE, SwingMarketPublisher, extend_sentinel_coverage, sentinel_instruments,
+            )
+
+            publisher = SwingMarketPublisher(runtime / FEED_FILE, market, market_data)
+            owned_demands = {}
+            coverage_owner = uuid5(store.owner_id, 'gabfin:swing-sentinel')
+            next_coverage_check = 0.0
+            while True:
+                session = session_clock() if session_clock is not None else 'unknown'
+                if session in ('pre_market', 'regular'):
+                    try:
+                        needed = await asyncio.to_thread(
+                            sentinel_instruments, runtime / 'swing-oms.sqlite', directory, sentinel_benchmarks,
+                        )
+                        loop = asyncio.get_running_loop()
+                        if subscriptions is not None and loop.time() >= next_coverage_check:
+                            next_coverage_check = loop.time() + 15
+                            await extend_sentinel_coverage(
+                                subscriptions, catalog, gateway, needed, coverage_owner, owned_demands,
+                            )
+                        if session == 'regular':
+                            now = market.now()
+                            marks = publisher.quotes(needed, now, session_verified=True)
+                            await asyncio.to_thread(publisher.publish, marks, now)
+                    except (OSError, ValueError):
+                        # The executor independently rejects an aging snapshot.
+                        pass
+                await asyncio.sleep(1)
+
+        strategies = build_strategy_lab(runtime, strategy_resources, market_data=market_data,
+                                        news_service=news_service)
+        playbooks_index = strategies.playbooks.index if strategies.playbooks else None
+        breadth_reader = research_breadth_source((swing_tape_root, tape_root), calendar=calendar)
         research=build_research(instrument, runtime,Path(args.tape) if args.tape else None,
                                 directory=directory,history=history,calendar=calendar,
                                 account=research_account(desk_bridge,runtime_owner(runtime)),
                                 limits=research_limits(REPO/'config/paper-policy.json'),
                                 quote=research_quote,observations=observations,
                                 learning_account=getattr(args,'learning_account',None),
-                                learning_oms=getattr(args,'learning_oms',None))
+                                learning_oms=getattr(args,'learning_oms',None),
+                                budget=shared_budget,
+                                playbooks=playbooks_index,
+                                news_service=news_service,
+                                breadth=breadth_reader,
+                                spy_tape_root=swing_tape_root)
         discovery = None
         if client is not None:
             from gabfin.universe.composition import build_discovery_composition
@@ -777,15 +1237,30 @@ async def serve(args) -> int:
                 client=MassiveMoverSource(client.get), store=universe['candidates'],
                 directory=directory, jobs=research['jobs'] if service is not None else None,
                 budget=getattr(service, 'budget', None), owner=str(runtime_owner(runtime)),
-                model=getattr(getattr(getattr(service, 'model', None), 'config', None), 'model', None))
+                model=getattr(getattr(getattr(service, 'model', None), 'config', None), 'model', None),
+                offload_ingest=True)
         universe['discovery'] = discovery
         # The chat path spends out of the same shared budget as research.
-        strategies = build_strategy_lab(runtime, strategy_resources)
+        from gabfin.research.chat_stock import build_stock_snapshot_reader
+        chat_stock_reader = build_stock_snapshot_reader(
+            strategies=strategies,
+            quote_reader=research_quote,
+            snapshot_client=snapshot_client,
+            directory=directory,
+            news_service=news_service,
+        )
         chat=build_chat(jobs=research['jobs'],directory=directory,desk=desk_bridge,
-                        playbooks=strategies.playbooks.index if strategies.playbooks else None)
+                        playbooks=playbooks_index,stock_reader=chat_stock_reader,
+                        budget=shared_budget)
+        swing_scan_holder: dict = {}
+        swing_opts = build_swing_options(snapshot_client=snapshot_client,
+                                         budget=shared_budget, offline=args.offline)
+        swing_opts['on_scan_runner_ready'] = lambda fn: swing_scan_holder.__setitem__('runner', fn)
         app = create_market_app(store, allowed_origin=origin, gateway=gateway, desk=desk_bridge,
                                 static_dir=static_dir, analysis=planes, universe=universe, options=options,
-                                research=research, subscriptions=subscriptions, chat=chat, strategies=strategies)
+                                research=research, subscriptions=subscriptions, chat=chat, strategies=strategies,
+                                news=news_service, runtime_dir=runtime, repo_root=REPO,
+                                swing=swing_opts)
 
         import uvicorn
 
@@ -797,29 +1272,69 @@ async def serve(args) -> int:
                                  log_level='warning', proxy_headers=False,
                                  ssl_certfile=str(Path(args.cert)),
                                  ssl_keyfile=str(Path(args.key)),
-                                 ws_max_size=16384, limit_concurrency=32,
+                                 ws_max_size=16384, limit_concurrency=256,
                                  timeout_graceful_shutdown=5)
         server = uvicorn.Server(http_config)
 
+        from types import SimpleNamespace
         from gabfin.ops.launcher import report,probe_health
         from gabfin.ops.health import dependency_probes
-        probes=dependency_probes(market,research['jobs'],getattr(args,'health_authorities',None))
+        authorities=getattr(args,'health_authorities',None)
+        if authorities is None:
+            def _budget_ready():
+                if shared_budget is None:
+                    return None
+                try:
+                    return shared_budget.cap is not None and shared_budget.remaining() > 0
+                except Exception:
+                    return None
+            authorities=SimpleNamespace(policy=None,calendar=None,budget=_budget_ready)
+        probes=dependency_probes(market,research['jobs'],authorities)
         probes.update(getattr(args,'health_probes',{}))
-        async def health_loop():
-            while True:
-                import sqlite3
-                from contextlib import closing
+        import threading
+        health_lock = threading.Lock()
+        health_stopping = False
+
+        def _publish_health_sync(api_started: bool):
+            import sqlite3
+            from contextlib import closing
+            with health_lock:
+                if health_stopping:
+                    return
                 try:
                     with closing(sqlite3.connect((runtime/'sessions.sqlite').as_uri()+'?mode=ro',uri=True,timeout=.1)) as db:
                         db.execute('SELECT 1').fetchone()
                     report(runtime,'database','healthy')
                 except sqlite3.Error:
                     report(runtime,'database','unavailable',reason='database_probe_failed')
-                report(runtime,'api','healthy' if server.started else 'unavailable')
+                report(runtime,'api','healthy' if api_started else 'unavailable')
                 # Operator callbacks must include freshness/rights/calendar and
                 # job deadlines/budget respectively. No HTTP/process-only proof.
                 probe_health(runtime,'market',probes.get('market',lambda:None))
                 probe_health(runtime,'research',probes.get('research',lambda:None))
+
+        async def health_loop():
+            loop = asyncio.get_running_loop()
+            last_health_write = 0.0
+            last_feed_check = 0.0
+            last_feed_heal = 0.0
+            while not health_stopping:
+                now_mono = loop.time()
+                if now_mono - last_health_write >= 2.0 or last_health_write == 0.0:
+                    last_health_write = now_mono
+                    await asyncio.to_thread(_publish_health_sync, bool(server.started))
+                if (
+                    subscriptions is not None
+                    and now_mono - last_feed_check >= 5.0
+                ):
+                    last_feed_check = now_mono
+                    if not subscriptions.is_live and now_mono - last_feed_heal >= 15.0:
+                        last_feed_heal = now_mono
+                        try:
+                            if await subscriptions.ensure_live(gateway):
+                                emit({'kind': 'notice', 'message': 'Market feed generation auto-recovered'})
+                        except Exception:
+                            pass
                 await asyncio.sleep(1)
 
         def ready():
@@ -833,8 +1348,49 @@ async def serve(args) -> int:
                   'pairing_expires_in_seconds': args.pairing_seconds,
                   'serving_front_end': static_dir is not None})
 
+        def _warm_caches_sync():
+            if args.offline:
+                return
+            try:
+                planes['macro'].snapshot()
+            except Exception:
+                pass
+            try:
+                from concurrent.futures import ThreadPoolExecutor
+                from gabfin.api.strategies import DATASET_SYMBOLS
+                from gabfin.strategies.breadth import BROAD_INDEX_SYMBOLS, SECTOR_ETF_SYMBOLS
+                now_utc = datetime.now(timezone.utc)
+                uni = tuple(dict.fromkeys((*BROAD_INDEX_SYMBOLS, *SECTOR_ETF_SYMBOLS, *DATASET_SYMBOLS)))
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    list(pool.map(lambda s: strategies.chart_daily_bars(s, now_utc), uni))
+            except Exception:
+                pass
+
+        async def warm_caches():
+            await asyncio.to_thread(_warm_caches_sync)
+
         health_task=asyncio.create_task(health_loop())
+        warm_task=asyncio.create_task(warm_caches())
+        swing_market_task = asyncio.create_task(publish_swing_market()) if swing_sentinel_enabled else None
         discovery_stop = asyncio.Event()
+        premarket_scan_task = None
+        if not args.offline and swing_scan_holder.get('runner') is not None:
+            from gabfin.ops.notifications import Notifier
+            from gabfin.swing.premarket_scheduler import PreMarketScanScheduler
+            premarket_notifier = Notifier(
+                runtime / 'alerts.sqlite',
+                send=lambda _: None,
+                clock=lambda: datetime.now(timezone.utc),
+            )
+            premarket_scheduler = PreMarketScanScheduler(
+                runtime_dir=runtime,
+                scan_runner=swing_scan_holder['runner'],
+                repo_root=REPO,
+                calendar=calendar,
+                notify=premarket_notifier.enqueue,
+            )
+            premarket_scan_task = asyncio.create_task(premarket_scheduler.run_forever(discovery_stop))
+        batcher_task = asyncio.create_task(event_batcher.run(discovery_stop))
         measurement_task = (asyncio.create_task(run_measurement_loop(measurements, stop=discovery_stop))
                             if measurements is not None else None)
         discovery_task = (asyncio.create_task(run_discovery_loop(discovery, stop=discovery_stop))
@@ -843,18 +1399,37 @@ async def serve(args) -> int:
             await run_http_server(server, ready, stop=getattr(args,'shutdown_event',None))
         finally:
             try:
-                on_stopping=getattr(args,'on_stopping',None)
-                if on_stopping is not None:await on_stopping()
+                try:
+                    on_stopping=getattr(args,'on_stopping',None)
+                    if on_stopping is not None:await on_stopping()
+                finally:
+                    discovery_stop.set()
+                    try:
+                        await asyncio.wait_for(asyncio.shield(batcher_task), timeout=5)
+                    except BaseException:
+                        batcher_task.cancel()
+                        await asyncio.gather(batcher_task, return_exceptions=True)
+                    if measurement_task is not None:
+                        measurement_task.cancel()
+                        await asyncio.gather(measurement_task, return_exceptions=True)
+                    if discovery_task is not None:
+                        discovery_task.cancel()
+                        await asyncio.gather(discovery_task, return_exceptions=True)
+                    with health_lock:
+                        health_stopping = True
+                    health_task.cancel()
+                    warm_task.cancel()
+                    await asyncio.gather(health_task,warm_task,return_exceptions=True)
+                    if swing_market_task is not None:
+                        swing_market_task.cancel()
+                        await asyncio.gather(swing_market_task, return_exceptions=True)
+                    if premarket_scan_task is not None:
+                        premarket_scan_task.cancel()
+                        await asyncio.gather(premarket_scan_task, return_exceptions=True)
             finally:
-                discovery_stop.set()
-                if measurement_task is not None:
-                    await measurement_task
-                if discovery_task is not None:
-                    discovery_task.cancel()
-                    await asyncio.gather(discovery_task, return_exceptions=True)
-                health_task.cancel()
-                await asyncio.gather(health_task,return_exceptions=True)
-                report(runtime,'api','unavailable',reason='api_stopped')
+                with health_lock:
+                    health_stopping = True
+                    report(runtime,'api','unavailable',reason='api_stopped')
     return 0
 
 

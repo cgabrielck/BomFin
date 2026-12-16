@@ -64,3 +64,44 @@ def test_event_ledger_rejects_invalid_model_copy_before_write(tmp_path):
     with pytest.raises(ValueError):
         ledger.append(original.model_copy(update={'source': 'foreign'}))
     assert ledger.read(original.event_id) is None
+
+
+def test_event_ledger_batch_and_async_batcher_persist_idempotently(tmp_path):
+    import asyncio
+    from gabfin.storage.events import AsyncEventBatcher, EventLedger
+
+    ledger = EventLedger(tmp_path / 'events.sqlite')
+    first = event()
+    second = first.model_copy(deep=True, update={
+        'event_id': uuid4(),
+        'dedup_key': first.dedup_key + ':second',
+    })
+    assert ledger.append_batch((first, first, second)) == 2
+    assert ledger.read(first.event_id) == first
+    assert ledger.read(second.event_id) == second
+
+    conflict = first.model_copy(update={'source_seq': 'conflict'})
+    with pytest.raises(ValueError, match='conflict'):
+        ledger.append_batch((conflict,))
+
+    async def run_batcher():
+        batcher = AsyncEventBatcher(ledger, batch_size=2, flush_interval=0.05)
+        third = first.model_copy(deep=True, update={
+            'event_id': uuid4(),
+            'dedup_key': first.dedup_key + ':third',
+        })
+        fourth = first.model_copy(deep=True, update={
+            'event_id': uuid4(),
+            'dedup_key': first.dedup_key + ':fourth',
+        })
+        stop = asyncio.Event()
+        task = asyncio.create_task(batcher.run(stop))
+        batcher.sink(third)
+        batcher.sink(fourth)
+        await asyncio.sleep(0.05)
+        stop.set()
+        await asyncio.wait_for(task, 2)
+        assert ledger.read(third.event_id) == third
+        assert ledger.read(fourth.event_id) == fourth
+
+    asyncio.run(run_batcher())

@@ -411,10 +411,7 @@ function mockWeeklyIncompleteAnnotations(symbol: string) {
   };
 }
 
-async function setupCommonRoutes(
-  page: Page,
-  triagePosts: Array<{ body: Record<string, unknown>; csrf: string | undefined }>,
-) {
+async function setupCommonRoutes(page: Page) {
   await page.route('**/v1/universe', (route) =>
     route.fulfill({ json: mockUniversePayload() }),
   );
@@ -469,28 +466,36 @@ async function setupCommonRoutes(
     }
     return route.fulfill({ json: mockDailyAnnotations(symbol, lens) });
   });
-  await page.route('**/v1/strategies/triage', async (route) => {
-    if (route.request().method() === 'GET') {
-      return route.fulfill({
-        json: {
-          execution_authority: 'none',
-          items: [{ symbol: 'AAPL', grade: 2, note: null }],
-        },
-      });
-    }
-    const body = route.request().postDataJSON() as Record<string, unknown>;
-    triagePosts.push({ body, csrf: route.request().headers()['x-csrf-token'] });
-    return route.fulfill({
+  await page.route('**/v1/strategies/breadth', (route) =>
+    route.fulfill({
       json: {
         execution_authority: 'none',
-        item: {
-          symbol: String(body.symbol),
-          grade: body.grade,
-          note: null,
+        cutoff_day: '2026-10-12',
+        track_a: {
+          SPY: {
+            close: '545.20',
+            sma50: '552.10',
+            sma200: '560.40',
+            above_sma50: false,
+            above_sma200: false,
+            sma50_slope_positive: false,
+          },
         },
+        track_b: {
+          sectors: [],
+          sector_pct_above_sma50: '0.27',
+          sector_pct_above_sma200: '0.36',
+          reference_symbols: ['SPY', 'QQQ'],
+          reference_pct_above_sma50: '0.25',
+        },
+        regime: 'defensive',
+        exposure_cap: 25,
+        degraded: false,
+        missing_symbols: [],
+        coverage_ratio: '1.0',
       },
-    });
-  });
+    }),
+  );
   await page.route('**/v1/strategies/pinescript**', (route) => {
     const url = new URL(route.request().url());
     const lens = url.searchParams.get('lens') ?? 'jlaw_vcp';
@@ -577,10 +582,9 @@ test('Swing D/W charts render overlays in Dark & Light modes, toggle layers, sho
 }) => {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
-  const triagePosts: Array<{ body: Record<string, unknown>; csrf: string | undefined }> = [];
 
   page.on('pageerror', (err) => pageErrors.push(err.message));
-  await setupCommonRoutes(page, triagePosts);
+  await setupCommonRoutes(page);
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await login(page, market, '#stock/NVDA');
@@ -685,6 +689,8 @@ test('Swing D/W charts render overlays in Dark & Light modes, toggle layers, sho
   await expect(page.getByTestId('chat-playbook-lens')).toHaveValue('jlaw_vcp');
   await expect(page.getByLabel('聊天訊息', { exact: true })).toHaveValue(/NVDA/);
   await page.keyboard.press('Escape');
+  await expect(page.getByRole('complementary', { name: '聊天助手' })).toBeVisible();
+  await page.getByRole('button', { name: '關閉聊天', exact: true }).click();
   await expect(page.getByRole('complementary', { name: '聊天助手' })).toBeHidden();
 
   // Mobile 390x844 layout check (switch back to D 日K so full inspector renders)
@@ -697,16 +703,19 @@ test('Swing D/W charts render overlays in Dark & Light modes, toggle layers, sho
   expect(consoleErrors).toEqual([]);
 });
 
-test('Keyboard triage shortcuts send CSRF-authenticated POST, navigate watchlist, and strictly ignore input focus', async ({
+test('Keyboard tab navigation switches watchlist, ignores input focus, and keeps triage removed', async ({
   page,
   market,
 }) => {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
-  const triagePosts: Array<{ body: Record<string, unknown>; csrf: string | undefined }> = [];
+  let triageRequests = 0;
 
   page.on('pageerror', (err) => pageErrors.push(err.message));
-  await setupCommonRoutes(page, triagePosts);
+  page.on('request', (req) => {
+    if (req.url().includes('/v1/strategies/triage')) triageRequests++;
+  });
+  await setupCommonRoutes(page);
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await login(page, market, '#stock/NVDA');
@@ -715,34 +724,31 @@ test('Keyboard triage shortcuts send CSRF-authenticated POST, navigate watchlist
     if (msg.type() === 'error') consoleErrors.push(msg.text());
   });
 
-  // Switch to D 日K so triage hydrates and What-If input is visible
+  // Switch to D 日K and verify triage UI & numeric triage shortcuts are gone
   await page.getByTestId('tf-1day').click();
   await expect(page.getByTestId('swing-chart-workspace')).toBeVisible();
-  await expect(page.getByTestId('ticker-triage-AAPL')).toHaveText('觀察');
+  await expect(page.locator('[data-testid^="triage-btn-"]')).toHaveCount(0);
+  await expect(page.locator('[data-testid^="ticker-triage-"]')).toHaveCount(0);
 
-  // Press '1' on NVDA -> POST /v1/strategies/triage with CSRF token
   await page.locator('h1').click();
   await page.keyboard.press('1');
-  await expect(page.getByTestId('triage-btn-1')).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('ticker-triage-NVDA')).toHaveText('A級');
-  await expect.poll(() => triagePosts.length).toBe(1);
-  expect(triagePosts[0].csrf).toBeTruthy();
-  expect(triagePosts[0].body).toEqual({ symbol: 'NVDA', grade: 1 });
+  await page.keyboard.press('2');
+  await page.keyboard.press('3');
+  expect(triageRequests).toBe(0);
 
-  // Focus top search input and type '1' and ' ' -> MUST NOT trigger triage or switch symbol!
-  const search = page.getByRole('searchbox', { name: '搜尋股票代號' });
-  await search.focus();
-  await search.press('2');
-  await search.press(' ');
-  await expect(search).toHaveValue('2 ');
+  // Focus topbar add-ticker input and type '1' and ' ' -> MUST NOT switch symbol!
+  const addInput = page.getByTestId('stock-tab-add-input');
+  await addInput.focus();
+  await addInput.press('2');
+  await addInput.press(' ');
+  await expect(addInput).toHaveValue('2 ');
   await expect(page.getByTestId('selected-symbol')).toHaveText('NVDA');
-  expect(triagePosts.length).toBe(1);
 
-  // Focus What-If equity input and press '3' -> MUST NOT trigger triage!
+  // Focus What-If equity input and press '3' -> stays on NVDA without triage requests
   const equity = page.getByTestId('whatif-equity');
   await equity.focus();
   await equity.press('3');
-  expect(triagePosts.length).toBe(1);
+  expect(triageRequests).toBe(0);
 
   // Blur input and test Space on a focused <button> MUST trigger the button rather than skipping tickers
   const collapseBtn = page.getByTestId('inspector-collapse-toggle');
@@ -765,16 +771,11 @@ test('Keyboard triage shortcuts send CSRF-authenticated POST, navigate watchlist
   await page.keyboard.press('ArrowUp');
   await expect(page.getByTestId('selected-symbol')).toHaveText('AAPL');
 
-  // Press '3' on AAPL -> sends POST grade 3
-  await page.keyboard.press('3');
-  await expect.poll(() => triagePosts.length).toBe(2);
-  expect(triagePosts[1].csrf).toBeTruthy();
-  expect(triagePosts[1].body).toEqual({ symbol: 'AAPL', grade: 3 });
-
   // Quick action: go to account navigates to #account
   await page.getByTestId('action-goto-account').click();
   await expect(page).toHaveURL(/#account$/);
 
+  expect(triageRequests).toBe(0);
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });
@@ -793,4 +794,87 @@ test('Demo mode D/W switch displays honest unpaired notice without fabricating c
   );
   await expect(page.getByTestId('swing-candle-canvas')).toHaveCount(0);
   expect(pageErrors).toEqual([]);
+});
+
+test('BF 3C badge replaces TradingView chart branding, 1m live hydrates from 1min history, and expanded limits are requested', async ({
+  page,
+  market,
+}) => {
+  const seenParams: Array<{ timeframe: string; limit: string }> = [];
+  await setupCommonRoutes(page);
+  await page.route('**/v1/strategies/chart-annotations**', (route) => {
+    const url = new URL(route.request().url());
+    const symbol = url.searchParams.get('symbol') ?? 'NVDA';
+    const timeframe = url.searchParams.get('timeframe') ?? '1day';
+    const lens = url.searchParams.get('lens') ?? 'jlaw_vcp';
+    const limit = url.searchParams.get('limit') ?? '';
+    seenParams.push({ timeframe, limit });
+    if (timeframe === '1week') {
+      return route.fulfill({ json: mockWeeklyIncompleteAnnotations(symbol) });
+    }
+    if (timeframe === '1day') {
+      return route.fulfill({ json: mockDailyAnnotations(symbol, lens) });
+    }
+    const baseSec = Math.floor(Date.parse('2026-11-12T14:30:00Z') / 1000);
+    const step = timeframe === '4hour' ? 14400 : 60;
+    const intraday_candles = Array.from({ length: 30 }, (_, idx) => {
+      const c = 150 + idx * 0.25;
+      return {
+        time: baseSec + idx * step,
+        day: '2026-11-12',
+        et_date: '2026-11-12',
+        et_time: `${String(9 + Math.floor((30 + idx) / 60)).padStart(2, '0')}:${String((30 + idx) % 60).padStart(2, '0')}`,
+        session_tag: 'rth' as const,
+        open: (c - 0.1).toFixed(2),
+        high: (c + 0.3).toFixed(2),
+        low: (c - 0.2).toFixed(2),
+        close: c.toFixed(2),
+        volume: '125000',
+      };
+    });
+    return route.fulfill({
+      json: {
+        execution_authority: 'none',
+        symbol,
+        lens,
+        timeframe,
+        cutoff_day: '2026-11-12',
+        price_scale: 'split_adjusted',
+        supported_for_timeframe: false,
+        bars: [],
+        intraday_candles,
+        session_mode: '23h',
+        warnings: ['波段形態與註解僅適用於日 K / 週 K'],
+        active_structure: null,
+        historical_setups: [],
+        overlays: { series: {}, anchored_vwap: [], markers: [], volume_profile: [] },
+      },
+    });
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page, market, '#stock/NVDA');
+
+  // 1m live hydrates immediately from 1min REST history (never shows unavailable placeholder!)
+  await expect(page.getByTestId('tf-1m')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('swing-chart-workspace')).toBeVisible();
+  await expect(page.getByTestId('bomfin-chart-badge')).toBeVisible();
+  await expect(page.getByText('尚無可靠 K 線資料')).toHaveCount(0);
+  await expect(page.getByTestId('swing-chart-workspace')).not.toContainText('TradingView Lightweight Charts');
+  await expect(page.getByTestId('footer-licenses-link')).toBeVisible();
+
+  // Switch to 4H, D, W and verify expanded limits
+  await page.getByTestId('tf-4hour').click();
+  await expect(page.getByTestId('tf-4hour')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('bomfin-chart-badge')).toBeVisible();
+
+  await page.getByTestId('tf-1day').click();
+  await expect(page.getByTestId('tf-1day')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('tf-1week').click();
+  await expect(page.getByTestId('tf-1week')).toHaveAttribute('aria-pressed', 'true');
+
+  expect(seenParams.some((p) => p.timeframe === '1min' && p.limit === '1200')).toBe(true);
+  expect(seenParams.some((p) => p.timeframe === '4hour' && p.limit === '750')).toBe(true);
+  expect(seenParams.some((p) => p.timeframe === '1day' && p.limit === '1260')).toBe(true);
+  expect(seenParams.some((p) => p.timeframe === '1week' && p.limit === '520')).toBe(true);
 });

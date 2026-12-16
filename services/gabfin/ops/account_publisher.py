@@ -110,11 +110,18 @@ def _validate_positions(positions):
     for position in positions:
         if not isinstance(position, dict):
             raise ValueError('position_invalid')
-        if set(position) != {'symbol', 'quantity', 'market_value', 'mapping'}:
+        required = {'symbol', 'quantity', 'market_value', 'mapping'}
+        valuation = {'avg_entry_price', 'current_price', 'unrealized_pl'}
+        if not required <= position.keys() or position.keys() - required - valuation:
             raise ValueError('position_invalid')
         if not _text(position['symbol']):
             raise ValueError('position_invalid')
-        quantity, value = _decimal(position['quantity']), _decimal(position['market_value'])
+        quantity = _decimal(position['quantity'])
+        _decimal(position['market_value'])
+        for key in valuation & position.keys():
+            number = _decimal(position[key])
+            if key != 'unrealized_pl' and number <= 0:
+                raise ValueError('position_price_invalid')
         if quantity == 0:
             raise ValueError('position_invalid')
         if position['mapping'] != 'unmapped':
@@ -122,7 +129,6 @@ def _validate_positions(positions):
         if position['symbol'] in seen:
             raise ValueError('duplicate_position')
         seen.add(position['symbol'])
-        del value
 
 
 def _validate_orders(orders):
@@ -401,9 +407,12 @@ def run_account_publisher(publisher, *, stop, interval=1):
 
 
 class AccountPublisher:
-    def __init__(self, store, *, reader, expected_account_id):
+    def __init__(self, store, *, reader, expected_account_id, max_capture_seconds: float = 15.0):
+        if max_capture_seconds <= 0:
+            raise ValueError('account_capture_window_invalid')
         self.store, self.reader = store, reader
         self.expected_account_id = expected_account_id
+        self.max_capture_seconds = float(max_capture_seconds)
         # A new generation may only replace a generation for the same account.
         self.generation = store.claim(expected_account_id)
 
@@ -417,7 +426,8 @@ class AccountPublisher:
             start, received = (datetime.fromisoformat(observation[k]) for k in ('as_of', 'received_at'))
             now = self.store.clock()
             if (start.utcoffset() is None or received.utcoffset() is None
-                    or not start <= received <= now or not 0 <= (now-start).total_seconds() < 5):
+                    or not start <= received <= now
+                    or not 0 <= (now-start).total_seconds() < self.max_capture_seconds):
                 raise ValueError('invalid_observation_time')
             return self.store.write(self.generation, observation)
         except Exception:

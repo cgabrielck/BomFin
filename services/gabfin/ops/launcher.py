@@ -40,19 +40,27 @@ async def run_executor(runtime,*,stop,runtime_dir,flush,interval=1,monotonic=tim
     try:
         if await asyncio.to_thread(runtime.reconcile) is not True:
             raise RuntimeError('startup_reconciliation_failed')
+        if getattr(runtime, 'auto_arm_on_startup', False) and not getattr(runtime, 'hard_locked', False):
+            runtime.pause_entries = False
         previous=monotonic()
         expected=previous
         while not stop.is_set():
             now=monotonic()
             scheduler_lag=max(0,int((now-expected)*1000))
             if now-previous>max(5,interval*3):
-                runtime.pause_entries=True
+                if not getattr(runtime, 'auto_recover_wake', False):
+                    runtime.pause_entries=True
                 if await asyncio.to_thread(runtime.reconcile) is not True:
+                    runtime.pause_entries=True
                     health('reconciliation','unavailable',reason='wake_reconciliation_failed')
             previous=now
             result=await asyncio.to_thread(runtime.tick)
             failed=bool(getattr(result,'errors',()))
-            if failed:runtime.pause_entries=True
+            if failed and getattr(runtime, 'worker', None) is not None:
+                if runtime.worker.pause_entries:
+                    runtime.pause_entries=True
+            elif failed:
+                runtime.pause_entries=True
             matched=bool(getattr(runtime,'ready',False)) and not failed
             health('reconciliation','healthy' if matched else 'degraded',reason=None if matched else 'unmatched')
             health('executor','degraded' if failed else 'healthy',reason='tick_failed' if failed else None,
@@ -102,15 +110,23 @@ def executor_process(factory,runtime_dir,stop,ready):
         raise SystemExit(2) from None
 
 
-async def supervise_executor(current_process,start_executor,runtime_dir,*,sleep=asyncio.sleep,stopping=lambda:False):
-    """Restart crashed children with a bounded budget; cancellation stops backoff."""
+async def supervise_executor(current_process,start_executor,runtime_dir,*,sleep=asyncio.sleep,stopping=lambda:False,
+                             window_seconds: float | None = None, monotonic=time.monotonic):
+    """Restart crashed children with a bounded budget (supports sliding window); cancellation stops backoff."""
     attempts=0
+    crash_times: list[float] = []
     while not stopping():
         await sleep(1)
         if stopping():return
         process=current_process()
         if process is None or process.is_alive():continue
-        attempts+=1
+        if window_seconds is not None and window_seconds > 0:
+            now = monotonic()
+            crash_times = [t for t in crash_times if (now - t) <= window_seconds]
+            crash_times.append(now)
+            attempts = len(crash_times)
+        else:
+            attempts+=1
         if attempts>5:
             report(runtime_dir,'executor','unavailable',reason='restart_budget_exhausted')
             return

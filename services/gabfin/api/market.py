@@ -53,7 +53,7 @@ async def request_body(request, model):
 
 def market_router(store, *, allowed_origin, gateway):
     router = APIRouter()
-    pending_streams = asyncio.BoundedSemaphore(8)
+    pending_streams = asyncio.BoundedSemaphore(32)
 
     @router.post('/market/snapshot')
     async def snapshot(request: Request):
@@ -116,12 +116,17 @@ def market_router(store, *, allowed_origin, gateway):
             # cursors are validated input, never authority to skip missing state.
             async with gateway.open(body.keys) as feed:
                 incoming = asyncio.create_task(ws.receive())
+                loop = asyncio.get_running_loop()
+                remaining = await durable_thread(check_access, **access, keys=body.keys)
+                last_checked = loop.time()
                 while True:
                     if incoming.done():
                         message = incoming.result()
                         code = 1000 if message['type'] == 'websocket.disconnect' else 1008
                         break  # No writes or subscription mutation after handshake.
-                    remaining = await durable_thread(check_access, **access, keys=body.keys)
+                    if loop.time() - last_checked >= 0.5 or remaining <= 1.0:
+                        remaining = await durable_thread(check_access, **access, keys=body.keys)
+                        last_checked = loop.time()
                     try:
                         frame = await feed.receive(timeout=min(.25, remaining))
                     except TimeoutError:
@@ -130,7 +135,9 @@ def market_router(store, *, allowed_origin, gateway):
                     if len(encoded.encode()) > 1048576:
                         code = 1011
                         break
-                    remaining = await durable_thread(check_access, **access, keys=body.keys)
+                    if loop.time() - last_checked >= 0.5 or remaining <= 1.0:
+                        remaining = await durable_thread(check_access, **access, keys=body.keys)
+                        last_checked = loop.time()
                     await asyncio.wait_for(ws.send_text(encoded), min(2, remaining))
                     if isinstance(frame, ErrorFrame):
                         code = 1013

@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  deskQueryClient,
+  getCachedResearchDetail,
+  getSessionCacheEpoch,
+  setCachedResearchDetail,
+  subscribeSessionCacheClear,
+} from '../../shared/cache/deskCache';
+import { useI18n, type Lang } from '../../shared/i18n/I18nContext';
+import { zhTW } from '../../shared/i18n/zh-TW';
+import { messageFor, researchMessages } from './reportPresentation';
 import {
   ResearchInvalid,
   ResearchMissing,
@@ -33,11 +44,24 @@ export type ResearchPhase =
   | { phase: 'refused'; message: string }
   | { phase: 'unavailable'; message: string };
 
+interface ResearchProblem {
+  key: keyof typeof zhTW.research.problem;
+  detail?: string;
+}
+
+interface ResearchPlaneData {
+  status: ResearchStatus;
+  jobs: ResearchJob[];
+}
+
+const RESEARCH_PLANE_KEY = ['research', 'plane'] as const;
+const EMPTY_JOBS: ResearchJob[] = [];
+
 /** How often a running job is asked about itself. */
 const POLL_INTERVAL_MS = 1500;
 
 /** How long a job may stay running before the browser stops watching. */
-const POLL_DEADLINE_MS = 120000;
+const POLL_DEADLINE_MS = 600000;
 
 export interface ResearchView {
   phase: ResearchPhase;
@@ -52,7 +76,11 @@ export interface ResearchView {
   /** The reason the last attempt failed, if it failed. */
   problem: string | null;
   /** Ask the desk to start a job. */
-  start: (instrumentId: string, role: ResearchRole | null) => Promise<void>;
+  start: (
+    instrumentId: string,
+    role: ResearchRole | null,
+    model?: string | null,
+  ) => Promise<void>;
   /** Watch one job instead of the newest. */
   watch: (jobId: string) => void;
   /** Stop watching and clear the active job. */
@@ -77,298 +105,452 @@ export function useResearchView(
   enabled: boolean,
   instrumentId: string | null,
   onSessionRequired: () => void,
+  awaitingInstrument = false,
 ): ResearchView {
-  const [phase, setPhase] = useState<ResearchPhase>({ phase: 'idle' });
-  const [jobs, setJobs] = useState<ResearchJob[]>([]);
-  const [active, setActive] = useState<ResearchJobDetail | null>(null);
+  const { lang } = useI18n();
+  const scopeKey = `${instrumentId ?? ''}:${awaitingInstrument ? '1' : '0'}`;
+  const [activeState, setActiveState] = useState<{
+    scopeKey: string;
+    detail: ResearchJobDetail;
+  } | null>(null);
+  const [watchedState, setWatchedState] = useState<{
+    scopeKey: string;
+    jobId: string;
+  } | null>(null);
+  const [problemState, setProblemState] = useState<{
+    scopeKey: string;
+    problem: ResearchProblem;
+  } | null>(null);
+  const [dismissedScope, setDismissedScope] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [watched, setWatched] = useState<string | null>(null);
-  const generation = useRef(0);
+
+  const pollGen = useRef(0);
+  const startOpRef = useRef(0);
+  const sessionGenRef = useRef(0);
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
   const expire = useRef(onSessionRequired);
   expire.current = onSessionRequired;
 
-  // The plane's own readiness, and the jobs this session already owns.
+  // The plane's own readiness and owned jobs are cached per session so
+  // switching stocks never resets the panel to `loading` or refetches.
+  const planeQuery = useQuery<ResearchPlaneData>({
+    queryKey: RESEARCH_PLANE_KEY,
+    queryFn: async ({ signal }) => {
+      const [status, listed] = await Promise.all([
+        fetchResearchStatus(signal),
+        fetchResearchJobs(signal).catch(() => [] as ResearchJob[]),
+      ]);
+      return { status, jobs: listed };
+    },
+    enabled,
+    staleTime: 60_000,
+    gcTime: 10 * 60_000,
+    retry: false,
+  });
+
+  // Session refusals from the plane read follow the desk's expiry path.
+  const handledSessionErrorRef = useRef<unknown>(null);
   useEffect(() => {
     if (!enabled) {
-      setPhase({ phase: 'idle' });
-      setJobs([]);
-      setActive(null);
-      setWatched(null);
-      setProblem(null);
+      handledSessionErrorRef.current = null;
       return;
     }
-    const controller = new AbortController();
-    const current = ++generation.current;
-    setPhase({ phase: 'loading' });
-    void Promise.all([
-      fetchResearchStatus(controller.signal),
-      fetchResearchJobs(controller.signal).catch(() => [] as ResearchJob[]),
-    ]).then(
-      ([status, listed]) => {
-        if (current !== generation.current || controller.signal.aborted) return;
-        setJobs(listed);
-        setPhase(
-          status.configured
-            ? { phase: 'ready', status }
-            : { phase: 'unconfigured', reason: status.reason },
-        );
-      },
-      (error: unknown) => {
-        if (current !== generation.current || controller.signal.aborted) return;
-        setPhase(refusal(error, expire.current));
-      },
-    );
-    return () => {
-      generation.current++;
-      controller.abort();
-    };
+    if (
+      planeQuery.error instanceof ResearchSessionRequired &&
+      handledSessionErrorRef.current !== planeQuery.error
+    ) {
+      handledSessionErrorRef.current = planeQuery.error;
+      expire.current();
+    }
+  }, [enabled, planeQuery.error]);
+
+  // Synchronously drop local view state and invalidate in-flight operations
+  // when session caches are cleared (logout / expiry / mode switch).
+  useEffect(() => {
+    return subscribeSessionCacheClear(() => {
+      sessionGenRef.current++;
+      pollGen.current++;
+      startOpRef.current++;
+      setActiveState(null);
+      setWatchedState(null);
+      setProblemState(null);
+      setDismissedScope(null);
+      setSubmitting(false);
+    });
+  }, []);
+
+  // Reset local state whenever the hook is disabled.
+  useEffect(() => {
+    if (!enabled) {
+      pollGen.current++;
+      startOpRef.current++;
+      setActiveState(null);
+      setWatchedState(null);
+      setProblemState(null);
+      setDismissedScope(null);
+      setSubmitting(false);
+    }
   }, [enabled]);
 
-  // The instrument changes: the jobs on screen belong to the previous
-  // instrument, so they are cleared rather than relabelled.
+  // Instrument scope changes clear prior scope's local state rather than
+  // relabelling an old report for the new instrument.
   useEffect(() => {
-    setActive(null);
-    setWatched(null);
-    setProblem(null);
-  }, [instrumentId]);
+    setActiveState((prev) => (prev?.scopeKey === scopeKey ? prev : null));
+    setWatchedState((prev) => (prev?.scopeKey === scopeKey ? prev : null));
+    setProblemState((prev) => (prev?.scopeKey === scopeKey ? prev : null));
+    setDismissedScope((prev) => (prev === scopeKey ? prev : null));
+  }, [scopeKey]);
+
+  const allJobs = enabled ? (planeQuery.data?.jobs ?? EMPTY_JOBS) : EMPTY_JOBS;
+  const scopedJobs = useMemo(
+    () =>
+      !enabled || awaitingInstrument
+        ? EMPTY_JOBS
+        : allJobs.filter((job) => matchesInstrument(job, instrumentId)),
+    [enabled, awaitingInstrument, allJobs, instrumentId],
+  );
+
+  // Newest successful report in the current instrument scope.
+  const latest = useMemo(
+    () =>
+      !enabled || awaitingInstrument
+        ? undefined
+        : scopedJobs.find((job) => job.status === 'completed'),
+    [enabled, awaitingInstrument, scopedJobs],
+  );
+
+  const activeForScope =
+    enabled && activeState?.scopeKey === scopeKey ? activeState.detail : null;
+  const watchedForScope =
+    enabled && watchedState?.scopeKey === scopeKey ? watchedState.jobId : null;
+  const problemForScope =
+    enabled && problemState?.scopeKey === scopeKey ? problemState.problem : null;
+  const isDismissed = dismissedScope === scopeKey;
+
+  // 0ms synchronous hydration from the in-memory detail cache when returning
+  // to an instrument whose latest completed job was already loaded.
+  const cachedLatest =
+    enabled &&
+    !awaitingInstrument &&
+    !activeForScope &&
+    !watchedForScope &&
+    !isDismissed &&
+    latest
+      ? getCachedResearchDetail(latest.job_id)
+      : undefined;
+
+  const hydratedLatest =
+    cachedLatest && matchesInstrument(cachedLatest, instrumentId)
+      ? cachedLatest
+      : null;
+
+  // Open the newest successful report in the current scope automatically.
+  useEffect(() => {
+    if (
+      !enabled ||
+      awaitingInstrument ||
+      watchedForScope ||
+      activeForScope ||
+      isDismissed ||
+      !latest
+    ) {
+      return;
+    }
+    const cached = getCachedResearchDetail(latest.job_id);
+    if (cached && cached.status === 'completed' && matchesInstrument(cached, instrumentId)) {
+      setActiveState({ scopeKey, detail: cached });
+      setWatchedState({ scopeKey, jobId: latest.job_id });
+      return;
+    }
+    setWatchedState({ scopeKey, jobId: latest.job_id });
+  }, [
+    enabled,
+    awaitingInstrument,
+    watchedForScope,
+    activeForScope,
+    isDismissed,
+    latest,
+    instrumentId,
+    scopeKey,
+  ]);
 
   // The job being watched is polled until it settles. The poll is
   // abandoned when the question changes or the session goes away.
   useEffect(() => {
-    if (!watched || !enabled) return;
+    if (!watchedForScope || !enabled || awaitingInstrument) return;
+    const cached = getCachedResearchDetail(watchedForScope);
+    if (cached && cached.status === 'completed') {
+      setActiveState({ scopeKey, detail: cached });
+      return;
+    }
     const controller = new AbortController();
-    const current = ++generation.current;
+    const currentPoll = ++pollGen.current;
+    const startSessionGen = sessionGenRef.current;
+    const cacheEpoch = getSessionCacheEpoch();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
     const started = Date.now();
 
     const poll = async () => {
       try {
-        const detail = await fetchResearchJob(watched, controller.signal);
-        if (stopped || current !== generation.current) return;
-        setActive(detail);
-        setJobs((previous) =>
-          previous.map((job) =>
-            job.job_id === detail.job_id
-              ? {
-                  ...job,
-                  status: detail.status,
-                  snapshot_id: detail.snapshot_id,
-                  // The origin travels with the job. The server owns
-                  // it, and the detail read is as authoritative as the
-                  // list read.
-                  origin: detail.origin ?? job.origin,
-                }
-              : job,
-          ),
+        const detail = await fetchResearchJob(watchedForScope, controller.signal);
+        if (
+          stopped ||
+          currentPoll !== pollGen.current ||
+          startSessionGen !== sessionGenRef.current
+        ) {
+          return;
+        }
+        setActiveState({ scopeKey, detail });
+        if (detail.status === 'completed') {
+          setCachedResearchDetail(detail, cacheEpoch);
+        }
+        deskQueryClient.setQueryData<ResearchPlaneData>(
+          RESEARCH_PLANE_KEY,
+          (previous) => {
+            if (!previous) return previous;
+            if (!previous.jobs.some((job) => job.job_id === detail.job_id)) {
+              return previous;
+            }
+            return {
+              ...previous,
+              jobs: previous.jobs.map((job) =>
+                job.job_id === detail.job_id
+                  ? {
+                      ...job,
+                      status: detail.status,
+                      snapshot_id: detail.snapshot_id,
+                      reason: detail.reason ?? job.reason,
+                      // The origin travels with the job. The server owns
+                      // it, and the detail read is as authoritative as the
+                      // list read.
+                      origin: detail.origin ?? job.origin,
+                      model: detail.model ?? job.model,
+                    }
+                  : job,
+              ),
+            };
+          },
         );
         if (
           detail.status === 'queued' ||
           detail.status === 'running'
         ) {
           if (Date.now() - started > POLL_DEADLINE_MS) {
-            setProblem('研究工作仍在進行，但已停止自動更新；請重新整理。');
+            setProblemState({ scopeKey, problem: { key: 'pollTimeout' } });
             return;
           }
           timer = setTimeout(() => void poll(), POLL_INTERVAL_MS);
           return;
         }
       } catch (error) {
-        if (stopped || current !== generation.current) return;
+        if (
+          stopped ||
+          currentPoll !== pollGen.current ||
+          startSessionGen !== sessionGenRef.current
+        ) {
+          return;
+        }
         if (error instanceof ResearchSessionRequired) {
           expire.current();
           return;
         }
-        setProblem(
-          error instanceof ResearchUnavailable
-            ? error.message
-            : error instanceof ResearchMissing
-              ? '研究工作已不存在'
-              : error instanceof ResearchInvalid
-                ? error.message
-                : '研究工作無法讀取',
-        );
+        setProblemState({
+          scopeKey,
+          problem: requestProblem(error, 'readFailed', 'jobMissing'),
+        });
       }
     };
     void poll();
     return () => {
       stopped = true;
-      generation.current++;
+      pollGen.current++;
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [watched, enabled, expire]);
+  }, [watchedForScope, enabled, awaitingInstrument, scopeKey]);
 
   const start = useCallback(
-    async (target: string, role: ResearchRole | null) => {
-      const current = ++generation.current;
+    async (target: string, role: ResearchRole | null, model?: string | null) => {
+      const startOp = ++startOpRef.current;
+      const startSessionGen = sessionGenRef.current;
+      const startScopeKey = scopeKeyRef.current;
       setSubmitting(true);
-      setProblem(null);
+      setProblemState(null);
       try {
-        const job = await createResearchJob(target, role);
-        if (current !== generation.current) return;
-        setJobs((previous) => [job, ...previous]);
-        setWatched(job.job_id);
-        setPhase((previous) =>
-          previous.phase === 'unconfigured'
-            ? { phase: 'unconfigured', reason: previous.reason }
-            : previous,
+        const job = await createResearchJob(target, role, undefined, lang, model);
+        if (startSessionGen !== sessionGenRef.current) return;
+        deskQueryClient.setQueryData<ResearchPlaneData>(
+          RESEARCH_PLANE_KEY,
+          (previous) =>
+            previous
+              ? {
+                  ...previous,
+                  jobs: [
+                    job,
+                    ...previous.jobs.filter((item) => item.job_id !== job.job_id),
+                  ],
+                }
+              : previous,
         );
+        if (
+          startOp === startOpRef.current &&
+          scopeKeyRef.current === startScopeKey
+        ) {
+          setDismissedScope(null);
+          setWatchedState({ scopeKey: startScopeKey, jobId: job.job_id });
+        }
       } catch (error) {
-        if (current !== generation.current) return;
+        if (
+          startOp !== startOpRef.current ||
+          startSessionGen !== sessionGenRef.current
+        ) {
+          return;
+        }
         if (error instanceof ResearchSessionRequired) {
           expire.current();
           return;
         }
-        if (error instanceof ResearchUnavailable) setProblem(error.message);
-        else if (error instanceof ResearchInvalid) setProblem(error.message);
-        else setProblem('研究工作無法建立');
+        setProblemState({
+          scopeKey: startScopeKey,
+          problem: requestProblem(error, 'createFailed', 'createFailed'),
+        });
       } finally {
-        if (current === generation.current) setSubmitting(false);
+        if (startOp === startOpRef.current) setSubmitting(false);
       }
     },
-    [expire],
+    [lang],
   );
 
   const watch = useCallback((jobId: string) => {
-    setWatched(jobId);
-    setProblem(null);
+    const currentScope = scopeKeyRef.current;
+    setDismissedScope(null);
+    setWatchedState({ scopeKey: currentScope, jobId });
+    setProblemState(null);
+    const cached = getCachedResearchDetail(jobId);
+    if (cached && cached.status === 'completed') {
+      setActiveState({ scopeKey: currentScope, detail: cached });
+    }
   }, []);
 
   const reset = useCallback(() => {
-    setWatched(null);
-    setActive(null);
-    setProblem(null);
+    setDismissedScope(scopeKeyRef.current);
+    setWatchedState(null);
+    setActiveState(null);
+    setProblemState(null);
   }, []);
 
-  // Open the newest successful report for this instrument without starting
-  // another paid job. A manual selection remains selected until reset.
-  useEffect(() => {
-    if (!enabled || !instrumentId || watched || active) return;
-    const latest = jobs.find(job => job.status === 'completed'
-      && (!instrumentId || !job.instrument_id || job.instrument_id === instrumentId));
-    if (latest) setWatched(latest.job_id);
-  }, [enabled, instrumentId, jobs, watched, active]);
+  const phase: ResearchPhase = useMemo(() => {
+    if (!enabled) return { phase: 'idle' };
+    if (planeQuery.isError) {
+      if (planeQuery.error instanceof ResearchSessionRequired) {
+        return {
+          phase: 'refused',
+          message: problemText(
+            { key: 'refused', detail: planeQuery.error.message },
+            lang,
+          ),
+        };
+      }
+      return {
+        phase: 'unavailable',
+        message: problemText(
+          requestProblem(planeQuery.error, 'unavailable', 'phaseMissing'),
+          lang,
+        ),
+      };
+    }
+    if (planeQuery.data) {
+      return planeQuery.data.status.configured
+        ? { phase: 'ready', status: planeQuery.data.status }
+        : { phase: 'unconfigured', reason: planeQuery.data.status.reason };
+    }
+    return { phase: 'loading' };
+  }, [enabled, planeQuery.isError, planeQuery.error, planeQuery.data, lang]);
+
+  const effectiveActive = activeForScope ?? hydratedLatest;
 
   return {
     phase,
     loading: phase.phase === 'loading',
-    jobs: jobs.filter(job => !instrumentId || !job.instrument_id || job.instrument_id === instrumentId),
-    active,
+    jobs: scopedJobs,
+    active:
+      enabled &&
+      !awaitingInstrument &&
+      effectiveActive &&
+      matchesInstrument(effectiveActive, instrumentId)
+        ? effectiveActive
+        : null,
     submitting,
-    problem,
+    problem: problemForScope ? problemText(problemForScope, lang) : null,
     start,
     watch,
     reset,
   };
 }
 
-/**
- * Turn a failure into a phase.
- *
- * A refusal is not a research failure: the session authority decided
- * it, so the desk treats it as an expiry and the reader is told the
- * session may be gone.
- */
-function refusal(
+function matchesInstrument(job: ResearchJob, instrumentId: string | null): boolean {
+  return !instrumentId || !job.instrument_id || job.instrument_id === instrumentId;
+}
+
+function requestProblem(
   error: unknown,
-  onSessionRequired: () => void,
-): ResearchPhase {
-  if (error instanceof ResearchSessionRequired) {
-    onSessionRequired();
-    return { phase: 'refused', message: error.message };
-  }
+  fallback: ResearchProblem['key'],
+  missing: ResearchProblem['key'],
+): ResearchProblem {
   if (error instanceof ResearchUnavailable)
-    return { phase: 'unavailable', message: error.message };
-  if (error instanceof ResearchMissing)
-    return { phase: 'unavailable', message: '研究工作不存在' };
+    return { key: 'unavailable', detail: error.message };
   if (error instanceof ResearchInvalid)
-    return { phase: 'unavailable', message: error.message };
-  return { phase: 'unavailable', message: '研究服務暫時不可用' };
+    return { key: 'rejected', detail: error.message };
+  return { key: error instanceof ResearchMissing ? missing : fallback };
 }
 
-/** The label a job status reads as. */
-export function statusLabel(status: ResearchJobStatus): string {
-  switch (status) {
-    case 'queued':
-      return '排隊中';
-    case 'running':
-      return '執行中';
-    case 'completed':
-      return '已完成';
-    case 'failed':
-      return '失敗';
-  }
+function localizedServerDetail(detail: string, lang: Lang): string | undefined {
+  if (lang === 'zh-TW') return detail;
+  const messages = researchMessages(lang);
+  const translation = Object.keys(messages.serverMessage).find((key) =>
+    messageFor(zhTW.research.serverMessage, key) === detail,
+  );
+  if (translation) return messageFor(messages.serverMessage, translation);
+  return /\p{Script=Han}/u.test(detail) ? undefined : detail;
 }
 
-/** The label a role reads as. */
-export function roleLabel(role: ResearchRole | null): string {
-  switch (role) {
-    case 'discovery':
-      return '探索';
-    case 'technical':
-      return '技術';
-    case 'portfolio':
-      return '投資組合';
-    default:
-      return '全流程';
-  }
+function problemText(problem: ResearchProblem, lang: Lang): string {
+  const fallback = researchMessages(lang).problem[problem.key];
+  return problem.detail ? localizedServerDetail(problem.detail, lang) ?? fallback : fallback;
 }
 
-/**
- * Why the research plane cannot run, in the reader's words.
- *
- * The server sends a stable reason token. A token is not an
- * explanation: `budget_not_configured` tells a reader nothing they can
- * act on, and it says nothing about whether the model itself is set.
- * Each token therefore maps to a sentence that names the piece that is
- * actually missing.
- *
- * The distinction that matters most: a budget refusal means the model
- * *is* configured and an owner has not approved a spend cap. Reporting
- * that as "the AI is not configured" blames the wrong thing and hides
- * the one action that would fix it. An unknown token is shown as
- * itself rather than guessed at.
- */
-export function unconfiguredReasonText(reason: string | null): string {
-  switch (reason) {
-    case 'budget_not_configured':
-      return '研究模型已設定，但尚未設定模型預算授權，因此不會呼叫模型。';
-    case 'cap_not_configured':
-      return '研究模型已設定，但尚未批准每月預算上限，因此不會呼叫模型。';
-    case 'price_unknown':
-      return '研究模型已設定，但價格表未涵蓋這個模型，因此不會呼叫模型。';
-    case 'model_not_configured':
-      return '尚未設定研究模型的供應商，現在無法執行研究。';
-    case 'capture_not_configured':
-      return '研究模型已設定，但缺少行情與歷史資料來源，因此無法產生快照。';
-    case 'no_instruments':
-      return '目前沒有可研究的標的，先選一檔股票才能發起研究。';
-    default:
-      return reason
-        ? `研究服務尚未就緒（原因：${reason}）。`
-        : '伺服器沒有設定研究模型，現在無法執行研究。';
-  }
+export function statusLabel(status: ResearchJobStatus, lang: Lang = 'zh-TW'): string {
+  return researchMessages(lang).status[status];
 }
 
-/**
- * The short label the readiness badge shows.
- *
- * A budget refusal is deliberately *not* reported as "AI 未配置": the
- * model is set, and the badge would be describing the wrong thing.
- */
-export function unconfiguredBadgeText(reason: string | null): string {
+export function roleLabel(role: ResearchRole | null, lang: Lang = 'zh-TW'): string {
+  return messageFor(researchMessages(lang).role, role ?? '') ?? researchMessages(lang).role.all;
+}
+
+export function unconfiguredReasonText(reason: string | null, lang: Lang = 'zh-TW'): string {
+  const messages = researchMessages(lang).setupReason;
+  if (!reason) return messages.noReason;
+  const knownReason = messageFor(messages, reason);
+  if (knownReason) return knownReason;
+  const detail = localizedServerDetail(reason, lang);
+  return detail ? messages.unknown.replace('{reason}', () => detail) : messages.unreported;
+}
+
+/** Budget refusals have their own badge even when the model is configured. */
+export function unconfiguredBadgeText(reason: string | null, lang: Lang = 'zh-TW'): string {
+  const messages = researchMessages(lang).setupBadge;
   switch (reason) {
     case 'budget_not_configured':
     case 'cap_not_configured':
     case 'price_unknown':
-      return '預算未批准';
+      return messages.budget;
     case 'capture_not_configured':
-      return '資料來源未接通';
+      return messages.capture;
     case 'no_instruments':
-      return '沒有可研究標的';
+      return messages.instruments;
     default:
-      return 'AI 未配置';
+      return messages.model;
   }
 }

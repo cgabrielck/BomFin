@@ -98,7 +98,7 @@ def analysis_router(store, *, allowed_origin, indicators, macro, capabilities):
             raise HTTPException(401, 'Unauthorized') from None
 
     @router.get('/v1/indicators')
-    async def indicator_series(request: Request):
+    def indicator_series(request: Request):
         user = principal(request)
         instrument_id = _uuid(request.query_params.get('instrument_id'))
         try:
@@ -117,6 +117,8 @@ def analysis_router(store, *, allowed_origin, indicators, macro, capabilities):
         try:
             response: IndicatorResponse = indicators.series(
                 instrument_id, timeframe, indicators=names or None, limit=limit)
+        except (FileNotFoundError, KeyError):
+            raise HTTPException(404, 'Indicator series not found') from None
         except Exception as error:
             reason = getattr(error, 'reason', None)
             if reason == 'unknown_indicator':
@@ -134,7 +136,7 @@ def analysis_router(store, *, allowed_origin, indicators, macro, capabilities):
         return response
 
     @router.get('/v1/macro')
-    async def macro_snapshot(request: Request):
+    def macro_snapshot(request: Request):
         user = principal(request)
         try:
             require_scope(user, Capability.READ_MARKET)
@@ -154,7 +156,7 @@ def analysis_router(store, *, allowed_origin, indicators, macro, capabilities):
         return response
 
     @router.get('/v1/capabilities')
-    async def feed_capabilities(request: Request):
+    def feed_capabilities(request: Request):
         user = principal(request)
         try:
             require_scope(user, Capability.READ_MARKET)

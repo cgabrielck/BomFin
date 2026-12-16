@@ -1,13 +1,43 @@
-"""Bounded, research-only option snapshot and explicit expiry scenarios."""
-from datetime import date
+"""Bounded, research-only option snapshot, expiry scenarios and Session 7 analytics."""
+from datetime import date, datetime, timezone
 from decimal import Decimal
+import json
+from pathlib import Path
 from typing import Literal
-from fastapi import APIRouter,Request,HTTPException
-from pydantic import BaseModel,ConfigDict,Field
-from gabfin.api.auth import validate_request,read_origin
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Request, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.responses import JSONResponse
+
+from gabfin.api.auth import validate_request, read_origin
 from gabfin.api.capabilities import require_scope
 from gabfin.contracts.identity import Capability
-from gabfin.research.options_math import normalize_contract,payoff,model_analysis
+from gabfin.research.options_math import normalize_contract, payoff, model_analysis
+from gabfin.strategies.options_events import (
+    event_shield_status,
+    load_verified_event_calendar,
+    load_xnys_calendar_snapshot,
+)
+from gabfin.strategies.options_history_producer import HISTORICAL_OI_STATUS, OptionsHistoryCheckpoint
+from gabfin.strategies.options_research import HOLDOUT_CUTOFF
+
+
+def _read_coverage_report(runtime_dir: Path | None) -> dict:
+    if runtime_dir is None:
+        return {'status': 'pending_run', 'historical_oi_status': HISTORICAL_OI_STATUS}
+    report_path = Path(runtime_dir) / 'options-coverage-v2-summary.json'
+    if report_path.is_symlink() or not report_path.is_file():
+        return {'status': 'pending_run', 'historical_oi_status': HISTORICAL_OI_STATUS}
+    try:
+        if report_path.stat().st_size > 524288:
+            return {'status': 'unavailable', 'historical_oi_status': HISTORICAL_OI_STATUS}
+        raw = json.loads(report_path.read_text(encoding='utf-8-sig'))
+        if not isinstance(raw, dict):
+            return {'status': 'unavailable', 'historical_oi_status': HISTORICAL_OI_STATUS}
+        return raw
+    except (OSError, ValueError, UnicodeError):
+        return {'status': 'unavailable', 'historical_oi_status': HISTORICAL_OI_STATUS}
 
 
 class Scenario(BaseModel):
@@ -31,8 +61,9 @@ class ModelInput(BaseModel):
     right:Literal['call','put']
 
 
-def options_router(store,*,allowed_origin,provider=None):
+def options_router(store,*,allowed_origin,provider=None,runtime_dir:Path|None=None,repo_root:Path|None=None):
     router=APIRouter()
+    resolved_root = Path(repo_root) if repo_root is not None else Path(__file__).resolve().parents[3]
     def guard(request,write=False):
         try:
             p=validate_request(store,request.cookies.get('gabfin_session'),
@@ -41,6 +72,51 @@ def options_router(store,*,allowed_origin,provider=None):
         except PermissionError:raise HTTPException(401,'Unauthorized') from None
         try:require_scope(p,Capability.READ_MARKET)
         except PermissionError:raise HTTPException(403,'Forbidden') from None
+    @router.get('/v1/options/analytics')
+    def analytics(request: Request):
+        guard(request)
+        today = datetime.now(ZoneInfo('America/New_York')).date()
+        cal_snap = load_xnys_calendar_snapshot(resolved_root)
+        feed = load_verified_event_calendar(resolved_root)
+        shield = event_shield_status(today, feed, calendar=cal_snap)
+        cp_summary = {'status': 'not_initialized', 'historical_oi_status': HISTORICAL_OI_STATUS}
+        if runtime_dir is not None:
+            cp_path = Path(runtime_dir) / 'options-history-checkpoint.sqlite'
+            try:
+                cp_summary = OptionsHistoryCheckpoint(cp_path).read_summary()
+            except Exception:
+                cp_summary = {'status': 'unavailable', 'historical_oi_status': HISTORICAL_OI_STATUS}
+        cov_report = _read_coverage_report(runtime_dir)
+        return JSONResponse({
+            'execution_authority': 'none',
+            'holdout_cutoff': HOLDOUT_CUTOFF.isoformat(),
+            'as_of_ny': today.isoformat(),
+            'event_shield': {
+                'status': shield.status,
+                'blocked_entry': shield.blocked_entry,
+                'exit_due': shield.exit_due,
+                'next_event_date': shield.next_event_date.isoformat() if shield.next_event_date else None,
+                'next_event_kind': shield.next_event_kind,
+                'trading_days_away': shield.trading_days_away,
+                'upcoming_events': list(shield.upcoming_events),
+                'coverage_start': shield.coverage_start.isoformat() if shield.coverage_start else None,
+                'coverage_end': shield.coverage_end.isoformat() if shield.coverage_end else None,
+                'reason': shield.reason,
+            },
+            'checkpoint': cp_summary,
+            'coverage_report': cov_report,
+            'oms_guardrails': {
+                'options_oms_enabled': False,
+                'level2_verified': False,
+                'execution_authority': 'none',
+                'approved_underlying': 'SPY',
+                'long_only': True,
+                'order_type': 'limit',
+                'time_in_force': 'day',
+                'spread_limit_pct': '10.0',
+                't_minus_1_close_required': True,
+            },
+        }, headers={'cache-control': 'no-store'})
     @router.get('/v1/options/{underlying}')
     def chain(underlying:str,request:Request,expiry:str|None=None):
         guard(request)

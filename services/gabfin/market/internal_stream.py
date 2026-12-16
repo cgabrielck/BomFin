@@ -22,6 +22,9 @@ from gabfin.contracts.internal_stream import (StreamHello, SnapshotFrame, Update
 from gabfin.contracts.market import PositiveCounter
 from gabfin.market.coordinator import SnapshotRequired
 
+_POSITIVE_COUNTER = TypeAdapter(PositiveCounter)
+_INTERNAL_FRAME = TypeAdapter(InternalFrame)
+
 
 def _loopback(host):
     if not ipaddress.ip_address(host).is_loopback:
@@ -36,15 +39,14 @@ class ResumeCheckpoint:
 
 
 class InternalMarketServer:
-    def __init__(self, market, sessions, *, host='127.0.0.1', port=0, max_clients=8,
+    def __init__(self, market, sessions, *, host='127.0.0.1', port=0, max_clients=32,
                  frame_bytes=1048576, write_timeout=2, max_resume_sessions=128):
         _loopback(host)
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError('Invalid listener port')
-        counter = TypeAdapter(PositiveCounter)
-        self._max_clients = counter.validate_python(max_clients)
-        self._frame_bytes = counter.validate_python(frame_bytes)
-        self._max_resume = counter.validate_python(max_resume_sessions)
+        self._max_clients = _POSITIVE_COUNTER.validate_python(max_clients)
+        self._frame_bytes = _POSITIVE_COUNTER.validate_python(frame_bytes)
+        self._max_resume = _POSITIVE_COUNTER.validate_python(max_resume_sessions)
         self._checkpoints = OrderedDict()
         if frame_bytes < 4096 or type(write_timeout) not in (int, float) or not math.isfinite(write_timeout) or write_timeout <= 0:
             raise ValueError('Invalid transport limits')
@@ -127,6 +129,23 @@ class InternalMarketServer:
         writer.write(data)
         await asyncio.wait_for(writer.drain(), min(self._write_timeout, remaining) if remaining is not None else self._write_timeout)
 
+    async def _send_batch(self, writer, frames, *, remaining=None):
+        if not frames:
+            return
+        timeout = min(self._write_timeout, remaining) if remaining is not None else self._write_timeout
+        buffered = 0
+        for frame in frames:
+            data = frame.model_dump_json().encode() + b'\n'
+            if len(data) > self._frame_bytes:
+                raise ValueError('frame_capacity')
+            writer.write(data)
+            buffered += len(data)
+            if buffered >= 65536:
+                await asyncio.wait_for(writer.drain(), timeout)
+                buffered = 0
+        if buffered > 0:
+            await asyncio.wait_for(writer.drain(), timeout)
+
     @staticmethod
     def _resume_key(hello):
         return (sha256(hello.token.get_secret_value().encode()).digest(),
@@ -163,6 +182,8 @@ class InternalMarketServer:
                 raise ValueError('invalid_hello')
             hello = StreamHello.model_validate_json(line)
             remaining = await self._authorize_async(hello)
+            loop = asyncio.get_running_loop()
+            auth_checked_at = loop.time()
             resume_key = self._resume_key(hello)
             snapshot = self._market.snapshot(hello.instrument_ids)
             position = snapshot.position
@@ -185,15 +206,36 @@ class InternalMarketServer:
                     if incoming.result():
                         raise ValueError('read_only_protocol')
                     return
-                remaining = await self._authorize_async(hello)
-                updates = await self._market.wait_for_update(position, timeout=min(.25, remaining))
-                for update in updates:
+                if loop.time() - auth_checked_at >= 0.5 or remaining <= 1.0:
                     remaining = await self._authorize_async(hello)
-                    if update.event is not None and update.event.instrument_id not in hello.instrument_ids:
-                        update = update.model_copy(update={'event': None})
-                    await self._send(writer, UpdateFrame(version=1, kind='update', payload=update), remaining=remaining)
-                    position = update.position
-                    self._checkpoint(resume_key, position)
+                    auth_checked_at = loop.time()
+                updates = await self._market.wait_for_update(position, timeout=min(.25, remaining))
+                if updates:
+                    if loop.time() - auth_checked_at >= 0.5 or remaining <= 1.0:
+                        remaining = await self._authorize_async(hello)
+                        auth_checked_at = loop.time()
+                    chunk_frames = []
+                    chunk_last_pos = None
+                    for update in updates:
+                        if update.event is not None and update.event.instrument_id not in hello.instrument_ids:
+                            update = update.model_copy(update={'event': None})
+                        chunk_frames.append(UpdateFrame(version=1, kind='update', payload=update))
+                        chunk_last_pos = update.position
+                        if len(chunk_frames) >= 64:
+                            if loop.time() - auth_checked_at >= 0.5 or remaining <= 1.0:
+                                remaining = await self._authorize_async(hello)
+                                auth_checked_at = loop.time()
+                            await self._send_batch(writer, chunk_frames, remaining=remaining)
+                            position = chunk_last_pos
+                            self._checkpoint(resume_key, position)
+                            chunk_frames.clear()
+                    if chunk_frames:
+                        if loop.time() - auth_checked_at >= 0.5 or remaining <= 1.0:
+                            remaining = await self._authorize_async(hello)
+                            auth_checked_at = loop.time()
+                        await self._send_batch(writer, chunk_frames, remaining=remaining)
+                        position = chunk_last_pos
+                        self._checkpoint(resume_key, position)
         except SnapshotRequired:
             error = 'snapshot_required'
         except PermissionError:
@@ -262,11 +304,18 @@ class InternalMarketClient:
         message = json.loads(line)
         if not isinstance(message, dict) or type(message.get('version')) is not int or message['version'] != 1:
             raise ValueError('unsupported_stream_version')
-        return TypeAdapter(InternalFrame).validate_json(line)
+        return _INTERNAL_FRAME.validate_python(message)
 
     async def close(self):
         self._writer.close()
         try:
-            await self._writer.wait_closed()
-        except ConnectionError:
-            pass
+            await asyncio.wait_for(self._writer.wait_closed(), 1.0)
+        except (ConnectionError, TimeoutError, OSError):
+            transport = getattr(self._writer, 'transport', None)
+            if transport is not None:
+                transport.abort()
+        except asyncio.CancelledError:
+            transport = getattr(self._writer, 'transport', None)
+            if transport is not None:
+                transport.abort()
+            raise

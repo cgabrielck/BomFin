@@ -522,3 +522,206 @@ def test_usage_is_billable_when_the_provider_reported_tokens():
     assert usage_is_billable(706, 57, 'fixture-model')
     assert usage_is_billable(0, 0, 'fixture-model')
     assert not usage_is_billable(0, 0, 'unavailable')
+
+
+def test_readonly_budget_queries_use_strict_readonly_without_write_lock_and_observe_active_wal(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+
+    authority = budget(tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == ['budget.sqlite']
+
+    monkeypatch.setattr(
+        authority,
+        '_connect',
+        lambda: (_ for _ in ()).throw(AssertionError('read path must use strict read-only connection')),
+    )
+    assert authority.remaining() == Decimal('200.00')
+    assert authority.spent() == Decimal('0')
+    assert authority.reserved() == Decimal('0')
+    assert authority.diagnostic_used() == Decimal('0')
+    snap = authority.report()
+    assert snap['cost_state'] == 'known'
+    assert authority.usage_records() == ()
+    assert authority.reservations() == ()
+
+    ro_conn = authority._connect_readonly()
+    try:
+        assert ro_conn.execute('PRAGMA query_only').fetchone() == (1,)
+        with pytest.raises(sqlite3.OperationalError):
+            ro_conn.execute(
+                'INSERT INTO model_budget_periods'
+                '(period, budget_id, cap, currency, diagnostic_used)'
+                " VALUES('2026-12', 'x', '200', 'HKD', '0')"
+            )
+    finally:
+        ro_conn.close()
+
+    writer = sqlite3.connect(str(tmp_path / 'budget.sqlite'), isolation_level=None)
+    try:
+        writer.execute('BEGIN IMMEDIATE')
+        writer.execute(
+            'INSERT INTO model_budget_reservations'
+            '(reservation_id, budget_id, job_id, model, amount, currency, status,'
+            ' actual_amount, price_version, created_at, updated_at, period, usage, reason)'
+            ' VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (str(uuid4()), str(authority.budget_id), str(uuid4()), 'fixture-model',
+             '12.5', 'HKD', 'reserved', None, 'prices-2026-12-04',
+             NOW.isoformat(), NOW.isoformat(), '2026-12', None, None),
+        )
+        writer.execute('COMMIT')
+        # Keep an active uncommitted write lock open while querying read-only.
+        writer.execute('BEGIN IMMEDIATE')
+        assert authority.reserved() == Decimal('12.5')
+        assert authority.remaining() == Decimal('187.50')
+        active_report = authority.report()
+        assert active_report['reserved'] == '12.5'
+        assert active_report['cost_state'] == 'unknown'
+        assert len(authority.reservations()) == 1
+    finally:
+        try:
+            writer.execute('ROLLBACK')
+        except sqlite3.Error:
+            pass
+        writer.close()
+
+
+def test_budget_status_transitions_reject_concurrent_unknown_to_release_race(tmp_path, monkeypatch):
+    store = tmp_path / 'budget.sqlite'
+    authority = budget(tmp_path)
+    other = ModelBudget(store, config=config(), clock=clock())
+
+    r = authority.reserve(
+        job_id=uuid4(), model='fixture-model',
+        input_tokens=1_000_000, output_tokens=0,
+    )
+    assert r.amount == Decimal('3.00')
+    assert authority.remaining() == Decimal('197.00')
+
+    original_load = authority._load
+    raced_ids = set()
+
+    def load_with_concurrent_unknown(reservation_id):
+        record = original_load(reservation_id)
+        if reservation_id not in raced_ids:
+            raced_ids.add(reservation_id)
+            other.mark_unknown(reservation_id, reason='concurrent_timeout')
+        return record
+
+    monkeypatch.setattr(authority, '_load', load_with_concurrent_unknown)
+
+    with pytest.raises(ReservationRejected) as release_err:
+        authority.release(r.reservation_id)
+    assert release_err.value.reasons == ('reservation_not_reserved',)
+    assert release_err.value.remaining == Decimal('197.00')
+
+    r2 = authority.reserve(
+        job_id=uuid4(), model='fixture-model',
+        input_tokens=1_000_000, output_tokens=0,
+    )
+    with pytest.raises(ReservationRejected) as settle_err:
+        authority.settle(r2.reservation_id, input_tokens=100, output_tokens=0)
+    assert settle_err.value.reasons == ('reservation_not_reserved',)
+    assert settle_err.value.remaining == Decimal('194.00')
+
+    assert original_load(r.reservation_id).status == 'unknown'
+    assert original_load(r2.reservation_id).status == 'unknown'
+    assert authority.reserved() == Decimal('6.00')
+    assert authority.remaining() == Decimal('194.00')
+    assert authority.report()['cost_state'] == 'unknown'
+
+
+def test_readonly_budget_fails_closed_when_ledger_missing_or_corrupt(tmp_path):
+    import sqlite3
+    from types import SimpleNamespace
+    from gabfin.ops.health import dependency_probes
+
+    missing_dir = tmp_path / 'missing'
+    authority = budget(missing_dir)
+    for suffix in ('', '-wal', '-shm'):
+        candidate = missing_dir / f'budget.sqlite{suffix}'
+        if candidate.exists():
+            candidate.unlink()
+
+    def _budget_probe(target):
+        def _budget_ready():
+            try:
+                return target.cap is not None and target.remaining() > 0
+            except Exception:
+                return None
+
+        jobs = SimpleNamespace(configured=True, deadline_seconds=60.0, health_records=lambda: ())
+        return dependency_probes(None, jobs, SimpleNamespace(budget=_budget_ready))['research']()
+
+    for call in (
+        authority.remaining,
+        authority.spent,
+        authority.reserved,
+        authority.diagnostic_used,
+        authority.report,
+        authority.usage_records,
+        authority.reservations,
+        lambda: authority._load(uuid4()),
+    ):
+        with pytest.raises(sqlite3.OperationalError):
+            call()
+    assert _budget_probe(authority) is None
+
+    drop_periods_dir = tmp_path / 'drop_periods'
+    drop_periods_authority = budget(drop_periods_dir)
+    conn = sqlite3.connect(str(drop_periods_dir / 'budget.sqlite'))
+    try:
+        conn.execute('DROP TABLE model_budget_periods')
+        conn.commit()
+    finally:
+        conn.close()
+
+    for call in (
+        drop_periods_authority.remaining,
+        drop_periods_authority.spent,
+        drop_periods_authority.reserved,
+        drop_periods_authority.diagnostic_used,
+        drop_periods_authority.report,
+        drop_periods_authority.usage_records,
+        drop_periods_authority.reservations,
+        lambda: drop_periods_authority._load(uuid4()),
+    ):
+        with pytest.raises(sqlite3.OperationalError):
+            call()
+    assert _budget_probe(drop_periods_authority) is None
+
+    drop_reservations_dir = tmp_path / 'drop_reservations'
+    drop_reservations_authority = budget(drop_reservations_dir)
+    conn = sqlite3.connect(str(drop_reservations_dir / 'budget.sqlite'))
+    try:
+        conn.execute('DROP TABLE model_budget_reservations')
+        conn.commit()
+    finally:
+        conn.close()
+
+    for call in (
+        drop_reservations_authority.remaining,
+        drop_reservations_authority.diagnostic_used,
+        drop_reservations_authority.report,
+    ):
+        with pytest.raises(sqlite3.OperationalError):
+            call()
+    assert _budget_probe(drop_reservations_authority) is None
+
+    corrupt_bytes_dir = tmp_path / 'corrupt_bytes'
+    corrupt_bytes_authority = budget(corrupt_bytes_dir)
+    for suffix in ('-wal', '-shm'):
+        candidate = corrupt_bytes_dir / f'budget.sqlite{suffix}'
+        if candidate.exists():
+            candidate.unlink()
+    (corrupt_bytes_dir / 'budget.sqlite').write_bytes(b'not-a-valid-sqlite-database')
+
+    for call in (
+        corrupt_bytes_authority.remaining,
+        corrupt_bytes_authority.diagnostic_used,
+        corrupt_bytes_authority.report,
+    ):
+        with pytest.raises(sqlite3.DatabaseError):
+            call()
+    assert _budget_probe(corrupt_bytes_authority) is None

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["role", "snapshot_id", "findings", "missing_data"],
+  "properties": {
+    "role": {"const": "synthesizer"},
+    "snapshot_id": {"type": "string", "format": "uuid"},
+    "execution_authority": {"const": "none"},
+    "one_line_verdict": {"type": "string", "minLength": 1, "maxLength": 320},
+    "verdict_summary": {"type": "string", "minLength": 1, "maxLength": 1200},
+    "bias": {"enum": ["bullish", "neutral", "bearish"]},
+    "raw_technical_grade": {"$ref": "common.json#/$defs/grade"},
+    "final_setup_grade": {"$ref": "common.json#/$defs/grade"},
+    "action_stance": {"$ref": "common.json#/$defs/stance"},
+    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    "regime": {"enum": ["risk_on", "neutral", "defensive", "unknown"]},
+    "event_risk": {"enum": ["clear", "caution_earnings_near", "high_macro_event", "unknown"]},
+    "downgrade_reasons": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 120}},
+    "veto_flags": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 80}},
+    "bull_case": {"type": "string", "minLength": 1, "maxLength": 400},
+    "bear_case": {"type": "string", "minLength": 1, "maxLength": 400},
+    "conflict_resolution": {"type": "string", "minLength": 1, "maxLength": 600},
+    "chase_forbidden_above": {"type": ["string", "null"], "maxLength": 40},
+    "hold_through_earnings_allowed": {"type": ["boolean", "null"]},
+    "horizon": {"type": "string", "minLength": 1, "maxLength": 240},
+    "invalidation": {"type": "string", "minLength": 1, "maxLength": 500},
+    "valid_until_sessions": {"type": "integer", "minimum": 1, "maximum": 60},
+    "risk_reward": {"type": ["string", "null"], "maxLength": 32},
+    "key_levels": {"type": "array", "items": {"$ref": "common.json#/$defs/key_level"}},
+    "sizing": {"anyOf": [{"$ref": "common.json#/$defs/sizing_guidance"}, {"type": "null"}]},
+    "findings": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false,
+      "required": ["text", "evidence_id"],
+      "properties": {
+        "text": {"type": "string", "minLength": 1},
+        "evidence_id": {"type": "string", "format": "uuid"},
+        "evidence_label": {"type": "string", "minLength": 1, "maxLength": 120}
+      }
+    }},
+    "counter_evidence": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false,
+      "required": ["text", "evidence_id"],
+      "properties": {
+        "text": {"type": "string", "minLength": 1},
+        "evidence_id": {"type": "string", "format": "uuid"},
+        "evidence_label": {"type": "string", "minLength": 1, "maxLength": 120}
+      }
+    }},
+    "missing_data": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "gap_disclosures": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 400}}
+  },
+  "anyOf": [
+    {"properties": {"findings": {"minItems": 1}}},
+    {"properties": {"missing_data": {"minItems": 1}}}
+  ]
+}

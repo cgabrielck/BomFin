@@ -145,4 +145,31 @@ def test_the_host_chat_route_answers_when_the_model_is_configured(tmp_path, monk
     status = client.get('/v1/chat', headers=headers).json()
     assert status['configured'] is True
     assert status['mode'] == 'model'
+    assert status['vision_enabled'] is False
     assert 'read_account' in status['tools']
+
+
+def test_the_host_chat_reads_vision_flag_fail_closed_and_accepts_explicit_budget(tmp_path, monkeypatch):
+    from gabfin.research.budget import budget_from_environment
+
+    module = _desk_server()
+    config = _budget_config(tmp_path)
+    monkeypatch.setenv('LLM_BUDGET_CONFIG', str(config))
+    monkeypatch.setenv('LLM_BUDGET_LEDGER', str(tmp_path / 'budget.sqlite'))
+    monkeypatch.setenv('LLM_BASE_URL', 'https://proxy.example.test')
+    monkeypatch.setenv('LLM_API_KEY', 'fixture-key')
+    monkeypatch.setenv('LLM_MODEL', 'chat-model-v1')
+
+    monkeypatch.delenv('CHAT_VISION_ENABLED', raising=False)
+    assert module.build_chat().vision_enabled is False
+
+    monkeypatch.setenv('CHAT_VISION_ENABLED', 'invalid')
+    assert module.build_chat().vision_enabled is False
+
+    monkeypatch.setenv('CHAT_VISION_ENABLED', 'true')
+    shared = budget_from_environment()
+    monkeypatch.delenv('LLM_BUDGET_CONFIG', raising=False)
+    service = module.build_chat(budget=shared)
+    assert service.configured is True
+    assert service.budget is shared
+    assert service.vision_enabled is True

@@ -1,5 +1,5 @@
 """Browser control and chat endpoints share authentication but not powers."""
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 import pytest
 from fastapi.testclient import TestClient
 from gabfin.api.sessions import SessionStore
@@ -10,14 +10,48 @@ from gabfin.api.capabilities import require_scope
 from test_desk_service import setup_desk
 
 
-def client(tmp_path):
+def client(tmp_path, directory=None):
     desk,rt,*_=setup_desk(tmp_path)
     sessions=SessionStore(tmp_path/'auth.sqlite',owner_id=desk.owner_id,session_seconds=600,pairing_seconds=60,max_failures=5,clock=rt.engine._now)
     app=create_app(sessions,allowed_origin='https://testserver')
-    app.include_router(desk_router(sessions,allowed_origin='https://testserver',desk=desk))
+    app.include_router(desk_router(sessions,allowed_origin='https://testserver',desk=desk,directory=directory))
     c=TestClient(app,base_url='https://testserver')
     csrf=c.post('/pair',json={'code':sessions.create_pairing()},headers={'origin':'https://testserver'}).json()['csrf']
     return c,desk,rt,{'origin':'https://testserver','x-csrf-token':csrf}
+
+
+def test_account_resolves_instruments_on_positions_lots_and_orders(tmp_path, monkeypatch):
+    from gabfin.universe.directory import InstrumentDirectory
+
+    directory = InstrumentDirectory(tmp_path / 'instruments.sqlite')
+    identity, unknown = uuid4(), uuid4()
+    external = uuid5(NAMESPACE_URL, 'gabfin:massive:us:stocks:MA')
+    entry_id = str(uuid4())
+    directory.seed('NVDA', identity)
+    c, desk, _, _ = client(tmp_path, directory)
+    snapshot = {
+        'positions': [{'instrument_id': str(identity), 'quantity': '50'},
+                      {'instrument_id': str(external), 'quantity': '16'}],
+        'lots': [{'entry_id': entry_id, 'instrument': str(identity), 'quantity': '50'}],
+        'orders': [{'order_id': entry_id, 'instrument': str(identity), 'fill_price': '92.85'},
+                   {'instrument': str(unknown)}],
+        'broker_observation': {'observation': {'positions': [
+            {'symbol': 'NVDA', 'quantity': '50', 'current_price': '100.00',
+             'avg_entry_price': '92.85', 'market_value': '5000', 'unrealized_pl': '357.50'},
+            {'symbol': 'MA', 'quantity': '16', 'avg_entry_price': '513', 'market_value': '8224'},
+        ]}},
+    }
+    monkeypatch.setattr(desk, 'snapshot', lambda actor: snapshot)
+
+    result = c.get('/v1/account').json()
+
+    assert result['positions'][0]['symbol'] == result['lots'][0]['symbol'] == result['orders'][0]['symbol'] == 'NVDA'
+    assert result['lots'][0]['market_value'] == '5000.00'
+    assert result['lots'][0]['unrealized_pl'] == '357.50'
+    assert result['positions'][1]['symbol'] == 'MA'
+    assert result['positions'][1]['avg_entry_price'] == '513'
+    assert result['orders'][1].get('symbol') is None
+    assert 'symbol' not in snapshot['positions'][0]
 
 
 def test_account_no_store_and_control_csrf_idempotency(tmp_path):

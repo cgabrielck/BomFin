@@ -9,7 +9,7 @@ import type { UTCTimestamp } from 'lightweight-charts';
 import type { Theme } from '../../app/ThemeContext';
 import type { Bar } from '../../shared/contracts/generated';
 import { BarSeries, drawingNumber } from './bar-series';
-import type { ChartScope } from './bar-series';
+import type { ChartLang, ChartScope } from './bar-series';
 import { lineKey } from './indicator-lines';
 import type { IndicatorLine, IndicatorPane } from './indicator-lines';
 
@@ -18,10 +18,21 @@ export interface ChartPort {
   /** Replace all indicator lines with the current selection. */
   applyIndicators(lines: IndicatorLine[]): void;
   applyTheme(theme: Theme): void;
+  applyLang(lang: ChartLang): void;
   resize(width: number, height: number): void;
   zoom(factor: number): void;
   fit(): void;
   dispose(): void;
+}
+
+function detectPortLang(): ChartLang {
+  return typeof document !== 'undefined' && document.documentElement.dataset.lang === 'en'
+    ? 'en'
+    : 'zh-TW';
+}
+
+function portMsg(zh: string, en: string, lang: ChartLang): string {
+  return lang === 'en' ? en : zh;
 }
 
 const LINE_COLOURS: Record<string, string> = {
@@ -80,7 +91,7 @@ function chartOptions(palette: Palette) {
     layout: {
       background: { type: ColorType.Solid as const, color: palette.background },
       textColor: palette.text,
-      attributionLogo: true,
+      attributionLogo: false,
     },
     grid: { vertLines: { color: palette.grid }, horzLines: { color: palette.grid } },
     timeScale: {
@@ -108,15 +119,23 @@ export function createChartPort(
   scope: ChartScope,
   onCrosshair: (time: number | null) => void,
   theme: Theme = 'dark',
+  initialLang?: ChartLang,
 ): ChartPort {
   let palette = CHART_THEMES[theme];
+  let activeLang: ChartLang = initialLang ?? detectPortLang();
   const chart = createChart(container, {
     width: container.clientWidth || 300,
     height: 360,
     ...chartOptions(palette),
-    handleScroll: { vertTouchDrag: false, horzTouchDrag: true },
-    localization: { locale: 'zh-HK' },
+    handleScroll: {
+      mouseWheel: true,
+      pressedMouseMove: true,
+      vertTouchDrag: false,
+      horzTouchDrag: true,
+    },
+    localization: { locale: activeLang === 'en' ? 'en-US' : 'zh-HK' },
   });
+  container.style.touchAction = 'pan-y';
   const candles = chart.addSeries(CandlestickSeries, candleOptions(palette));
   const volumes = chart.addSeries(
     HistogramSeries,
@@ -132,7 +151,7 @@ export function createChartPort(
   chart.panes()[1].setStretchFactor(1);
   const defaultScaleMargins = { ...chart.options().rightPriceScale.scaleMargins };
   const subPanes = new Map<SubPane, ReturnType<typeof chart.addPane>>();
-  const book = new BarSeries(scope);
+  const book = new BarSeries(scope, 500, activeLang);
   let currentBars: Bar[] = [];
   let disposed = false;
   let precision = 2;
@@ -144,10 +163,10 @@ export function createChartPort(
   const time = (bar: Bar) => (Date.parse(bar.start) / 1000) as UTCTimestamp;
   const candle = (bar: Bar) => ({
     time: time(bar),
-    open: drawingNumber(bar.open),
-    high: drawingNumber(bar.high),
-    low: drawingNumber(bar.low),
-    close: drawingNumber(bar.close),
+    open: drawingNumber(bar.open, false, activeLang),
+    high: drawingNumber(bar.high, false, activeLang),
+    low: drawingNumber(bar.low, false, activeLang),
+    close: drawingNumber(bar.close, false, activeLang),
   });
   const signedColor = (nonNegative: boolean) => nonNegative ? palette.volUp : palette.volDown;
   const volume = (bar: Bar) =>
@@ -155,8 +174,10 @@ export function createChartPort(
       ? { time: time(bar) }
       : {
           time: time(bar),
-          value: drawingNumber(bar.volume, true),
-          color: signedColor(drawingNumber(bar.close) >= drawingNumber(bar.open)),
+          value: drawingNumber(bar.volume, true, activeLang),
+          color: signedColor(
+            drawingNumber(bar.close, false, activeLang) >= drawingNumber(bar.open, false, activeLang),
+          ),
         };
   const crosshair = (event: { time?: unknown }) =>
     onCrosshair(typeof event.time === 'number' ? event.time : null);
@@ -164,7 +185,7 @@ export function createChartPort(
 
   return {
     applyBars(bars) {
-      if (disposed) throw new Error('圖表已關閉');
+      if (disposed) throw new Error(portMsg('圖表已關閉', 'Chart has been disposed', activeLang));
       const patch = book.applyBars(bars);
       const places = (value: string) => {
         const [part, exponent = '0'] = value.toLowerCase().split('e');
@@ -198,7 +219,7 @@ export function createChartPort(
       return patch.bars;
     },
     applyIndicators(lines) {
-      if (disposed) throw new Error('圖表已關閉');
+      if (disposed) throw new Error(portMsg('圖表已關閉', 'Chart has been disposed', activeLang));
       for (const { series } of indicatorSeries.values()) {
         chart.removeSeries(series);
       }
@@ -293,6 +314,15 @@ export function createChartPort(
       volumes.applyOptions({ color: palette.volUp });
       volumes.setData(currentBars.map(volume));
       for (const { recolor } of indicatorSeries.values()) recolor?.();
+    },
+    applyLang(lang) {
+      activeLang = lang;
+      book.setLang(lang);
+      if (!disposed) {
+        chart.applyOptions({
+          localization: { locale: lang === 'en' ? 'en-US' : 'zh-HK' },
+        });
+      }
     },
     resize(width, height) {
       if (!disposed && width > 0 && height > 0)

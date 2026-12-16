@@ -172,7 +172,7 @@ def test_prompt_version_changes_cache_key():
     a = asyncio.run(rt.run('technical', payload()))
     card = rt.cards['technical']
     rt.cards['technical'] = card.model_copy(update={
-        'prompt': card.prompt.model_copy(update={'version': 2})})
+        'prompt': card.prompt.model_copy(update={'version': card.prompt.version + 1})})
     b = asyncio.run(rt.run('technical', payload()))
     assert a['cache_key'] != b['cache_key']
 

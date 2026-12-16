@@ -74,6 +74,7 @@ class DynamicSubscriptions:
                  quota: Callable[[], QuotaSnapshot],
                  session: Callable[[], str],
                  supported=(), max_snapshot_age: timedelta = timedelta(minutes=3),
+                 derived_keys: Callable[[tuple[SubscriptionKey, ...]], tuple[SubscriptionKey, ...]] | None = None,
                  clock=lambda: datetime.now(timezone.utc)):
         self._owner = owner
         self._registry = registry
@@ -83,12 +84,18 @@ class DynamicSubscriptions:
         self._session = session
         self._supported = tuple(supported)
         self._max_snapshot_age = max_snapshot_age
+        self._derived_keys = derived_keys
         self._clock = clock
         self._book = DemandBook()
         self._last_plan: SubscriptionSchedule | None = None
         self._lock = asyncio.Lock()
+        self._switch_task: asyncio.Task[GenerationState] | None = None
 
     # --- The intent ledger ---------------------------------------------
+
+    @property
+    def is_live(self) -> bool:
+        return self._owner.is_live
 
     @property
     def demands(self) -> DemandBook:
@@ -261,6 +268,33 @@ class DynamicSubscriptions:
                 + ','.join(str(getattr(key, 'instrument_id', key)) for key, _ in refused))
         return tuple(records)
 
+    def evict_oldest_watchlist(self, *, count: int = 1, exclude_keys=(), now=None) -> int:
+        """Evict oldest unprotected watchlist demands (never holding/strategy)."""
+        if count <= 0:
+            return 0
+        moment = now or self._clock()
+        excluded_identities = {
+            SubscriptionKey.model_validate(
+                key.model_dump(mode='python') if isinstance(key, SubscriptionKey) else key
+            ).identity
+            for key in exclude_keys
+        }
+        candidates = [
+            record for record in self._book.active(now=moment)
+            if not record.protected
+            and record.priority == 'watchlist'
+            and record.key.identity not in excluded_identities
+        ]
+        candidates.sort(key=lambda record: (record.accepted_at, str(record.demand_id)))
+        evicted = 0
+        for record in candidates[:count]:
+            try:
+                self._book.release(record.demand_id)
+                evicted += 1
+            except DemandRejected:
+                pass
+        return evicted
+
     # --- Planning ------------------------------------------------------
 
     @property
@@ -323,54 +357,155 @@ class DynamicSubscriptions:
 
     # --- Applying a plan ------------------------------------------------
 
-    async def apply(self, *, now=None) -> GenerationState:
+    async def apply(
+        self,
+        *,
+        now=None,
+        on_applied: Callable[[], None] | None = None,
+    ) -> GenerationState:
         """Apply the current plan by replacing the feed generation.
 
         A plan the planner did not allow leaves the live feed alone.
         A plan that needs a different key set releases the old
         generation first and opens the new one only after the release
-        is confirmed.
+        is confirmed. Caller cancellation shields the switch so a
+        reloading browser never leaves the desk with 0 upstream feeds.
         """
         async with self._lock:
-            schedule = self.plan(now=now)
-            self._last_plan = schedule
-            if not schedule.apply_allowed:
-                raise SubscriptionRefused(schedule.blocked_reasons[0]
-                                          if schedule.blocked_reasons else 'plan_not_allowed')
-            target = tuple(schedule.plan.accepted)
-            if not target:
-                # Nothing is wanted any more. The generation releases
-                # and no new connection opens. A release is not a
-                # failure; it is the plan.
-                if self._owner.owned_keys:
+            if self._switch_task is not None and not self._switch_task.done():
+                try:
+                    await asyncio.shield(self._switch_task)
+                except BaseException:
+                    pass
+            return await self._apply_locked(now=now, on_applied=on_applied)
+
+    async def extend_live_key(self, key: SubscriptionKey, *, owner: UUID) -> DemandRecord | None:
+        """Commit an optional demand only when the current connection can serve it."""
+        async with self._lock:
+            if not self._owner.is_live:
+                raise SubscriptionRefused('live_extension_required')
+            if key in self._owner.owned_keys:
+                return None
+            demand, = self.seed((key,), owner=owner)
+            applied = False
+            try:
+                state = await self._apply_locked(allow_reconnect=False)
+                if key not in state.owned_keys:
+                    raise SubscriptionRefused('live_coverage_not_applied')
+                applied = True
+                return demand
+            finally:
+                if not applied:
+                    self.release(demand.demand_id, owner=owner)
+
+    async def _apply_locked(
+        self,
+        *,
+        now=None,
+        on_applied: Callable[[], None] | None = None,
+        allow_reconnect: bool = True,
+    ) -> GenerationState:
+        schedule = self.plan(now=now)
+        self._last_plan = schedule
+        if not schedule.apply_allowed:
+            raise SubscriptionRefused(schedule.blocked_reasons[0]
+                                      if schedule.blocked_reasons else 'plan_not_allowed')
+        target = tuple(schedule.plan.accepted)
+        current = self._owner.owned_keys
+        if (
+            target
+            and {key.identity for key in target} == {key.identity for key in current}
+            and self._owner.is_live
+        ):
+            if on_applied is not None:
+                on_applied()
+            return self._owner.state
+
+        async def _switch() -> GenerationState:
+            try:
+                owner_state = self._owner.state
+                if (
+                    target
+                    and current
+                    and self._owner.is_live
+                    and {key.identity for key in current} < {key.identity for key in target}
+                    and hasattr(self._owner, 'extend')
+                ):
+                    try:
+                        extended = await self._owner.extend(target)
+                    except Exception:
+                        extended = None
+                    if extended is not None:
+                        if on_applied is not None:
+                            on_applied()
+                        return extended
+                if not allow_reconnect:
+                    raise SubscriptionRefused('live_extension_required')
+                if current or (owner_state.generation > 0 and not owner_state.released):
                     self._owner.stop_current()
                     await self._owner.wait_closed()
-                return await self._owner.replace(())
-            current = self._owner.owned_keys
-            if {key.identity for key in target} == {key.identity for key in current} \
-                    and self._owner.state.status == 'connected':
-                return self._owner.state
-            if current:
-                self._owner.stop_current()
-                await self._owner.wait_closed()
-            try:
-                return await self._owner.replace(target)
+                state = await self._owner.replace(target)
+                if on_applied is not None:
+                    on_applied()
+                return state
             except GenerationRejected as error:
                 raise SubscriptionRefused(error.reason) from None
+
+        task = asyncio.create_task(_switch())
+        self._switch_task = task
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.shield(task)
+            except BaseException:
+                pass
+            raise
+
+    async def ensure_live(self, gateway=None) -> bool:
+        """Re-open the feed generation if active demands exist and the owner stopped."""
+        if self._owner.is_live:
+            return False
+        moment = self._clock()
+        if not self._book.active(now=moment):
+            return False
+        on_applied = (lambda: self.publish(gateway)) if gateway is not None else None
+        async with self._lock:
+            if self._switch_task is not None and not self._switch_task.done():
+                try:
+                    await asyncio.shield(self._switch_task)
+                except BaseException:
+                    pass
+            if self._owner.is_live:
+                return False
+            schedule = self.plan(now=moment)
+            if not schedule.apply_allowed or not schedule.plan.accepted:
+                return False
+            try:
+                await self._apply_locked(now=moment, on_applied=on_applied)
+                return True
+            except SubscriptionRefused:
+                return False
 
     # --- Publishing to the read surface ---------------------------------
 
     def publish(self, gateway) -> tuple[SubscriptionKey, ...]:
         """Tell the read surface which keys the owner actually holds.
 
-        Only the owner's own keys are published. A key the owner does
-        not hold is never readable, and a key the owner released is
+        Only the owner's own keys (and any keys deterministically derived
+        from them, such as trade-built bars) are published. A key the owner
+        does not hold is never readable, and a key the owner released is
         withdrawn from the read surface.
         """
         owned = self._owner.owned_keys
-        owned_identities = {key.identity for key in owned}
+        derived = tuple(self._derived_keys(owned)) if self._derived_keys is not None else ()
+        by_identity = {}
+        for key in (*owned, *derived):
+            by_identity.setdefault(key.identity, key)
+        published = tuple(by_identity.values())
+        published_identities = set(by_identity)
         for identity in list(gateway.registered):
-            if identity not in owned_identities:
+            if identity not in published_identities:
                 gateway.unregister_keys([gateway.registered[identity]])
-        gateway.register_keys(owned)
+        gateway.register_keys(published)
         return owned

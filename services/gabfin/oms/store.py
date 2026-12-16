@@ -94,6 +94,35 @@ class OutboxStore:
                     BEGIN SELECT RAISE(ABORT,'immutable exit binding'); END;
                 CREATE TRIGGER IF NOT EXISTS oms_exits_no_delete BEFORE DELETE ON oms_exits
                     BEGIN SELECT RAISE(ABORT,'immutable exit binding'); END;
+                CREATE TABLE IF NOT EXISTS oms_protective_orders (
+                    entry_id TEXT PRIMARY KEY REFERENCES oms_orders(id),
+                    account_id TEXT NOT NULL,
+                    instrument TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    broker_id TEXT NOT NULL,
+                    client_order_id TEXT NOT NULL UNIQUE,
+                    side TEXT NOT NULL,
+                    qty TEXT NOT NULL,
+                    stop_price TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS oms_protective_account_status
+                    ON oms_protective_orders(account_id, status);
+                CREATE TABLE IF NOT EXISTS oms_position_state (
+                    entry_id TEXT PRIMARY KEY REFERENCES oms_orders(id),
+                    account_id TEXT NOT NULL,
+                    instrument TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    strategy TEXT NOT NULL,
+                    entry_price TEXT NOT NULL,
+                    initial_stop TEXT NOT NULL,
+                    active_stop TEXT NOT NULL,
+                    highest_price TEXT NOT NULL,
+                    lowest_price TEXT NOT NULL,
+                    stage TEXT NOT NULL DEFAULT 'initial',
+                    updated_at TEXT NOT NULL
+                );
                 PRAGMA user_version=1;
             ''')
 
@@ -155,3 +184,98 @@ class OutboxStore:
     def audit(db, order_id, status, reason, now, evidence=None):
         db.execute('INSERT INTO oms_history(order_id,status,reason,at,evidence) VALUES(?,?,?,?,?)',
             (str(order_id), status, reason, now.isoformat(), evidence))
+
+    def upsert_protective_order(
+        self,
+        *,
+        entry_id,
+        account_id: str,
+        instrument,
+        symbol: str,
+        broker_id: str,
+        client_order_id,
+        side: str,
+        qty: Decimal,
+        stop_price: Decimal,
+        status: str,
+        updated_at: datetime,
+    ) -> dict:
+        with self.transaction() as db:
+            db.execute(
+                '''INSERT OR REPLACE INTO oms_protective_orders(
+                    entry_id, account_id, instrument, symbol, broker_id, client_order_id,
+                    side, qty, stop_price, status, updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
+                (
+                    str(entry_id), str(account_id), str(instrument), symbol.upper(),
+                    str(broker_id), str(client_order_id), str(side), str(qty),
+                    str(stop_price), str(status), updated_at.isoformat(),
+                ),
+            )
+            row = db.execute('SELECT * FROM oms_protective_orders WHERE entry_id=?', (str(entry_id),)).fetchone()
+            return dict(row)
+
+    def mark_protective_order_status(self, entry_id, *, status: str, updated_at: datetime, stop_price: Decimal | None = None, broker_id: str | None = None) -> None:
+        with self.transaction() as db:
+            if stop_price is not None and broker_id is not None:
+                db.execute(
+                    'UPDATE oms_protective_orders SET status=?, stop_price=?, broker_id=?, updated_at=? WHERE entry_id=?',
+                    (status, str(stop_price), str(broker_id), updated_at.isoformat(), str(entry_id)),
+                )
+            elif stop_price is not None:
+                db.execute(
+                    'UPDATE oms_protective_orders SET status=?, stop_price=?, updated_at=? WHERE entry_id=?',
+                    (status, str(stop_price), updated_at.isoformat(), str(entry_id)),
+                )
+            else:
+                db.execute(
+                    'UPDATE oms_protective_orders SET status=?, updated_at=? WHERE entry_id=?',
+                    (status, updated_at.isoformat(), str(entry_id)),
+                )
+
+    def active_protective_orders(self, account_id: str) -> tuple[dict, ...]:
+        with self.transaction() as db:
+            rows = db.execute(
+                "SELECT * FROM oms_protective_orders WHERE account_id=? AND status NOT IN ('filled','canceled','rejected','expired')",
+                (str(account_id),),
+            ).fetchall()
+            return tuple(dict(r) for r in rows)
+
+    def upsert_position_state(
+        self,
+        *,
+        entry_id,
+        account_id: str,
+        instrument,
+        symbol: str,
+        strategy: str,
+        entry_price: Decimal,
+        initial_stop: Decimal,
+        active_stop: Decimal,
+        highest_price: Decimal,
+        lowest_price: Decimal,
+        stage: str,
+        updated_at: datetime,
+    ) -> dict:
+        with self.transaction() as db:
+            db.execute(
+                '''INSERT OR REPLACE INTO oms_position_state(
+                    entry_id, account_id, instrument, symbol, strategy, entry_price,
+                    initial_stop, active_stop, highest_price, lowest_price, stage, updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (
+                    str(entry_id), str(account_id), str(instrument), symbol.upper(), strategy,
+                    str(entry_price), str(initial_stop), str(active_stop),
+                    str(highest_price), str(lowest_price), stage, updated_at.isoformat(),
+                ),
+            )
+            row = db.execute('SELECT * FROM oms_position_state WHERE entry_id=?', (str(entry_id),)).fetchone()
+            return dict(row)
+
+    def list_position_states(self, account_id: str) -> tuple[dict, ...]:
+        with self.transaction() as db:
+            rows = db.execute(
+                'SELECT * FROM oms_position_state WHERE account_id=? ORDER BY updated_at DESC',
+                (str(account_id),),
+            ).fetchall()
+            return tuple(dict(r) for r in rows)

@@ -1,0 +1,672 @@
+.strategy-studio {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.strategy-studio :is(h2, h3, h4, p, ul, ol) {
+  margin: 0;
+}
+
+.strategy-studio h2 {
+  font-size: 22px;
+}
+
+.strategy-studio h3 {
+  font-size: 16px;
+}
+
+.strategy-studio h4 {
+  font-size: 14px;
+}
+
+.strategy-studio :is(button, input, select, textarea, code) {
+  font-variant-numeric: tabular-nums;
+}
+
+.strategy-studio code {
+  font-size: 12px;
+}
+
+.studio-heading,
+.studio-actions,
+.studio-guide,
+.studio-rule-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.studio-heading,
+.studio-rule-head {
+  justify-content: space-between;
+}
+
+.studio-guide {
+  align-items: start;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+
+.studio-guide ol,
+.studio-translation ul {
+  padding-inline-start: 20px;
+  margin-block-start: 6px;
+}
+
+.strategy-studio summary {
+  font-size: 14px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.studio-guide summary,
+.studio-picker summary,
+.studio-legacy summary,
+.studio-approved summary {
+  font-weight: 600;
+}
+
+.studio-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+
+.studio-main,
+.studio-side,
+.studio-modules,
+.studio-rules,
+.studio-progress,
+.studio-panel form {
+  min-width: 0;
+  display: grid;
+  align-items: start;
+  gap: 10px;
+}
+
+.studio-module,
+.studio-panel,
+.studio-translation {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  padding: 12px;
+}
+
+.studio-module > * + *,
+.studio-panel > * + *,
+.studio-translation > * + * {
+  margin-block-start: 8px;
+}
+
+.studio-module summary strong {
+  margin-inline-end: 8px;
+}
+
+.studio-fields,
+.studio-rule-fields,
+.studio-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 138px), 1fr));
+  align-items: end;
+  gap: 8px;
+}
+
+.studio-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.studio-field :is(input, select, textarea) {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 8px;
+  color: var(--ink);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  font-size: 13px;
+}
+
+.studio-field textarea {
+  display: block;
+  resize: vertical;
+  font-family: ui-monospace, Consolas, monospace;
+  line-height: 1.5;
+}
+
+.studio-rule {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface-2);
+}
+
+.studio-rule-head {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.studio-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.studio-check input {
+  flex: none;
+  accent-color: var(--primary);
+}
+
+.studio-button {
+  min-width: 0;
+  min-height: 32px;
+  max-width: 100%;
+  justify-self: start;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.studio-button:not(:disabled):hover,
+.studio-button[aria-pressed='true'] {
+  border-color: var(--primary);
+}
+
+.studio-primary {
+  background: var(--primary);
+  color: var(--primary-ink);
+}
+
+.studio-picker {
+  border-top: 1px solid var(--line);
+  padding-block-start: 8px;
+}
+
+.studio-options {
+  align-items: start;
+}
+
+.studio-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.studio-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: var(--radius-ctrl);
+  color: var(--badge-ink);
+  background: var(--badge-bg);
+  font-size: 12px;
+}
+
+.studio-notice {
+  padding: 7px 9px;
+  color: var(--warn);
+  background: var(--warn-bg);
+  border-radius: var(--radius-ctrl);
+  font-size: 13px;
+}
+
+.studio-pass {
+  color: var(--up);
+  background: var(--up-bg);
+}
+
+.studio-fail {
+  color: var(--down);
+  background: var(--down-bg);
+}
+
+.studio-warn-badge {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.studio-audit-list,
+.studio-history,
+.studio-lifecycle,
+.studio-counts ul {
+  padding: 0;
+  list-style: none;
+}
+
+.studio-audit-list li {
+  border-bottom: 1px solid var(--line);
+  padding-block: 8px;
+  font-size: 13px;
+}
+
+.studio-audit-list li > div,
+.studio-counts li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: space-between;
+}
+
+.studio-audit-list p {
+  margin-block-start: 5px;
+}
+
+.studio-history,
+.studio-lifecycle {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.studio-lifecycle li {
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.studio-lifecycle li[aria-current='step'] {
+  border-color: var(--primary);
+  color: var(--ink);
+}
+
+.studio-progress progress {
+  width: 100%;
+  min-height: 10px;
+  accent-color: var(--primary);
+}
+
+.studio-translation {
+  background: var(--surface-2);
+}
+
+.studio-server-translation,
+.studio-counts {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.studio-counts :is(p, ul) {
+  margin-block-start: 5px;
+}
+
+.studio-counts li {
+  padding: 3px 0;
+  font-size: 13px;
+}
+
+.studio-exec-assumptions {
+  min-width: 0;
+  padding: 7px 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+}
+
+.studio-exec-assumptions .studio-fields {
+  margin-top: 8px;
+}
+
+.studio-report-entry {
+  display: grid;
+  gap: 4px;
+}
+
+.studio-report-expand,
+.studio-report-close {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.studio-report-backdrop {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 16px;
+  border: 0;
+  border-radius: 0;
+  background: var(--backdrop);
+  color: var(--ink);
+  overflow: hidden;
+}
+
+.studio-report-backdrop[open] {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+}
+
+.studio-report-backdrop::backdrop {
+  background: transparent;
+}
+
+.studio-report-modal {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  width: min(100%, 1500px);
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-report-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.studio-report-title,
+.studio-report-verdict-main,
+.studio-report-hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.studio-report-header h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.3;
+}
+
+.studio-report-identity > p {
+  margin: 4px 0 0;
+}
+
+.studio-report-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface-2);
+}
+
+.studio-report-tabs button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-ctrl);
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.studio-report-tabs button[aria-selected='true'] {
+  border-color: var(--primary);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.studio-report-modal :is(button, select, [role='tabpanel']):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.studio-report-close {
+  justify-self: end;
+  white-space: nowrap;
+}
+
+.studio-report-body {
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 16px 16px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.studio-report-content {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.studio-report-body > .studio-notice {
+  margin: 0 0 10px;
+}
+
+.studio-report-verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  font-size: 13px;
+}
+
+.studio-report-grade {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.studio-report-hint {
+  min-height: 28px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.studio-report-cost-high,
+.studio-report-tip {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.studio-report-tip {
+  flex-basis: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 4px 8px;
+  border-radius: var(--radius-ctrl);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-report-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.studio-report-kpi,
+.studio-report-chart-card,
+.studio-report-modal .studio-hm-section {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.studio-report-kpi dt {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.studio-report-kpi dd {
+  margin: 0;
+}
+
+.studio-report-kpi .studio-report-kpi-value {
+  margin-block: 2px;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.studio-report-chart-controls,
+.studio-report-chart-heading {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.studio-report-chart-title {
+  font-size: 15px;
+}
+
+.studio-report-chart-controls :is(button, select) {
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.studio-report-chart-controls button[aria-pressed='true'] {
+  border-color: var(--primary);
+}
+
+.studio-report-chart-unit-toggle {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.studio-report-year-segment {
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-ctrl);
+  background: var(--surface-2);
+}
+
+.studio-report-chart-badge .bomfin-chart-badge {
+  bottom: 10px;
+}
+
+.studio-report-trades-content,
+.studio-report-audit-content {
+  min-width: 0;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-report-trades-content .studio-panel,
+.studio-report-audit-content .studio-panel {
+  background: var(--surface);
+}
+
+@media (max-width: 900px) {
+  .studio-report-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  .studio-report-tabs {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .studio-report-close {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .studio-report-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .studio-report-tip {
+    white-space: normal;
+  }
+}
+
+@media (max-width: 850px) {
+  .studio-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 480px) {
+  .strategy-studio,
+  .studio-module,
+  .studio-panel,
+  .studio-translation {
+    padding: 9px;
+  }
+
+  .studio-report-backdrop {
+    padding: 4px;
+  }
+
+  .studio-report-header,
+  .studio-report-body {
+    padding: 8px;
+  }
+
+  .studio-report-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .studio-report-kpi:last-child {
+    grid-column: 1 / -1;
+  }
+}

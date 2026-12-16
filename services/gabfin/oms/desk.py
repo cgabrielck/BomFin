@@ -10,9 +10,10 @@ class DeskRejected(ValueError):
 
 
 class DeskService:
-    def __init__(self,runtime,*,owner_id):
+    def __init__(self,runtime,*,owner_id,capture_max_age_seconds:float=5.0):
         self.runtime=runtime
         self.owner_id=owner_id
+        self.capture_max_age_seconds=float(capture_max_age_seconds)
         with runtime.engine.store.transaction() as db:
             db.executescript('''CREATE TABLE IF NOT EXISTS desk_commands (
                 key TEXT PRIMARY KEY, actor TEXT NOT NULL, account TEXT NOT NULL,
@@ -37,7 +38,7 @@ class DeskService:
             orders=db.execute('SELECT * FROM oms_orders WHERE account_id=? ORDER BY created_at DESC LIMIT 500',(e.account_id,)).fetchall()
             payload=json.loads(capture['payload']) if capture else None
             age=(e._now()-datetime.fromisoformat(capture['as_of'])).total_seconds() if capture else None
-            quality='available' if capture and capture['matched'] and 0<=age<5 else ('stale' if capture else 'unavailable')
+            quality='available' if capture and capture['matched'] and 0<=age<self.capture_max_age_seconds else ('stale' if capture else 'unavailable')
             return dict(mode='paper',account_id=e.account_id,source='broker_reconciliation',controls_connected=True,
                 as_of=capture['as_of'] if capture else None,quality=quality,
                 account=payload['account'] if payload else None,
@@ -49,6 +50,7 @@ class DeskService:
                 paused=rt.pause_entries,entry_ready=bool(rt.ready and not rt.pause_entries and quality=='available'),
                 protection_authorized=rt.protection_authorized,
                 lots=[dict(entry_id=str(lot.entry_id),instrument=str(lot.instrument),quantity=str(lot.quantity),
+                    entry_price=str(lot.entry_price) if lot.entry_price is not None else None,
                     strategy=lot.strategy_version,policy=lot.policy_version) for lot in positions_in(db,e.account_id)],
                 orders=[dict(order_id=o['id'],intent_id=o['intent_id'],instrument=o['instrument'],side=o['side'],
                     quantity=o['quantity'],filled_quantity=o['cum_fill_qty'],fill_price=o['fill_price'],status=o['status']) for o in orders])

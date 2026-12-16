@@ -69,3 +69,40 @@ def test_readonly_view_can_show_blocked_account():
         return response
     source.transport = blocked
     assert source.capture_account(expected_account_id='paper-1')['account']['trading_blocked'] is True
+
+
+def test_live_mark_to_market_equity_tick_during_capture_is_accepted_while_cash_change_rejected():
+    source = reader()
+    original = source.transport
+    calls = {'account': 0}
+
+    def mtm_tick(request):
+        response = original(request)
+        if request.url.endswith('/account'):
+            calls['account'] += 1
+            data = json.loads(response.body)
+            if calls['account'] == 2:
+                data['equity'] = '101.25'
+                data['buying_power'] = '202.50'
+            return HttpResponse(200, json.dumps(data).encode())
+        return response
+
+    source.transport = mtm_tick
+    view = source.capture_account(expected_account_id='paper-1')
+    assert view['account']['equity'] == '101.25'
+    assert view['account']['buying_power'] == '202.50'
+
+    calls['account'] = 0
+    def cash_changed(request):
+        response = original(request)
+        if request.url.endswith('/account'):
+            calls['account'] += 1
+            data = json.loads(response.body)
+            if calls['account'] == 2:
+                data['cash'] = '25'
+            return HttpResponse(200, json.dumps(data).encode())
+        return response
+
+    source.transport = cash_changed
+    with pytest.raises(BrokerUnavailable, match='broker_unavailable'):
+        source.capture_account(expected_account_id='paper-1')

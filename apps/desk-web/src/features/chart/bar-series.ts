@@ -1,5 +1,17 @@
 import type { Bar, Timeframe } from '../../shared/contracts/generated';
 
+export type ChartLang = 'zh-TW' | 'en';
+
+function detectChartLang(): ChartLang {
+  return typeof document !== 'undefined' && document.documentElement.dataset.lang === 'en'
+    ? 'en'
+    : 'zh-TW';
+}
+
+function chartMsg(zh: string, en: string, lang?: ChartLang): string {
+  return (lang ?? detectChartLang()) === 'en' ? en : zh;
+}
+
 export interface ChartScope {
   instrumentId: string;
   source: string;
@@ -12,13 +24,13 @@ export interface BarPatch {
 }
 
 /** Floating point is confined to display geometry; the original Bar stays exact. */
-export function drawingNumber(value: string, allowZero = false): number {
+export function drawingNumber(value: string, allowZero = false, lang?: ChartLang): number {
   if (
     typeof value !== 'string' ||
     value.length > 256 ||
     !/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value)
   )
-    throw new Error('圖表數值格式不符');
+    throw new Error(chartMsg('圖表數值格式不符', 'Invalid chart numeric value', lang));
   const number = Number(value);
   if (
     !Number.isFinite(number) ||
@@ -27,7 +39,9 @@ export function drawingNumber(value: string, allowZero = false): number {
     number > Number.MAX_SAFE_INTEGER ||
     (number > 0 && number < 1e-8)
   )
-    throw new Error('數值超出圖表可安全顯示範圍');
+    throw new Error(
+      chartMsg('數值超出圖表可安全顯示範圍', 'Numeric value exceeds safe chart display range', lang),
+    );
   return number;
 }
 function decimalFact(value: string | null) {
@@ -59,14 +73,22 @@ export class BarSeries {
   private initial = true;
   readonly scope: ChartScope;
   private retention: number;
-  constructor(scope: ChartScope, retention = 500) {
+  private lang?: ChartLang;
+  constructor(scope: ChartScope, retention = 500, lang?: ChartLang) {
+    this.lang = lang;
     if (!Number.isInteger(retention) || retention < 1 || retention > 500)
-      throw new Error('圖表容量無效');
+      throw new Error(chartMsg('圖表容量無效', 'Invalid chart retention capacity', lang));
     this.scope = scope;
     this.retention = retention;
   }
+  setLang(lang: ChartLang): void {
+    this.lang = lang;
+  }
   applyBars(bars: Bar[]): BarPatch {
-    if (bars.length > 500) throw new Error('圖表資料超出容量');
+    const lang = this.lang;
+    if (bars.length > 500) {
+      throw new Error(chartMsg('圖表資料超出容量', 'Chart bars exceed retention capacity', lang));
+    }
     if (!bars.length) {
       this.values.clear();
       this.initial = true;
@@ -83,11 +105,17 @@ export class BarSeries {
         bar.timeframe.unit !== this.scope.timeframe.unit ||
         bar.corporate_action_policy !== policy
       )
-        throw new Error('圖表股票、來源、週期或調整政策不一致');
+        throw new Error(
+          chartMsg(
+            '圖表股票、來源、週期或調整政策不一致',
+            'Bar instrument, source, timeframe, or corporate action policy mismatch',
+            lang,
+          ),
+        );
       const prices = [bar.open, bar.high, bar.low, bar.close].map((value) =>
-        drawingNumber(value),
+        drawingNumber(value, false, lang),
       );
-      if (bar.volume !== null) drawingNumber(bar.volume, true);
+      if (bar.volume !== null) drawingNumber(bar.volume, true, lang);
       if (
         prices[2] > Math.min(prices[0], prices[3]) ||
         prices[1] < Math.max(prices[0], prices[3]) ||
@@ -103,7 +131,9 @@ export class BarSeries {
         !Number.isSafeInteger(bar.revision) ||
         bar.revision < 0
       )
-        throw new Error('圖表 OHLC 或時間格式不符');
+        throw new Error(
+          chartMsg('圖表 OHLC 或時間格式不符', 'Invalid bar OHLC or timestamp format', lang),
+        );
     }
     let reset = this.initial;
     const latest = Math.max(...this.values.keys(), -Infinity);
@@ -113,7 +143,13 @@ export class BarSeries {
       const time = Date.parse(bar.start),
         previous = next.get(time);
       if (previous && previous.session !== bar.session)
-        throw new Error('同一圖表時間存在不一致的市場時段');
+        throw new Error(
+          chartMsg(
+            '同一圖表時間存在不一致的市場時段',
+            'Conflicting trading session for the same bar timestamp',
+            lang,
+          ),
+        );
       if (
         previous &&
         (bar.revision < previous.revision ||
@@ -130,7 +166,13 @@ export class BarSeries {
         previous.status !== 'forming' &&
         previous.revision === bar.revision
       )
-        throw new Error('已完成 K 線的同一修訂版本互相矛盾');
+        throw new Error(
+          chartMsg(
+            '已完成 K 線的同一修訂版本互相矛盾',
+            'Conflicting finalized bar with identical revision',
+            lang,
+          ),
+        );
       if (!previous && time < latest) reset = true; // New historical interval needs insertion, not revision.
       next.set(time, bar);
       changes.push({ bar, historical: time < latest });

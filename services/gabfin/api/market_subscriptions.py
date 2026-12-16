@@ -70,15 +70,44 @@ def subscription_router(store, *, allowed_origin, subscriptions, gateway=None):
                                    id=key.instrument_id, owner=principal.actor_id))
             except PermissionError:
                 raise HTTPException(403, 'Market access denied') from None
+        existing_ids = {rec.demand_id for rec in subscriptions.demands.active()}
+        created_ids = []
+        evict_attempted = False
         try:
             for key in body.keys:
-                subscriptions.record(
-                    _demand(key, principal.actor_id, body.expires_in_seconds),
-                    owner=principal.actor_id)
+                demand = _demand(key, principal.actor_id, body.expires_in_seconds)
+                try:
+                    record = subscriptions.record(demand, owner=principal.actor_id)
+                except SubscriptionRefused as error:
+                    if (
+                        error.reason == 'quota_exhausted'
+                        and not evict_attempted
+                        and hasattr(subscriptions, 'evict_oldest_watchlist')
+                    ):
+                        evict_attempted = True
+                        evicted = subscriptions.evict_oldest_watchlist(
+                            count=max(2, len(body.keys)),
+                            exclude_keys=body.keys,
+                        )
+                        if evicted > 0:
+                            record = subscriptions.record(demand, owner=principal.actor_id)
+                        else:
+                            raise
+                    else:
+                        raise
+                if record.demand_id not in existing_ids:
+                    existing_ids.add(record.demand_id)
+                    created_ids.append(record.demand_id)
         except SubscriptionRefused as error:
+            for cid in created_ids:
+                try:
+                    subscriptions.release(cid, owner=principal.actor_id)
+                except Exception:
+                    pass
             raise HTTPException(422, error.reason) from None
+        on_applied = (lambda: subscriptions.publish(gateway)) if gateway is not None else None
         try:
-            state = await subscriptions.apply()
+            state = await subscriptions.apply(on_applied=on_applied)
         except SubscriptionRefused as error:
             raise HTTPException(503, error.reason) from None
         if gateway is not None:
@@ -128,8 +157,9 @@ def subscription_router(store, *, allowed_origin, subscriptions, gateway=None):
         # The plan now names a smaller key set. The generation that
         # served the withdrawn key releases, and the next one takes
         # over. A withdrawn key is not readable afterwards.
+        on_applied = (lambda: subscriptions.publish(gateway)) if gateway is not None else None
         try:
-            state = await subscriptions.apply()
+            state = await subscriptions.apply(on_applied=on_applied)
         except SubscriptionRefused as error:
             raise HTTPException(503, error.reason) from None
         if gateway is not None:

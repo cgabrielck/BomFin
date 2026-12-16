@@ -232,3 +232,34 @@ def test_starting_a_second_time_is_refused():
         with pytest.raises(GenerationRejected, match='already'):
             await subject.start((key(SECOND),))
     asyncio.run(scenario())
+
+
+def test_stop_before_subscribe_completes_allows_clean_replacement():
+    async def scenario():
+        class SlowCapabilitiesFeed(FakeFeed):
+            def __init__(self, number):
+                super().__init__(number)
+                self.started_caps = asyncio.Event()
+                self.unblock_caps = asyncio.Event()
+
+            async def capabilities(self):
+                self.started_caps.set()
+                await self.unblock_caps.wait()
+                return await super().capabilities()
+
+        first = SlowCapabilitiesFeed(0)
+        second = FakeFeed(1)
+        subject = owner(feeds=[first, second])
+        start_task = asyncio.create_task(subject.start((key(),)))
+        await first.started_caps.wait()
+        await start_task
+        subject.stop_current()
+        await asyncio.sleep(0)
+        cleanup = await subject.wait_closed()
+        assert cleanup is not None
+        assert cleanup.release_confirmed is True
+        assert cleanup.requested_keys == ()
+        state = await subject.replace((key(SECOND),))
+        assert state.generation == 2
+        assert state.owned_keys == (key(SECOND),)
+    asyncio.run(scenario())

@@ -137,3 +137,83 @@ def test_same_origin_browser_get_without_origin_header(tmp_path):
  c.post('/pair',json={'code':s.create_pairing()},headers={'Origin':'https://desk.test'})
  assert c.get('/session').status_code==200
  assert c.post('/logout').status_code==401
+def test_session_renew_threshold_and_revocation_safety(tmp_path,monkeypatch):
+ from contextlib import contextmanager
+ from gabfin.api.sessions import SessionStore
+ t=[datetime(2026,1,1,tzinfo=timezone.utc)]
+ s=SessionStore(tmp_path/'renew.db',owner_id=U,session_seconds=100,pairing_seconds=10,max_failures=5,clock=lambda:t[0])
+ token,_=s.issue_session(s.create_pairing())
+ writes=[0]
+ orig_connect=s.connect
+ @contextmanager
+ def tracked_connect():
+  writes[0]+=1
+  with orig_connect() as conn:yield conn
+ monkeypatch.setattr(s,'connect',tracked_connect)
+ t[0]+=timedelta(seconds=40)
+ assert s.renew(token)==(False,60.0) and writes[0]==0
+ t[0]+=timedelta(seconds=10)
+ assert s.renew(token)==(False,50.0) and writes[0]==0
+ t[0]+=timedelta(seconds=1)
+ assert s.renew(token)==(True,100.0) and writes[0]==1
+ assert s.remaining(token)==100.0
+ t[0]+=timedelta(seconds=60)
+ assert s.resolve(token).actor_id==U
+ s.revoke(token)
+ with pytest.raises(PermissionError):s.renew(token)
+ s.set_pin('1234')
+ pin_token,_=s.issue_session_with_pin('1234')
+ t[0]+=timedelta(seconds=60)
+ s.set_pin('5678')
+ with pytest.raises(PermissionError):s.renew(pin_token)
+ race_token,_=s.issue_session_with_pin('5678')
+ t[0]+=timedelta(seconds=60)
+ orig_remaining=s.remaining
+ def remaining_then_pin_reset(tok):
+  rem=orig_remaining(tok)
+  s.set_pin('9999')
+  return rem
+ monkeypatch.setattr(s,'remaining',remaining_then_pin_reset)
+ with pytest.raises(PermissionError):s.renew(race_token)
+ monkeypatch.setattr(s,'remaining',orig_remaining)
+ with pytest.raises(PermissionError):s.resolve(race_token)
+def test_get_session_refreshes_cookies_without_corrupting_raw_csrf(tmp_path):
+ from fastapi.testclient import TestClient
+ from gabfin.api.auth import create_app
+ from gabfin.api.sessions import SessionStore,digest
+ t=[datetime(2026,1,1,tzinfo=timezone.utc)]
+ s=SessionStore(tmp_path/'http_renew.db',owner_id=U,session_seconds=100,pairing_seconds=10,max_failures=5,clock=lambda:t[0])
+ c=TestClient(create_app(s,allowed_origin='https://desk.test'),base_url='https://desk.test')
+ pair_resp=c.post('/pair',json={'code':s.create_pairing()},headers={'Origin':'https://desk.test'})
+ assert pair_resp.status_code==200
+ raw_csrf=pair_resp.json()['csrf']
+ assert c.cookies.get('__Host-gabfin_csrf')==raw_csrf
+ t[0]+=timedelta(seconds=30)
+ early=c.get('/session',headers={'Origin':'https://desk.test'})
+ assert early.status_code==200 and 'set-cookie' not in early.headers
+ t[0]+=timedelta(seconds=30)
+ refreshed=c.get('/session',headers={'Origin':'https://desk.test'})
+ assert refreshed.status_code==200
+ cookies=refreshed.headers.get_list('set-cookie')
+ session_hdr=next(v for v in cookies if v.startswith('gabfin_session='))
+ csrf_hdr=next(v for v in cookies if v.startswith('__Host-gabfin_csrf='))
+ assert 'HttpOnly' in session_hdr and 'Secure' in session_hdr and 'SameSite=strict' in session_hdr and 'Max-Age=100' in session_hdr
+ assert 'HttpOnly' not in csrf_hdr and 'Secure' in csrf_hdr and 'SameSite=strict' in csrf_hdr and 'Path=/' in csrf_hdr and 'Max-Age=100' in csrf_hdr
+ assert f'__Host-gabfin_csrf={raw_csrf};' in csrf_hdr
+ assert digest(raw_csrf) not in csrf_hdr
+ cookie_csrf=c.cookies.get('__Host-gabfin_csrf')
+ assert cookie_csrf==raw_csrf
+ t[0]+=timedelta(seconds=45)
+ assert c.get('/session',headers={'Origin':'https://desk.test'}).status_code==200
+ logout=c.post('/logout',headers={'Origin':'https://desk.test','X-CSRF-Token':cookie_csrf})
+ assert logout.status_code==200
+ assert c.get('/session',headers={'Origin':'https://desk.test'}).status_code==401
+ pair2=c.post('/pair',json={'code':s.create_pairing()},headers={'Origin':'https://desk.test'})
+ assert pair2.status_code==200
+ t[0]+=timedelta(seconds=60)
+ c.cookies.set('__Host-gabfin_csrf','forged-csrf',domain='desk.test',path='/')
+ forged_refresh=c.get('/session',headers={'Origin':'https://desk.test'})
+ assert forged_refresh.status_code==200
+ forged_cookies=forged_refresh.headers.get_list('set-cookie')
+ assert any(v.startswith('gabfin_session=') for v in forged_cookies)
+ assert not any(v.startswith('__Host-gabfin_csrf=') for v in forged_cookies)
