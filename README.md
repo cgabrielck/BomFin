@@ -99,8 +99,11 @@ Every session begins with a top-down market read (exposure ceiling, event shield
 - **Full Bilingual & Theme Support:** Instant switching between **English** and **Traditional Chinese (`ZH-HK`)**, Eastern Time (`ET`) and Hong Kong Time (`HKT`), and light/dark themes.
 
 <p align="center">
-  <img src="docs/assets/overview.png" alt="BomFin Watchlist Overview and Daily Top 3 Battle Plan" width="49%" />
-  <img src="docs/assets/stock-cockpit.png" alt="BomFin Stock Cockpit with Candlestick Chart and Evidence Panel" width="49%" />
+  <img src="docs/assets/stock-cockpit.png" alt="BomFin 23-Hour Stock Cockpit showing live AAPL quote, overnight session bands, VCP, Auto-AVWAP, Volume Profile POC, and Chief Trader Decision Brief" width="90%" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/overview.png" alt="BomFin Watchlist Overview and Daily Top 3 Battle Plan" width="90%" />
 </p>
 
 ---
@@ -125,7 +128,7 @@ Instead of querying a single unconstrained chatbot, BomFin runs **three isolated
 All four agents and the Research Assistant operate behind a **hard execution firewall** — they draft plans and answer questions with clickable citations, and hold zero order-placement authority.
 
 <p align="center">
-  <img src="docs/assets/research-assistant.png" alt="BomFin 4-Agent Research Workflow and Read-Only Research Assistant Drawer" width="88%" />
+  <img src="docs/assets/research-report.png" alt="BomFin 4-Agent Research Report showing Chief Trader Decision Brief, Bull vs Bear Conflict Resolution, Key Price Levels, and Risk Sizing" width="90%" />
 </p>
 
 ---
@@ -148,7 +151,11 @@ Users can browse trader playbooks, clone built-in strategies, or compose custom 
 - Per-rule funnel counts, full trade log, and anti-overfitting audit detail tabs.
 
 <p align="center">
-  <img src="docs/assets/strategy-studio.png" alt="BomFin AI Strategy Studio with Visual Rules, YAML Sync, and Holdout-Locked End Date" width="88%" />
+  <img src="docs/assets/backtest-report.png" alt="BomFin Interactive Backtest Report Modal with Equity Curve vs SPY, Underwater Drawdown, Monthly Returns Heatmap, and PSR/DSR Audit" width="90%" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/strategy-studio.png" alt="BomFin AI Strategy Studio with Visual Rules, YAML Sync, and Holdout-Locked End Date" width="90%" />
 </p>
 
 #### Point-in-Time (PIT) Universe, Friction Model & Overfit Guards
